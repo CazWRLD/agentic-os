@@ -655,6 +655,7 @@ class App:
             return
         if self.swap_to(slot):
             self.update_ready = None
+            self.notified.discard("ready")
             self.toast(f"updated:{fp['fingerprint']}", "Agentic OS updated",
                        f"Now running {fp.get('commit') or 'the latest code'}{' (with local changes)' if fp.get('dirty') else ''}.")
 
@@ -777,10 +778,11 @@ class App:
         h = self.console_health()
         stamp = ((h or {}).get("build") or {}).get("stamp") or {}
         if h and stamp.get("fingerprint") != fp["fingerprint"]:
-            if not self.update_ready or self.update_ready["fingerprint"] != fp["fingerprint"]:
-                self.update_ready = fp
+            first = not self.update_ready
+            self.update_ready = fp
+            if first:  # one notice per pending update, not one per edit while the code keeps changing
                 self.refresh_tray()
-                self.toast(f"ready:{fp['fingerprint']}", "Agentic OS update available",
+                self.toast("ready", "Agentic OS update available",
                            "The code changed since this build. Tray menu > Update now.")
         elif self.update_ready:
             self.update_ready = None
