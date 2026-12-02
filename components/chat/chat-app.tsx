@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowUp, CalendarCheck, Check, ChevronRight, Globe, Inbox, Loader2, Mic, Orbit, PanelLeftClose, PanelLeftOpen,
-  PanelRightClose, PanelRightOpen, Plus, Search, Square, Trash2, Wrench,
+  ArrowUp, CalendarCheck, Check, ChevronRight, Film, Globe, ImagePlus, Inbox, Loader2, Mic, Orbit, PanelLeftClose, PanelLeftOpen,
+  PanelRightClose, PanelRightOpen, Plus, Search, Sparkles, Square, Trash2, Wrench, X,
 } from "lucide-react";
+import { findSkills, type FindableSkill } from "@/lib/skill-finder";
 import { Markdown } from "./markdown";
 import { BrowserPanel, useBrowser } from "./browser-panel";
 import { makeRecognizer, type Rec } from "@/components/voice/voice-dock";
@@ -40,7 +41,12 @@ const URL_RE = /https?:\/\/[^\s"'<>)\]}]+/;
 
 const PANEL_KEY = "aos.chat.panel";
 
-export function ChatApp({ token, agent }: { token: string; agent: string }) {
+type Attachment = { key: string; name: string; kind: "image" | "video"; preview: string; status: "uploading" | "ready" | "error"; id?: string; path?: string };
+const ATTACH_NOTE = "(Open the attached files from the paths above with your tools, vision for images, before you answer.)";
+const ATTACH_RE = /^\[Attached (image|video) #([\w-]+): (.+)\]$/;
+const SLASH_COMMANDS = [{ cmd: "/new", what: "Start a fresh chat" }];
+
+export function ChatApp({ token, agent, skills = [] }: { token: string; agent: string; skills?: FindableSkill[] }) {
   const auth = useMemo(() => ({ authorization: `Bearer ${token}` }), [token]);
   const browser = useBrowser(token);
 
@@ -54,6 +60,13 @@ export function ChatApp({ token, agent }: { token: string; agent: string }) {
   const [mobileList, setMobileList] = useState(false);
   const [panelW, setPanelW] = useState(46); // % of the width, when the browser panel is open
   const [listening, setListening] = useState(false);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [dropHint, setDropHint] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [slashSel, setSlashSel] = useState(0);
+  const attRef = useRef<Attachment[]>([]);
+  attRef.current = attachments;
+  const fileInput = useRef<HTMLInputElement | null>(null);
 
   const abort = useRef<AbortController | null>(null);
   const scroller = useRef<HTMLDivElement | null>(null);
@@ -108,6 +121,12 @@ export function ChatApp({ token, agent }: { token: string; agent: string }) {
     const id = here.searchParams.get("thread");
     // ?q= comes from the Today ask bar or the Ctrl K box: start a fresh chat with it.
     const q = here.searchParams.get("q");
+    if (here.searchParams.has("attach")) {
+      // "Send a photo to Chat" from Tools or Ctrl K: show the drop zone in a fresh chat.
+      here.searchParams.delete("attach");
+      window.history.replaceState(null, "", here);
+      setDropHint(true);
+    }
     if (q && !id) {
       here.searchParams.delete("q");
       window.history.replaceState(null, "", here);
@@ -167,9 +186,19 @@ export function ChatApp({ token, agent }: { token: string; agent: string }) {
   }, []);
 
   const send = useCallback(async (raw: string) => {
-    const text = raw.trim();
-    if (!text || running) return;
-    if (text === "/new" || text === "/clear") { setInput(""); void openThread(null); return; }
+    const typed = raw.trim();
+    const files = attRef.current;
+    if (running) return;
+    if (typed === "/new" || typed === "/clear") { setInput(""); void openThread(null); return; }
+    if (files.some((a) => a.status === "uploading")) { setError("One moment: a file is still uploading."); return; }
+    const ready = files.filter((a) => a.status === "ready");
+    if (!typed && !ready.length) return;
+    // Files go along as their path on this machine, so Hermes can open them with its own tools.
+    const text = ready.length
+      ? [typed || (ready.length > 1 ? "What's in these?" : "What's in this?"), ...ready.map((a) => `[Attached ${a.kind} #${a.id}: ${a.path}]`), ATTACH_NOTE].join("\n")
+      : typed;
+    setAttachments([]);
+    setDropHint(false);
 
     setInput("");
     setError(null);
@@ -279,7 +308,71 @@ export function ChatApp({ token, agent }: { token: string; agent: string }) {
 
   const lastUser = [...turns].reverse().find((t): t is Extract<Turn, { role: "user" }> => t.role === "user")?.content;
 
+  // ---- attachments: pick, paste or drop a photo or video ------------------
+
+  const addFiles = useCallback((list: FileList | File[]) => {
+    const files = [...list].filter((f) => /^(image|video)\//.test(f.type));
+    if (!files.length) { setError("Only photos and videos can go into Chat for now."); return; }
+    setDropHint(false);
+    for (const f of files) {
+      const key = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const kind = f.type.startsWith("video/") ? "video" : "image";
+      const name = f.name && f.name !== "image.png" ? f.name : `pasted-${new Date().toISOString().slice(11, 19).replace(/:/g, "")}.${(f.type.split("/")[1] || "png").replace("jpeg", "jpg")}`;
+      setAttachments((as) => [...as, { key, name, kind, preview: URL.createObjectURL(f), status: "uploading" }]);
+      const form = new FormData();
+      form.append("file", f, name);
+      void fetch("/api/media", { method: "POST", headers: auth, body: form })
+        .then(async (r) => {
+          const d = (await r.json().catch(() => ({}))) as { item?: { id: string }; path?: string; error?: string };
+          if (!r.ok || !d.item || !d.path) throw new Error(d.error ?? `upload ${r.status}`);
+          setAttachments((as) => as.map((a) => (a.key === key ? { ...a, status: "ready", id: d.item!.id, path: d.path } : a)));
+        })
+        .catch((e: Error) => {
+          setAttachments((as) => as.map((a) => (a.key === key ? { ...a, status: "error" } : a)));
+          setError(`Couldn't upload ${name}: ${e.message}`);
+        });
+    }
+    box.current?.focus();
+  }, [auth]);
+
+  const removeAttachment = (key: string) =>
+    setAttachments((as) => { const a = as.find((x) => x.key === key); if (a) URL.revokeObjectURL(a.preview); return as.filter((x) => x.key !== key); });
+
+  const onPaste = (e: React.ClipboardEvent) => {
+    const files = [...e.clipboardData.files];
+    if (files.some((f) => f.type.startsWith("image/"))) { e.preventDefault(); addFiles(files); }
+  };
+
+  // ---- "/" opens a skill picker in the text box -----------------------------
+
+  const slashQuery = /^\/(\S*)$/.exec(input)?.[1];
+  const slashItems = useMemo(() => {
+    if (slashQuery === undefined) return [];
+    const cmds = SLASH_COMMANDS.filter((c) => c.cmd.slice(1).startsWith(slashQuery.toLowerCase()))
+      .map((c) => ({ key: c.cmd, label: c.cmd, what: c.what, skill: null as string | null }));
+    const found = slashQuery ? findSkills(skills, slashQuery.replace(/[-_]/g, " ")) : [];
+    const seen = new Set<string>();
+    const hits = found.filter((s) => (seen.has(s.name) ? false : (seen.add(s.name), true))).slice(0, 7)
+      .map((s) => ({ key: `${s.suite}/${s.name}`, label: s.name, what: s.description, skill: s.name }));
+    return [...cmds, ...hits];
+  }, [slashQuery, skills]);
+  useEffect(() => setSlashSel(0), [slashQuery]);
+
+  const pickSlash = (i: number) => {
+    const it = slashItems[i];
+    if (!it) return;
+    if (!it.skill) { void send(it.label); return; }
+    setInput(`Use your ${it.skill} skill to `);
+    box.current?.focus();
+  };
+
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (slashItems.length && !e.nativeEvent.isComposing) {
+      if (e.key === "ArrowDown") { e.preventDefault(); setSlashSel((s) => (s + 1) % slashItems.length); return; }
+      if (e.key === "ArrowUp") { e.preventDefault(); setSlashSel((s) => (s - 1 + slashItems.length) % slashItems.length); return; }
+      if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") { e.preventDefault(); pickSlash(slashSel); return; }
+      if (e.key === "Escape") { e.preventDefault(); setInput(""); return; }
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(input); }
     else if (e.key === "ArrowUp" && !input && lastUser) { e.preventDefault(); setInput(lastUser); }
   };
@@ -358,7 +451,16 @@ export function ChatApp({ token, agent }: { token: string; agent: string }) {
 
       <div ref={split} className="flex min-w-0 flex-1">
         {/* Conversation */}
-        <section aria-label="Conversation" className="flex min-w-0 flex-1 flex-col" style={browser.open ? { flexBasis: `${100 - panelW}%` } : undefined}>
+        <section aria-label="Conversation" className="relative flex min-w-0 flex-1 flex-col" style={browser.open ? { flexBasis: `${100 - panelW}%` } : undefined}
+          onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDragging(true); } }}
+          onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
+          onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files); } }}>
+          {dragging && (
+            <div className="pointer-events-none absolute inset-2 z-30 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[hsl(var(--accent-base))] bg-[hsl(var(--bg-page)/0.85)] text-sm backdrop-blur-sm">
+              <ImagePlus className="h-8 w-8 text-[hsl(var(--accent-base))]" />
+              <span className="font-medium">Drop to add it to your message</span>
+            </div>
+          )}
           <header className="flex h-10 shrink-0 items-center gap-2 border-b border-[hsl(var(--border-default))] px-3 text-xs">
             <button type="button" onClick={() => { setShowThreads(true); setMobileList(true); }} title="Show chats" aria-label="Show chats"
               className={`rounded-md p-1 text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 ${showThreads ? "md:hidden" : ""}`}><PanelLeftOpen className="h-4 w-4" /></button>
@@ -380,7 +482,7 @@ export function ChatApp({ token, agent }: { token: string; agent: string }) {
               {turns.length === 0 && <Empty agent={agent} onPick={(s) => void send(s)} />}
               {turns.map((t, i) =>
                 t.role === "user"
-                  ? <UserBubble key={i} text={t.content} />
+                  ? <UserBubble key={i} text={t.content} token={token} />
                   : <AssistantBlock key={i} turn={t} live={running && i === turns.length - 1} agent={agent} onLink={openLink} />,
               )}
               {error && <p className="rounded-md border border-[hsl(var(--status-err)/0.3)] bg-[hsl(var(--status-err-dim))] px-3 py-2 text-xs text-[hsl(var(--status-err))]">{error}</p>}
@@ -388,9 +490,73 @@ export function ChatApp({ token, agent }: { token: string; agent: string }) {
           </div>
 
           {/* Composer */}
-          <form onSubmit={(e) => { e.preventDefault(); void send(input); }} className="shrink-0 px-4 pb-4">
-            <div className={`mx-auto flex max-w-3xl items-end gap-1.5 rounded-2xl border bg-[hsl(var(--bg-surface))] p-2 shadow-sm transition-colors ${listening ? "border-red-400/60" : "border-[hsl(var(--border-default))] focus-within:border-[hsl(var(--accent-base)/0.6)] focus-within:shadow-[0_0_0_3px_hsl(var(--accent-base)/0.12)]"}`}>
+          <form onSubmit={(e) => { e.preventDefault(); void send(input); }} className="relative shrink-0 px-4 pb-4">
+            <input ref={fileInput} type="file" accept="image/*,video/*" multiple hidden
+              onChange={(e) => { if (e.target.files?.length) addFiles(e.target.files); e.target.value = ""; }} />
+
+            {dropHint && attachments.length === 0 && (
+              <button type="button" onClick={() => fileInput.current?.click()}
+                className="mx-auto mb-2 flex w-full max-w-3xl flex-col items-center gap-1 rounded-2xl border-2 border-dashed border-[hsl(var(--accent-base)/0.5)] bg-[hsl(var(--accent-base)/0.06)] px-4 py-6 text-sm text-[hsl(var(--fg-secondary))] transition-colors hover:bg-[hsl(var(--accent-base)/0.12)]">
+                <ImagePlus className="h-6 w-6 text-[hsl(var(--accent-base))]" />
+                <span className="font-medium text-[hsl(var(--fg-primary))]">Click to pick a photo or video</span>
+                <span className="text-xs text-[hsl(var(--fg-dim))]">or drop it anywhere on this page, or paste it into the box</span>
+              </button>
+            )}
+
+            {slashItems.length > 0 && (
+              <div role="listbox" aria-label="Skills and commands"
+                className="dense absolute bottom-full left-4 right-4 z-20 mx-auto mb-1 max-w-3xl overflow-hidden rounded-xl border border-[hsl(var(--border-strong))] bg-[hsl(var(--bg-page))] shadow-2xl">
+                <p className="border-b border-[hsl(var(--border-default))] px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-[hsl(var(--fg-dim))]">
+                  Skills · ↑↓ to move · Enter to pick
+                </p>
+                {slashItems.map((it, i) => (
+                  <button key={it.key} type="button" role="option" aria-selected={i === slashSel}
+                    onMouseEnter={() => setSlashSel(i)} onClick={() => pickSlash(i)}
+                    className={`flex w-full items-center gap-3 px-3 py-2 text-left ${i === slashSel ? "bg-[hsl(var(--accent-base)/0.12)]" : ""}`}>
+                    {it.skill ? <Sparkles className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--accent-base))]" /> : <Plus className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--fg-dim))]" />}
+                    <span className="shrink-0 font-mono text-[12.5px] text-[hsl(var(--fg-primary))]">{it.label}</span>
+                    <span className="min-w-0 flex-1 truncate text-xs text-[hsl(var(--fg-dim))]">{it.what}</span>
+                  </button>
+                ))}
+                {slashQuery === "" && <p className="px-3 py-2 text-xs text-[hsl(var(--fg-dim))]">Type what you want done, like <span className="font-mono">/photo</span>, <span className="font-mono">/email</span> or <span className="font-mono">/invoice</span>.</p>}
+              </div>
+            )}
+            {slashQuery !== undefined && slashQuery !== "" && slashItems.length === 0 && (
+              <p className="absolute bottom-full left-4 right-4 mx-auto mb-1 max-w-3xl rounded-xl border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] px-3 py-2 text-xs text-[hsl(var(--fg-dim))] shadow-xl">
+                No skill matches “{slashQuery}”. Press Enter to send it as a message.
+              </p>
+            )}
+
+            <div className={`mx-auto max-w-3xl rounded-2xl border bg-[hsl(var(--bg-surface))] p-2 shadow-sm transition-colors ${listening ? "border-red-400/60" : "border-[hsl(var(--border-default))] focus-within:border-[hsl(var(--accent-base)/0.6)] focus-within:shadow-[0_0_0_3px_hsl(var(--accent-base)/0.12)]"}`}>
+              {attachments.length > 0 && (
+                <ul className="dense flex flex-wrap gap-2 px-1 pb-2">
+                  {attachments.map((a) => (
+                    <li key={a.key} className="group relative h-16 w-16 overflow-hidden rounded-lg border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-elevated))]" title={a.name}>
+                      {a.kind === "image"
+                        // eslint-disable-next-line @next/next/no-img-element
+                        ? <img src={a.preview} alt={a.name} className="h-full w-full object-cover" />
+                        : <span className="flex h-full w-full items-center justify-center"><Film className="h-5 w-5 text-[hsl(var(--fg-dim))]" /></span>}
+                      {a.status === "uploading" && <span className="absolute inset-0 flex items-center justify-center bg-black/50"><Loader2 className="h-4 w-4 animate-spin text-white" /></span>}
+                      {a.status === "error" && <span className="absolute inset-0 flex items-center justify-center bg-[hsl(var(--status-err)/0.6)] text-[10px] font-medium text-white">Failed</span>}
+                      <button type="button" onClick={() => removeAttachment(a.key)} aria-label={`Remove ${a.name}`}
+                        className="dense absolute right-0.5 top-0.5 rounded-full bg-black/70 p-0.5 text-white opacity-80 hover:opacity-100">
+                        <X className="h-3 w-3" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="flex items-end gap-1.5">
+              <button type="button" onClick={() => fileInput.current?.click()} title="Add a photo or video" aria-label="Add a photo or video"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
+                <ImagePlus className="h-4 w-4" />
+              </button>
+              <button type="button" onClick={() => { setInput("/"); box.current?.focus(); }} title="Pick a skill (/)" aria-label="Pick a skill"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
+                <Sparkles className="h-4 w-4" />
+              </button>
               <textarea
+                onPaste={onPaste}
                 ref={box}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
@@ -411,14 +577,15 @@ export function ChatApp({ token, agent }: { token: string; agent: string }) {
                   <Square className="h-3.5 w-3.5 fill-current" />
                 </button>
               ) : (
-                <button type="submit" disabled={!input.trim()} title="Send (Enter)" aria-label="Send"
+                <button type="submit" disabled={!input.trim() && !attachments.some((a) => a.status === "ready")} title="Send (Enter)" aria-label="Send"
                   className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[hsl(var(--accent-base))] text-white transition-opacity hover:opacity-90 disabled:bg-[hsl(var(--border-default))] disabled:text-[hsl(var(--fg-dim))]">
                   <ArrowUp className="h-4 w-4" />
                 </button>
               )}
+              </div>
             </div>
             <p className="mx-auto mt-1.5 max-w-3xl px-1 text-[10px] text-[hsl(var(--fg-dim))]">
-              Enter to send · Shift+Enter for a new line · Esc stops a turn · /new starts a fresh chat
+              Enter to send · <span className="font-mono">/</span> picks a skill · paste or drop a photo · Esc stops a turn
             </p>
           </form>
         </section>
@@ -482,10 +649,27 @@ function AgentMark({ size = "sm" }: { size?: "sm" | "lg" }) {
   );
 }
 
-function UserBubble({ text }: { text: string }) {
+function UserBubble({ text, token }: { text: string; token: string }) {
+  // Attached files travel as "[Attached image #id: path]" lines; show them as thumbnails instead.
+  const lines = text.split("\n");
+  const files = lines.map((l) => ATTACH_RE.exec(l)).filter((m): m is RegExpExecArray => !!m);
+  const body = files.length ? lines.filter((l) => !ATTACH_RE.test(l) && l !== ATTACH_NOTE).join("\n").trim() : text;
   return (
-    <div className="flex justify-end">
-      <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-[hsl(var(--accent-base)/0.10)] px-3.5 py-2 text-sm text-[hsl(var(--fg-primary))]">{text}</div>
+    <div className="flex flex-col items-end gap-1.5">
+      {files.length > 0 && (
+        <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
+          {files.map(([, kind, id, path]) => (
+            <a key={id} href={`/api/media?file=${encodeURIComponent(id)}&t=${encodeURIComponent(token)}`} target="_blank" rel="noreferrer" title={path}
+              className="block h-28 w-28 overflow-hidden rounded-xl border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-elevated))]">
+              {kind === "image"
+                // eslint-disable-next-line @next/next/no-img-element
+                ? <img src={`/api/media?file=${encodeURIComponent(id)}&t=${encodeURIComponent(token)}`} alt="Attached photo" className="h-full w-full object-cover" />
+                : <span className="flex h-full w-full items-center justify-center"><Film className="h-6 w-6 text-[hsl(var(--fg-dim))]" /></span>}
+            </a>
+          ))}
+        </div>
+      )}
+      {body && <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-[hsl(var(--accent-base)/0.10)] px-3.5 py-2 text-sm text-[hsl(var(--fg-primary))]">{body}</div>}
     </div>
   );
 }

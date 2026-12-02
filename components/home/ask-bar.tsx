@@ -1,7 +1,7 @@
 "use client";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { ArrowUp, CalendarCheck, Inbox, Orbit, Search, Sparkles } from "lucide-react";
+import { ArrowUp, CalendarCheck, ImagePlus, Inbox, Orbit, Search, Sparkles, Wrench } from "lucide-react";
 
 /** Today's command bar: anything typed here opens Chat with that message already sent. */
 export function AskBar({ agent }: { agent: string }) {
@@ -16,7 +16,8 @@ export function AskBar({ agent }: { agent: string }) {
     { icon: Inbox, label: "Triage inbox", prompt: "Go through my inbox and tell me what needs a reply." },
     { icon: Sparkles, label: "Run standup", prompt: "Run my standup for today." },
     { icon: Search, label: "Research", prompt: "Research my top competitor and cite your sources." },
-    { icon: Orbit, label: "Open the Brain", href: "/" },
+    { icon: ImagePlus, label: "Send a photo", href: "/chat?attach=1" },
+    { icon: Wrench, label: "Find a skill", href: "/tools" },
   ];
   return (
     <div className="mt-6 max-w-3xl">

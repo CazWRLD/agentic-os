@@ -30,7 +30,9 @@ import {
   ChevronDown,
   CornerDownLeft,
   Clapperboard,
+  Zap,
 } from "lucide-react";
+import { findSkills, findTasks, runSkillPrompt } from "@/lib/skill-finder";
 import { cn } from "@/lib/cn";
 import { ThemeToggle } from "@/components/theme-toggle";
 
@@ -98,7 +100,7 @@ function readJSON<T>(key: string, fallback: T): T {
   }
 }
 
-export function Nav({ agent = "Celeste" }: { agent?: string }) {
+export function Nav({ agent = "Celeste", skills = [] }: { agent?: string; skills?: PaletteSkill[] }) {
   const path = usePathname();
   const [open, setOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -412,7 +414,7 @@ export function Nav({ agent = "Celeste" }: { agent?: string }) {
       </aside>
 
       {paletteOpen && (
-        <QuickJump pins={pins} agent={agent} onClose={() => setPaletteOpen(false)} />
+        <QuickJump pins={pins} agent={agent} skills={skills} onClose={() => setPaletteOpen(false)} />
       )}
     </>
   );
@@ -430,7 +432,10 @@ function BrandMark() {
   );
 }
 
-function QuickJump({ pins, agent, onClose }: { pins: string[]; agent: string; onClose: () => void }) {
+type PaletteSkill = { name: string; suite: string; description: string };
+type Row = { key: string; icon: typeof Orbit; label: string; sub?: string; group: string; pinned?: boolean; accent?: boolean; run: () => void };
+
+function QuickJump({ pins, agent, skills, onClose }: { pins: string[]; agent: string; skills: PaletteSkill[]; onClose: () => void }) {
   const router = useRouter();
   const [q, setQ] = useState("");
   const [sel, setSel] = useState(0);
@@ -440,58 +445,70 @@ function QuickJump({ pins, agent, onClose }: { pins: string[]; agent: string; on
     inputRef.current?.focus();
   }, []);
 
-  const results = useMemo(() => {
-    const term = q.trim().toLowerCase();
-    const scored = groups.flatMap((g) =>
-      g.items.map((i) => {
-        const label = i.label.toLowerCase();
-        let score = -1;
-        if (!term) score = pins.includes(i.href) ? 2 : 1;
-        else if (label.startsWith(term)) score = 4;
-        else if (label.includes(term)) score = 3;
-        else if ((i.keywords ?? "").includes(term) || g.name.toLowerCase().includes(term)) score = 2;
-        return { item: i, group: g.name, score };
-      }),
-    );
-    return scored.filter((r) => r.score > 0).sort((a, b) => b.score - a.score);
-  }, [q, pins]);
-
-  useEffect(() => setSel(0), [q]);
-
   const go = useCallback(
     (href: string) => {
       onClose();
-      router.push(href);
+      // Already on that page (Chat with a new ?q=): a client push would not restart it, so load it fresh.
+      if (href.includes("?") && window.location.pathname === href.split("?")[0]) window.location.assign(href);
+      else router.push(href);
     },
     [onClose, router],
   );
 
-  // Typed text that is not a page becomes a question for the assistant (last row, or the only row).
-  const askText = q.trim();
-  const askIdx = askText ? results.length : -1;
-  const total = results.length + (askText ? 1 : 0);
-  const ask = () => {
-    onClose();
-    const href = `/chat?q=${encodeURIComponent(askText)}`;
-    // Already on Chat: a client push would not restart the page, so load it fresh.
-    if (window.location.pathname.startsWith("/chat")) window.location.assign(href);
-    else router.push(href);
-  };
+  const rows = useMemo<Row[]>(() => {
+    const term = q.trim().toLowerCase();
+    const pages = groups
+      .flatMap((g) =>
+        g.items.map((i) => {
+          const label = i.label.toLowerCase();
+          let score = -1;
+          if (!term) score = pins.includes(i.href) ? 2 : 1;
+          else if (label.startsWith(term)) score = 4;
+          else if (label.includes(term)) score = 3;
+          else if ((i.keywords ?? "").includes(term) || g.name.toLowerCase().includes(term)) score = 2;
+          return { i, g: g.name, score };
+        }),
+      )
+      .filter((r) => r.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, term ? 5 : 30)
+      .map<Row>(({ i, g }) => ({ key: i.href, icon: i.icon, label: i.label, group: g, pinned: pins.includes(i.href), run: () => go(i.href) }));
+    if (!term) return pages;
+
+    const actions = findTasks(term).flatMap((t) =>
+      (t.actions ?? []).map<Row>((a) => ({ key: `act:${a.href}:${a.label}`, icon: Zap, label: a.label, group: "Do it", accent: true, run: () => go(a.href) })),
+    ).slice(0, 4);
+    const seen = new Set<string>();
+    const skillRows = term.length < 2 ? [] : findSkills(skills, term)
+      .filter((s) => (seen.has(s.name) ? false : (seen.add(s.name), true)))
+      .slice(0, 5)
+      .map<Row>((s) => ({
+        key: `skill:${s.suite}/${s.name}`, icon: Sparkles, label: s.name, sub: s.description, group: "Skill",
+        run: () => go(`/chat?q=${encodeURIComponent(runSkillPrompt(s.name))}`),
+      }));
+    const more: Row[] = skillRows.length
+      ? [{ key: "more", icon: Wrench, label: `All tools and skills for “${q.trim()}”`, group: "Tools", run: () => go(`/tools?q=${encodeURIComponent(q.trim())}`) }]
+      : [];
+    const ask: Row = {
+      key: "ask", icon: MessageSquare, label: `Ask ${agent}: “${q.trim()}”`, group: "Chat", accent: true,
+      run: () => go(`/chat?q=${encodeURIComponent(q.trim())}`),
+    };
+    return [...actions, ...pages, ...skillRows, ...more, ask];
+  }, [q, pins, skills, agent, go]);
+
+  useEffect(() => setSel(0), [q]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") onClose();
     else if (e.key === "ArrowDown") {
       e.preventDefault();
-      setSel((s) => Math.min(s + 1, total - 1));
+      setSel((s) => Math.min(s + 1, rows.length - 1));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setSel((s) => Math.max(s - 1, 0));
-    } else if (e.key === "Enter" && sel === askIdx) {
+    } else if (e.key === "Enter" && rows[sel]) {
       e.preventDefault();
-      ask();
-    } else if (e.key === "Enter" && results[sel]) {
-      e.preventDefault();
-      go(results[sel].item.href);
+      rows[sel].run();
     }
   };
 
@@ -501,7 +518,7 @@ function QuickJump({ pins, agent, onClose }: { pins: string[]; agent: string; on
       onClick={onClose}
     >
       <div
-        className="dense w-full max-w-lg overflow-hidden rounded-xl border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] shadow-2xl"
+        className="dense w-full max-w-xl overflow-hidden rounded-xl border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2 border-b border-[hsl(var(--border-default))] px-3 py-2.5">
@@ -511,58 +528,39 @@ function QuickJump({ pins, agent, onClose }: { pins: string[]; agent: string; on
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={onKeyDown}
-            placeholder={`Jump to a page, or ask ${agent}…`}
+            placeholder={`Go to a page, find a skill (“upload a photo”), or ask ${agent}…`}
             className="flex-1 bg-transparent text-sm text-[hsl(var(--fg-primary))] outline-none placeholder:text-[hsl(var(--fg-dim))]"
           />
           <kbd className="font-mono text-[10px] text-[hsl(var(--fg-dim))]">Esc</kbd>
         </div>
-        <ul className="max-h-[50vh] overflow-y-auto py-1">
-
-          {results.map(({ item, group }, idx) => {
-            const Icon = item.icon;
+        <ul className="max-h-[55vh] overflow-y-auto py-1">
+          {rows.map((r, idx) => {
+            const Icon = r.icon;
+            const first = idx > 0 && rows[idx - 1].group !== r.group && (r.group === "Skill" || r.group === "Chat");
             return (
-              <li key={item.href}>
+              <li key={r.key} className={first ? "mt-1 border-t border-[hsl(var(--border-default))] pt-1" : ""}>
                 <button
                   onMouseEnter={() => setSel(idx)}
-                  onClick={() => go(item.href)}
+                  onClick={r.run}
                   className={cn(
                     "flex w-full items-center gap-3 px-3 py-2 text-left text-sm",
                     idx === sel
-                      ? "bg-[hsl(var(--bg-page))] text-[hsl(var(--fg-primary))]"
+                      ? r.accent ? "bg-[hsl(var(--accent-base)/0.12)] text-[hsl(var(--fg-primary))]" : "bg-[hsl(var(--bg-page))] text-[hsl(var(--fg-primary))]"
                       : "text-[hsl(var(--fg-secondary))]",
                   )}
                 >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span className="flex-1">{item.label}</span>
-                  {pins.includes(item.href) && (
-                    <Star className="h-3 w-3 fill-[hsl(var(--accent-base))] text-[hsl(var(--accent-base))]" />
-                  )}
-                  <span className="font-mono text-[10px] uppercase tracking-wider text-[hsl(var(--fg-dim))]">
-                    {group}
+                  <Icon className={cn("h-4 w-4 shrink-0", r.accent || r.group === "Skill" ? "text-[hsl(var(--accent-base))]" : "")} />
+                  <span className="min-w-0 flex-1 truncate">
+                    <span className={r.group === "Skill" ? "font-mono text-[13px]" : ""}>{r.label}</span>
+                    {r.sub && <span className="ml-2 text-xs text-[hsl(var(--fg-dim))]">{r.sub}</span>}
                   </span>
-                  {idx === sel && <CornerDownLeft className="h-3 w-3 text-[hsl(var(--fg-dim))]" />}
+                  {r.pinned && <Star className="h-3 w-3 fill-[hsl(var(--accent-base))] text-[hsl(var(--accent-base))]" />}
+                  <span className="shrink-0 font-mono text-[10px] uppercase tracking-wider text-[hsl(var(--fg-dim))]">{r.group}</span>
+                  {idx === sel && <CornerDownLeft className="h-3 w-3 shrink-0 text-[hsl(var(--fg-dim))]" />}
                 </button>
               </li>
             );
           })}
-          {askText && (
-            <li className={results.length ? "border-t border-[hsl(var(--border-default))] mt-1 pt-1" : ""}>
-              <button
-                onMouseEnter={() => setSel(askIdx)}
-                onClick={ask}
-                className={cn(
-                  "flex w-full items-center gap-3 px-3 py-2 text-left text-sm",
-                  sel === askIdx ? "bg-[hsl(var(--accent-base)/0.12)] text-[hsl(var(--fg-primary))]" : "text-[hsl(var(--fg-secondary))]",
-                )}
-              >
-                <MessageSquare className="h-4 w-4 shrink-0 text-[hsl(var(--accent-base))]" />
-                <span className="min-w-0 flex-1 truncate">
-                  Ask {agent}: <span className="text-[hsl(var(--fg-primary))]">“{askText}”</span>
-                </span>
-                {sel === askIdx && <CornerDownLeft className="h-3 w-3 text-[hsl(var(--fg-dim))]" />}
-              </button>
-            </li>
-          )}
         </ul>
       </div>
     </div>

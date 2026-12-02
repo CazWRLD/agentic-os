@@ -31,7 +31,7 @@ export async function POST(req: NextRequest) {
     if (!f || typeof f === "string") return NextResponse.json({ error: "no file" }, { status: 400 });
     if (f.size > 500 * 1024 * 1024) return NextResponse.json({ error: "File is over 500 MB." }, { status: 413 });
     const item = storeUpload(f.name, f.type, Buffer.from(await f.arrayBuffer()));
-    return NextResponse.json({ item });
+    return NextResponse.json({ item, path: mediaPath(item) });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 400 });
   }

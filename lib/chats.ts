@@ -53,7 +53,7 @@ export function newThreadId(): string {
 }
 
 export function titleFrom(text: string): string {
-  const line = text.replace(/\s+/g, " ").trim();
+  const line = text.replace(/\[Attached [^\]]*\]/g, "").replace(/\(Open the attached files[^)]*\)/g, "").replace(/\s+/g, " ").trim();
   return line.length > 60 ? `${line.slice(0, 57)}…` : line || "New chat";
 }
 

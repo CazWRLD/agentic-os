@@ -7,6 +7,7 @@ import { ThemeProvider } from "@/components/theme-provider";
 import { VoiceDock } from "@/components/voice/voice-dock";
 import { getOrCreateToken } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
+import { profileSkills } from "@/lib/hermes-profile";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -44,7 +45,7 @@ export default function RootLayout({
       <body className="min-h-screen antialiased font-sans">
         <ThemeProvider>
           <div className="flex min-h-screen flex-col md:flex-row">
-            <Nav agent={getConfig().agent_name || "Celeste"} />
+            <Nav agent={getConfig().agent_name || "Celeste"} skills={profileSkills().map(({ name, suite, description }) => ({ name, suite, description: description.slice(0, 140) }))} />
             <main className="flex-1 overflow-x-hidden flex flex-col">
               <TopBar agent={getConfig().agent_name || "Celeste"} />
               <div className="flex-1">{children}</div>
