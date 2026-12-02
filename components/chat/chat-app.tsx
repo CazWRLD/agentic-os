@@ -9,6 +9,7 @@ import { Markdown } from "./markdown";
 import { BrowserPanel, useBrowser } from "./browser-panel";
 import { makeRecognizer, type Rec } from "@/components/voice/voice-dock";
 import type { ChatPart, ChatStep, ChatSummary, ChatThread, ChatTurn } from "@/lib/chats";
+import { getCurrentChat, setCurrentChat } from "@/lib/current-chat";
 
 /**
  * The Chat page: a window onto Hermes.
@@ -70,16 +71,18 @@ export function ChatApp({ token, agent }: { token: string; agent: string }) {
     } catch { /* list stays as is */ }
   }, [auth]);
 
-  const openThread = useCallback(async (id: string | null) => {
+  const openThread = useCallback(async (id: string | null, quiet = false) => {
     if (running) return;
     setError(null);
     setThreadId(id);
+    setCurrentChat(id); // the Brain view text box continues this conversation
     const u = new URL(window.location.href);
     if (id) u.searchParams.set("thread", id); else u.searchParams.delete("thread");
     window.history.replaceState(null, "", u);
     if (!id) { setTurns([]); box.current?.focus(); return; }
     try {
       const r = await fetch(`/api/chat/threads/${id}`, { headers: auth });
+      if (r.status === 404 && quiet) { void openThreadRef.current(null); return; } // remembered chat was deleted
       if (!r.ok) throw new Error(r.status === 404 ? "That chat no longer exists." : `load ${r.status}`);
       const t = (await r.json()) as ChatThread;
       stick.current = true;
@@ -89,6 +92,9 @@ export function ChatApp({ token, agent }: { token: string; agent: string }) {
       setTurns([]);
     }
   }, [auth, running]);
+
+  const openThreadRef = useRef(openThread);
+  openThreadRef.current = openThread;
 
   const removeThread = useCallback(async (id: string) => {
     await fetch(`/api/chat/threads/${id}`, { method: "DELETE", headers: auth }).catch(() => {});
@@ -106,7 +112,11 @@ export function ChatApp({ token, agent }: { token: string; agent: string }) {
       here.searchParams.delete("q");
       window.history.replaceState(null, "", here);
       void sendRef.current(q);
-    } else if (id) void openThread(id);
+    } else {
+      // No thread in the URL: pick up the conversation the Brain view text box was in.
+      if (id) void openThread(id);
+      else { const last = getCurrentChat(); if (last) void openThread(last, true); }
+    }
     try {
       const s = JSON.parse(localStorage.getItem(PANEL_KEY) ?? "{}") as { w?: number; threads?: boolean };
       if (typeof s.w === "number") setPanelW(Math.min(70, Math.max(25, s.w)));
@@ -198,6 +208,7 @@ export function ChatApp({ token, agent }: { token: string; agent: string }) {
           if (ev.type === "thread") {
             if (ev.id !== threadId) {
               setThreadId(ev.id);
+              setCurrentChat(ev.id);
               const u = new URL(window.location.href);
               u.searchParams.set("thread", ev.id);
               window.history.replaceState(null, "", u);

@@ -5,6 +5,7 @@ import { Mic, MicOff, Send, X } from "lucide-react";
 import { usePathname } from "next/navigation";
 import Link from "next/link";
 import { useVoice } from "./use-voice";
+import { getCurrentChat, setCurrentChat } from "@/lib/current-chat";
 
 /**
  * Mic dock: talk to the assistant from any Console page.
@@ -22,13 +23,13 @@ import { useVoice } from "./use-voice";
  * the mic is live while the dock is hidden. The choice is remembered per browser.
  *
  * Speech-to-text uses the browser's Web Speech API (Chrome/Edge); typing works
- * everywhere. Replies come from Hermes via
- * /api/brain/ask and are spoken with the assistant's configured voice.
+ * everywhere. Replies come from Hermes via /api/brain/ask and are spoken with the
+ * assistant's configured voice. Turns land in the same chat thread as the Chat
+ * page (lib/current-chat), so the conversation carries over both ways.
  */
 
 // standby = hands-free, waiting to hear the assistant's name.
 type Phase = "idle" | "standby" | "listening" | "thinking" | "speaking";
-type Turn = { role: "user" | "assistant"; content: string };
 
 // Minimal typing for the vendor-prefixed Web Speech API.
 export type Rec = {
@@ -83,7 +84,7 @@ function Dock({ token, agent = "Celeste" }: { token: string; agent?: string }) {
   const [typed, setTyped] = useState("");
   const [supported, setSupported] = useState(true);
   const rec = useRef<Rec | null>(null);
-  const history = useRef<Turn[]>([]);
+  const [threadId, setThreadId] = useState<string | null>(null);
   const finalText = useRef("");
   const collapseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [handsFree, setHandsFree] = useState(false);
@@ -91,6 +92,7 @@ function Dock({ token, agent = "Celeste" }: { token: string; agent?: string }) {
   const wake = useRef(wakeWords(agent));
 
   useEffect(() => setSupported(makeRecognizer() !== null), []);
+  useEffect(() => setThreadId(getCurrentChat()), []);
   useEffect(() => {
     try { setHandsFree(localStorage.getItem(HANDS_FREE_KEY) === "1"); } catch { /* storage blocked: mic starts off */ }
   }, []);
@@ -125,11 +127,11 @@ function Dock({ token, agent = "Celeste" }: { token: string; agent?: string }) {
       const r = await fetch("/api/brain/ask", {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-        body: JSON.stringify({ text: q, history: history.current.slice(-8) }),
+        body: JSON.stringify({ text: q, thread_id: getCurrentChat() ?? undefined }),
       });
-      const data = (await r.json().catch(() => ({}))) as { reply?: string; error?: string };
+      const data = (await r.json().catch(() => ({}))) as { reply?: string; error?: string; thread_id?: string };
+      if (data.thread_id) { setCurrentChat(data.thread_id); setThreadId(data.thread_id); }
       if (!r.ok || !data.reply) throw new Error(data.error ?? `ask ${r.status}`);
-      history.current.push({ role: "user", content: q }, { role: "assistant", content: data.reply });
       setReply(data.reply);
       if (voice.enabled) {
         setPhase("speaking");
@@ -314,9 +316,9 @@ function Dock({ token, agent = "Celeste" }: { token: string; agent?: string }) {
           {reply && <p className="leading-relaxed">{reply}</p>}
           {error && <p className="mt-1 text-red-400">{error}</p>}
           {!supported && !heard && !reply && !error && <p className="text-[hsl(var(--fg-dim))]">Mic not supported in this browser. Type instead.</p>}
-          {reply && (
-            <Link href="/chat" onClick={close} className="mt-2 inline-block text-[hsl(var(--fg-dim))] underline-offset-2 hover:text-cyan-400 hover:underline">
-              Open Chat for the full conversation, tool steps and the browser panel
+          {(reply || error) && threadId && (
+            <Link href={`/chat?thread=${threadId}`} onClick={close} className="mt-2 inline-block text-[hsl(var(--fg-dim))] underline-offset-2 hover:text-[hsl(var(--accent-base))] hover:underline">
+              Continue in Chat (same conversation)
             </Link>
           )}
         </div>
