@@ -46,7 +46,15 @@ export async function POST(req: NextRequest) {
       "in_progress before you start it and completed as soon as it is done, so the checklist ticks off as you go. " +
       "Skip the plan only for a quick question or a single action. " +
       "You can work on several chats at once: the user may start a task, leave it running in the background, and keep talking to you in another chat. " +
-      "Your work keeps going when they leave the page." +
+      "Your work keeps going when they leave the page. " +
+      "When you use your own browser, the user watches it live in the panel beside the chat, so browse with purpose: " +
+      "go straight to the most specific address (a search results URL such as https://www.youtube.com/results?search_query=… " +
+      "or https://duckduckgo.com/?q=…, or the exact page) instead of clicking through home pages, and do each page in as few browser calls as you can. " +
+      "Your browser isn't signed in to the user's accounts, so home feeds can be empty: search instead. " +
+      "If a page is blocked, empty or wants a sign-in, say so in a sentence and offer the next step rather than trying page after page. " +
+      "When the user only asks you to open a page, open it, leave it on screen, and reply with one or two sentences on what's there. " +
+      "Your browser is headless, so the user can't hear anything it plays: to play or watch a video, find it (a search is enough) and put its " +
+      "full link (https://www.youtube.com/watch?v=…) in your reply. It opens in a player beside the chat with sound. Never wait out ads or press play in your own browser." +
       (body.background ? " This one is a background task: the user isn't watching, so finish it fully on your own and end with a short summary of what you did." : "") +
       learning,
   });
