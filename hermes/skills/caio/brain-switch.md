@@ -1,7 +1,7 @@
 ---
 name: brain-switch
 description: Change which model the assistant thinks with ("switch your brain to Fable", "switch to your local brain", "switch to the uncensored API", "which local model should I run") across four quadrants (cloud or local, standard or uncensored), pick the best local model for this machine, and report what is now active.
-version: 1.2.0
+version: 1.3.0
 trigger:
   - "switch your brain to"
   - "change your model"
@@ -62,9 +62,10 @@ python "{{AGENTIC_OS_DIR}}/scripts/brain_switch.py"
 
 1. **Status.** `L status` prints the active brain, whether Ollama is running and which local models are pulled.
 2. **Map the request.**
-   - "local brain", "go local" → `L local` (last local model used, else the first pulled).
+   - "local brain", "go local" → `L local`. This picks DeepSeek V4.1 Flash on abliteration.ai (hosted, not on this machine; needs `ABLIT_KEY`). Say so once: "DeepSeek Flash, hosted by abliteration.ai."
+   - "on this machine", "offline", "Ollama", "really local" → `L local <name>` with a pulled Ollama model.
    - A local model name ("qwen", "gemma 4 12b", "Qwen 3.5 9 billion") → `L local <name>`. Drop words like "billion parameters"; "9 billion" means `9b`. If it says several match, ask which.
-   - "cloud brain", "go back", "default brain" while local → `L cloud`. It restores the exact cloud model, provider and endpoint that were active before.
+   - "cloud brain", "go back", "default brain" while local → run exactly `L cloud` and nothing else (no file edits, no helpers). It restores the exact cloud model, provider and endpoint that were active before.
    - A cloud alias while local → `L cloud` first, then the cloud steps above.
 3. **Switch.** The script saves the cloud settings, then points the profile at Ollama (`model.provider custom`, `model.base_url http://127.0.0.1:11434/v1`). The first switch to a model creates a `<model>-64k` variant with a 64k context, which Hermes needs for tools; it's a config layer, not a download.
 4. **Confirm** in one sentence with the model and size, e.g. "Qwen 3.5, 9 billion parameters, running on this machine." Wake-word sessions pick it up on the next wake; type `/model` to swap an open chat.

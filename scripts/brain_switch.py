@@ -6,7 +6,8 @@ HERMES_HOME (Hermes sets it for its own sessions) or --profile. Standard library
 
   python brain_switch.py status                 what is active, Ollama up?, local models
   python brain_switch.py list                   local models Ollama has pulled
-  python brain_switch.py local [name]           "qwen", "gemma 4 12b"; no name = last local model used
+  python brain_switch.py local                  the "go local" default: DeepSeek V4.1 Flash (hosted on abliteration.ai, see LOCAL_DEFAULT)
+  python brain_switch.py local [name]           a model Ollama has pulled: "qwen", "gemma 4 12b"
   python brain_switch.py cloud                  back to the cloud model that was active before
   python brain_switch.py uncensored [model]     uncensored cloud API (abliteration.ai): "flash" (default), "v2", "standard"
   python brain_switch.py uncensored local       the uncensored (abliterated) local model you pulled
@@ -48,6 +49,10 @@ UNC_MODELS = {"flash": "abliterated-model-large-flash", "deepseek": "abliterated
               "v2": "abliterated-model-large-v2", "large": "abliterated-model-large-v2", "glm": "abliterated-model-large-v2",
               "standard": "abliterated-model", "small": "abliterated-model"}
 UNCENSORED_TAG = re.compile(r"abliterat|uncensor", re.I)
+# What a bare "go local" picks. "flash" = DeepSeek V4.1 Flash on abliteration.ai: hosted, not on this
+# machine, but far better at running skills than a small Ollama model (a 9B model could not run the
+# switch back to cloud). Set AOS_LOCAL_DEFAULT=ollama to make a bare "local" use Ollama again.
+LOCAL_DEFAULT = (os.environ.get("AOS_LOCAL_DEFAULT") or "flash").strip().lower()
 
 
 def hermes_bin() -> str:
@@ -204,6 +209,9 @@ def main() -> int:
                "cloud_saved": state.get("cloud", {}).get("default")}
         print(json.dumps(out if a.action == "status" else out["local_models"], indent=2))
         return 0
+
+    if a.action == "local" and not a.name and LOCAL_DEFAULT != "ollama":
+        a.action, a.name = "uncensored", [LOCAL_DEFAULT]
 
     if a.action == "uncensored" and not (a.name and a.name[0].lower() == "local"):
         word = norm(" ".join(a.name)) or "flash"
