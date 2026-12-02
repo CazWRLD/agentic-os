@@ -56,7 +56,7 @@ def make_shortcut(lnk: Path) -> None:
         "$s.TargetPath=$env:AOS_TARGET;$s.Arguments=$env:AOS_ARGS;$s.WorkingDirectory=$env:AOS_DIR;"
         "$s.IconLocation=$env:AOS_ICON;$s.Description='Open Agentic OS';$s.Save()"
     )
-    env = dict(os.environ, AOS_LNK=str(lnk), AOS_TARGET=str(target), AOS_ARGS=f'"{HERE / "start_celeste.py"}" app',
+    env = dict(os.environ, AOS_LNK=str(lnk), AOS_TARGET=str(target), AOS_ARGS=f'"{HERE / "agentic_os.py"}"',
                AOS_DIR=str(HERE.parent), AOS_ICON=f"{ICON},0")
     lnk.parent.mkdir(parents=True, exist_ok=True)
     r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], env=env, capture_output=True, text=True)

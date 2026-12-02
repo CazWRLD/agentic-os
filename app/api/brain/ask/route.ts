@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { validateToken } from "@/lib/auth";
 import { hermes } from "@/lib/hermes";
+import { modelErrorMessage, recordModelRun } from "@/lib/model-health";
 import { historyFor, newThreadId, readThread, saveThread, titleFrom, type ChatThread } from "@/lib/chats";
 
 export const dynamic = "force-dynamic";
@@ -39,12 +40,17 @@ export async function POST(req: NextRequest) {
         "Reply in one to three short plain-text sentences, no markdown, since the reply is spoken aloud. " +
         "For 'reverse engineer <site>' requests, use the teardown skill; its live progress shows on screen.",
     });
+    // A provider that fails quietly streams nothing back: say so instead of a blank reply.
+    if (!reply) throw new Error("");
     thread.turns.push({ role: "assistant", parts: [{ kind: "text", text: reply }], at: Date.now(), status: "done" });
     thread.updated = Date.now();
     saveThread(thread);
+    recordModelRun(true);
     return NextResponse.json({ reply, thread_id: thread.id });
   } catch (e) {
-    const message = (e as Error).message;
+    const raw = (e as Error).message;
+    recordModelRun(false, raw || "empty reply");
+    const message = modelErrorMessage(raw);
     thread.turns.push({ role: "assistant", parts: [], at: Date.now(), status: "error", error: message });
     thread.updated = Date.now();
     try { saveThread(thread); } catch { /* the error still reaches the dock */ }

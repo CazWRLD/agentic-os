@@ -147,6 +147,7 @@ function Dock({ token, agent = "Celeste" }: { token: string; agent?: string }) {
         ? "Lost the connection to the Console before the reply came back. It may have restarted; ask again."
         : (e as Error).message);
       setPhase("idle");
+      window.dispatchEvent(new Event("aos:health")); // the system banner re-checks and shows the cause
     }
   }, [token, voice, scheduleCollapse]);
 

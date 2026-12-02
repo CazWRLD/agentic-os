@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { validateToken } from "@/lib/auth";
 import { hermes } from "@/lib/hermes";
 import { getConfig } from "@/lib/config";
+import { modelErrorMessage, recordModelRun } from "@/lib/model-health";
 import {
   historyFor, newThreadId, readThread, saveThread, titleFrom,
   type ChatPart, type ChatStep, type ChatThread, type ChatTurn,
@@ -110,14 +111,29 @@ export async function POST(req: NextRequest) {
             // Some runs send the whole answer only here.
             const said = parts.filter((p) => p.kind === "text").map((p) => (p as { text: string }).text).join("");
             if (!said.trim() && ev.output) { appendText(ev.output); send({ type: "text", text: ev.output }); }
+            if (!said.trim() && !ev.output && steps.length === 0) {
+              // A provider that fails quietly ends the run "completed" with nothing in it.
+              turn.status = "error";
+              turn.error = modelErrorMessage("");
+              recordModelRun(false, "empty reply");
+              send({ type: "error", message: turn.error });
+              continue;
+            }
             turn.status = "done";
             turn.usage = ev.usage ? { input_tokens: ev.usage.input_tokens, output_tokens: ev.usage.output_tokens } : undefined;
+            recordModelRun(true);
             send({ type: "done", usage: turn.usage });
           } else if (ev.event === "run.failed") {
             if (req.signal.aborted) { turn.status = "stopped"; continue; }
+            // Unfinished turns (iteration budget, partial) fail without an `error`: keep their text.
+            const extra = ev as { output?: string; turn_exit_reason?: string };
+            const said = parts.some((p) => p.kind === "text" && p.text.trim());
+            if (!said && extra.output) { appendText(extra.output); send({ type: "text", text: extra.output }); }
+            const raw = ev.error || extra.turn_exit_reason || "";
             turn.status = "error";
-            turn.error = ev.error;
-            send({ type: "error", message: ev.error });
+            turn.error = ev.error ? modelErrorMessage(raw) : `The run stopped before finishing${raw ? ` (${raw})` : ""}.`;
+            if (ev.error) recordModelRun(false, raw);
+            send({ type: "error", message: turn.error });
           }
         }
         if (turn.status === "streaming") turn.status = req.signal.aborted ? "stopped" : "done";
@@ -125,7 +141,8 @@ export async function POST(req: NextRequest) {
       } catch (e) {
         turn.status = req.signal.aborted ? "stopped" : "error";
         if (turn.status === "error") {
-          turn.error = (e as Error).message;
+          turn.error = modelErrorMessage((e as Error).message);
+          recordModelRun(false, (e as Error).message);
           send({ type: "error", message: turn.error });
         }
       } finally {

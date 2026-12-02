@@ -141,3 +141,13 @@ cat > ~/.hermes/agentic-os/config.json <<EOF
 {"vault_path": "$HOME/Documents/Second Brain", "port": 18443}
 EOF
 ```
+
+## Desktop app (Windows)
+
+`scripts/agentic_os.py` is what the "Agentic OS" desktop and Start menu shortcuts run (`python scripts/install_app.py` creates them; older shortcuts that run `start_celeste.py app` hand over to it). It is a single-instance tray app that:
+
+- builds the Console into one of two slots, `.next-app-a` / `.next-app-b`, stamped with a fingerprint of the source (`<slot>/aos-build.json`), and never rebuilds the slot it is serving. A new build is swapped in when Hermes is idle, after checking the page and its CSS load; otherwise it rolls back.
+- health-checks the Console (`/api/health`) and Hermes every 10 s and restarts either after ~30 s of silence (max 5 restarts per 10 min, then it stops and says so). A healthy Console on the port is adopted even if something else started it, so a manual restart is fine as long as it comes back within 30 s.
+- reads model health (`/api/health?full=1`, from `lib/model-health.ts`) and shows a warning icon and notification with the fix when the provider fails.
+
+Useful commands while it runs: `python scripts/agentic_os.py status`, `... restart`, `... rebuild`, `... stop [--all]`. Logs: `~/.hermes/agentic-os/logs/`. Test a change to the app itself on a side port so the live one is untouched: `python scripts/agentic_os.py --port 18447 --no-gateway --background`.

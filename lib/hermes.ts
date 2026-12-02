@@ -448,12 +448,16 @@ class HermesClient {
       headers: { ...this.headers(extraHeaders), accept: "text/event-stream" },
       body: JSON.stringify({ model: "hermes-agent", messages, stream: true }),
     });
-    if (!res.ok || !res.body) throw new Error(`Chat failed: ${res.status}`);
+    if (!res.ok || !res.body) {
+      const detail = await res.text().catch(() => "");
+      throw new Error(`Chat failed: ${res.status} ${detail.slice(0, 500)}`.trim());
+    }
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buf = "";
     let out = "";
+    let streamError: string | null = null;
     const take = (block: string) => {
       // Named events (hermes.tool.progress) and ": keepalive" comments carry no reply text.
       if (/^event:/m.test(block)) return;
@@ -464,7 +468,12 @@ class HermesClient {
         try {
           const chunk = JSON.parse(raw) as {
             choices?: Array<{ delta?: { content?: string }; message?: { content?: string } }>;
+            error?: { message?: string } | string;
           };
+          if (chunk.error) {
+            streamError = typeof chunk.error === "string" ? chunk.error : chunk.error.message ?? JSON.stringify(chunk.error);
+            continue;
+          }
           const c = chunk.choices?.[0];
           out += c?.delta?.content ?? c?.message?.content ?? "";
         } catch {
@@ -487,6 +496,7 @@ class HermesClient {
     } finally {
       reader.cancel().catch(() => {});
     }
+    if (streamError && !out.trim()) throw new Error(streamError);
     return out.trim();
   }
 

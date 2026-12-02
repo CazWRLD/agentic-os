@@ -171,10 +171,9 @@ def main() -> None:
     args = [a.lower() for a in sys.argv[1:]]
     action = args[0] if args and args[0] in ("start", "stop", "restart", "app") else "start"
     names = [a for a in args if a in SERVICES] or list(SERVICES)
-    if action == "app":  # desktop shortcut: bring everything up, then open the app window
-        start(list(SERVICES))
-        if listening(18443):
-            open_app_window()
+    if action == "app":  # older desktop shortcuts: hand over to the desktop app (tray, health checks, fresh builds)
+        import agentic_os
+        agentic_os.main([])
         return
     if action in ("stop", "restart"):
         stop(names)

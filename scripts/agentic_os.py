@@ -1,0 +1,1040 @@
+#!/usr/bin/env python3
+"""Agentic OS desktop app for Windows: launcher, supervisor and tray icon. Standard library only.
+
+  pythonw agentic_os.py               open the app: start what's missing, open the window, stay in the tray
+  python  agentic_os.py --background  same, without opening a window (used by Start with Windows)
+  python  agentic_os.py status        what's running, which build, where the logs are
+  python  agentic_os.py rebuild       build the current code and swap it in (asks the running app)
+  python  agentic_os.py restart       restart the Console (asks the running app; starts one if none)
+  python  agentic_os.py stop [--all]  stop the app and the Console (--all: Hermes too)
+
+  --port N        Console port (default: config.json `port`, else 18443)
+  --no-gateway    leave Hermes alone (don't start or watch it)
+
+What it fixes:
+  * One instance. Clicking the icon again focuses the open window instead of stacking servers.
+  * Never a stale build. The Console is built into one of two slots (.next-app-a / .next-app-b),
+    stamped with a fingerprint of the source. The served slot is never rebuilt in place (that is
+    what broke CSS before); a new build goes into the other slot and is swapped in when Hermes is
+    idle, with automatic rollback if it doesn't come up with its styles.
+  * Health checks every 10 s. A Console or Hermes that stops answering is restarted, with backoff,
+    and the tray says so. A model that fails (expired sign-in, rejected key, no credits) shows as a
+    warning icon and a notification with the fix.
+  * A splash window opens at once, shows what is happening (building, starting, what failed), and
+    turns into the Console when it's ready.
+
+Logs: ~/.hermes/agentic-os/logs (app.log, console.log, gateway.log, build.log).
+"""
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes as wt
+import hashlib
+import json
+import logging
+import logging.handlers
+import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import start_celeste as sc  # noqa: E402  (port + process helpers shared with the CLI script)
+
+REPO = Path(__file__).resolve().parent.parent
+APP_DIR = Path.home() / ".hermes" / "agentic-os"
+LOG_DIR = APP_DIR / "logs"
+ICON = APP_DIR / "agentic-os.ico"
+SPLASH = Path(__file__).resolve().parent / "app" / "starting.html"
+SLOTS = (".next-app-a", ".next-app-b")
+LEGACY_SLOT = ".next"  # what plain `npm run build` produces; last-resort fallback
+SOURCES = ("app", "components", "lib", "hooks", "styles", "public", "middleware.ts", "next.config.mjs",
+           "package.json", "package-lock.json", "tailwind.config.ts", "postcss.config.mjs", "tsconfig.json")
+NO_WINDOW = 0x08000000
+DETACHED = 0x00000008 | 0x00000200
+
+TICK_S = 10                 # health check interval
+FAILS_BEFORE_RESTART = 3    # consecutive failed checks (~30 s) before a restart
+MAX_RESTARTS = 5            # per RESTART_WINDOW_S; then stop trying and say so
+RESTART_WINDOW_S = 600
+IDLE_WAIT_S = 30 * 60       # how long a finished build waits for Hermes to go idle before swapping
+BUILD_TIMEOUT_S = 20 * 60
+
+log = logging.getLogger("agentic-os")
+
+
+# --------------------------------------------------------------------------- config
+
+def read_config() -> dict:
+    try:
+        return json.loads((APP_DIR / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def profile_dir(profile: str) -> Path:
+    root = Path(os.environ.get("LOCALAPPDATA", "")) / "hermes"
+    if not root.exists():
+        root = Path.home() / ".hermes"
+    return root if profile == "default" else root / "profiles" / profile
+
+
+def profile_env(profile: str, name: str) -> str | None:
+    try:
+        for line in (profile_dir(profile) / ".env").read_text(encoding="utf-8").splitlines():
+            m = re.match(r"\s*([A-Za-z_]\w*)\s*=\s*(.*?)\s*$", line)
+            if m and m.group(1) == name and m.group(2):
+                return m.group(2).strip("'\"")
+    except OSError:
+        pass
+    return None
+
+
+def node_exe() -> str:
+    bundled = Path(os.environ.get("LOCALAPPDATA", "")) / "hermes" / "node" / "node.exe"
+    return str(bundled) if bundled.exists() else (shutil.which("node") or "node")
+
+
+def setup_logging() -> None:
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    h = logging.handlers.RotatingFileHandler(LOG_DIR / "app.log", maxBytes=2_000_000, backupCount=2, encoding="utf-8")
+    h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    log.addHandler(h)
+    if sys.stdout:
+        log.addHandler(logging.StreamHandler(sys.stdout))
+    log.setLevel(logging.INFO)
+
+
+def open_log(name: str):
+    """Append to a service log, rolling it over at 5 MB."""
+    p = LOG_DIR / name
+    try:
+        if p.exists() and p.stat().st_size > 5_000_000:
+            p.replace(p.with_suffix(".log.1"))
+    except OSError:
+        pass
+    return open(p, "a", encoding="utf-8", errors="replace")
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True, check=True,
+                          creationflags=NO_WINDOW, timeout=30).stdout
+
+
+# --------------------------------------------------------------------------- build fingerprint
+
+def fingerprint() -> dict:
+    """What the Console source looks like now: commit plus every uncommitted change under SOURCES."""
+    paths = [s for s in SOURCES if (REPO / s).exists()]
+    h = hashlib.sha256()
+    try:
+        head = git("rev-parse", "HEAD").strip()
+        h.update(head.encode())
+        dirty = sorted(p for p in git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *paths)
+                       .split("\0") if p)
+        for entry in dirty:
+            rel = entry[3:]
+            h.update(entry.encode())
+            f = REPO / rel
+            if f.is_file():
+                h.update(hashlib.sha256(f.read_bytes()).digest())
+        return {"fingerprint": h.hexdigest()[:20], "commit": head[:12], "dirty": bool(dirty)}
+    except (OSError, subprocess.SubprocessError):
+        for s in paths:  # no git: fall back to file sizes and times
+            base = REPO / s
+            for f in sorted(base.rglob("*") if base.is_dir() else [base]):
+                if f.is_file():
+                    st = f.stat()
+                    h.update(f"{f.relative_to(REPO)}:{st.st_size}:{st.st_mtime_ns}".encode())
+        return {"fingerprint": h.hexdigest()[:20], "commit": None, "dirty": None}
+
+
+def slot_stamp(slot: str) -> dict | None:
+    d = REPO / slot
+    if not (d / "BUILD_ID").exists():
+        return None
+    try:
+        return json.loads((d / "aos-build.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}  # built, but not by this app
+
+
+# --------------------------------------------------------------------------- HTTP
+
+def get_json(url: str, timeout: float = 5, headers: dict | None = None) -> dict | None:
+    try:
+        req = urllib.request.Request(url, headers=headers or {})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8", "replace"))
+    except (OSError, ValueError, urllib.error.URLError):
+        return None
+
+
+def get_status(url: str, timeout: float = 15) -> tuple[int, str]:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return r.status, r.read(400_000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, ""
+    except (OSError, urllib.error.URLError):
+        return 0, ""
+
+
+# --------------------------------------------------------------------------- windows
+
+user32 = ctypes.windll.user32
+kernel32 = ctypes.windll.kernel32
+shell32 = ctypes.windll.shell32
+
+WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+user32.EnumWindows.argtypes = [WNDENUMPROC, wt.LPARAM]
+user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+user32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+user32.IsWindowVisible.argtypes = [wt.HWND]
+user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+user32.SetForegroundWindow.argtypes = [wt.HWND]
+user32.IsIconic.argtypes = [wt.HWND]
+user32.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
+user32.FindWindowW.restype = wt.HWND
+user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+
+
+def find_app_window() -> int | None:
+    """The Console's app window: a Chromium window whose title ends in 'Agentic OS' (browser tabs add the browser name)."""
+    found: list[int] = []
+
+    def cb(hwnd, _):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        cls = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(hwnd, cls, 64)
+        if cls.value != "Chrome_WidgetWin_1":
+            return True
+        title = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(hwnd, title, 256)
+        if title.value.rstrip().endswith("Agentic OS"):
+            found.append(hwnd)
+            return False
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(cb), 0)
+    return found[0] if found else None
+
+
+def focus_window(hwnd: int) -> None:
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+    user32.SetForegroundWindow(hwnd)
+
+
+def file_url(p: Path) -> str:
+    return "file:///" + str(p).replace("\\", "/").replace(" ", "%20")
+
+
+# --------------------------------------------------------------------------- tray icon
+
+LRESULT = ctypes.c_ssize_t
+WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+
+
+class WNDCLASSEXW(ctypes.Structure):
+    _fields_ = [("cbSize", wt.UINT), ("style", wt.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", ctypes.c_int),
+                ("cbWndExtra", ctypes.c_int), ("hInstance", wt.HINSTANCE), ("hIcon", wt.HICON),
+                ("hCursor", wt.HANDLE), ("hbrBackground", wt.HBRUSH), ("lpszMenuName", wt.LPCWSTR),
+                ("lpszClassName", wt.LPCWSTR), ("hIconSm", wt.HICON)]
+
+
+class NOTIFYICONDATAW(ctypes.Structure):
+    _fields_ = [("cbSize", wt.DWORD), ("hWnd", wt.HWND), ("uID", wt.UINT), ("uFlags", wt.UINT),
+                ("uCallbackMessage", wt.UINT), ("hIcon", wt.HICON), ("szTip", wt.WCHAR * 128),
+                ("dwState", wt.DWORD), ("dwStateMask", wt.DWORD), ("szInfo", wt.WCHAR * 256),
+                ("uTimeout", wt.UINT), ("szInfoTitle", wt.WCHAR * 64), ("dwInfoFlags", wt.DWORD),
+                ("guidItem", ctypes.c_byte * 16), ("hBalloonIcon", wt.HICON)]
+
+
+user32.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+user32.DefWindowProcW.restype = LRESULT
+user32.RegisterClassExW.argtypes = [ctypes.POINTER(WNDCLASSEXW)]
+user32.CreateWindowExW.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int, ctypes.c_int,
+                                   ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID]
+user32.CreateWindowExW.restype = wt.HWND
+user32.LoadImageW.argtypes = [wt.HINSTANCE, wt.LPCWSTR, wt.UINT, ctypes.c_int, ctypes.c_int, wt.UINT]
+user32.LoadImageW.restype = wt.HANDLE
+user32.LoadIconW.argtypes = [wt.HINSTANCE, wt.LPVOID]
+user32.LoadIconW.restype = wt.HICON
+user32.CreatePopupMenu.restype = wt.HMENU
+user32.AppendMenuW.argtypes = [wt.HMENU, wt.UINT, ctypes.c_size_t, wt.LPCWSTR]
+user32.TrackPopupMenu.argtypes = [wt.HMENU, wt.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND, wt.LPVOID]
+user32.DestroyMenu.argtypes = [wt.HMENU]
+user32.DestroyWindow.argtypes = [wt.HWND]
+user32.GetMessageW.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT]
+user32.TranslateMessage.argtypes = [ctypes.POINTER(wt.MSG)]
+user32.DispatchMessageW.argtypes = [ctypes.POINTER(wt.MSG)]
+user32.RegisterWindowMessageW.argtypes = [wt.LPCWSTR]
+shell32.Shell_NotifyIconW.argtypes = [wt.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
+kernel32.GetModuleHandleW.restype = wt.HMODULE
+kernel32.CreateMutexW.argtypes = [wt.LPVOID, wt.BOOL, wt.LPCWSTR]
+kernel32.CreateMutexW.restype = wt.HANDLE
+
+WM_DESTROY, WM_CLOSE, WM_COMMAND, WM_USER, WM_APP = 0x0002, 0x0010, 0x0111, 0x0400, 0x8000
+WM_LBUTTONUP, WM_RBUTTONUP = 0x0202, 0x0205
+NIN_BALLOONUSERCLICK = WM_USER + 5
+WM_TRAY = WM_APP + 1
+WM_REMOTE = WM_APP + 2   # wParam = remote command index (second instance / CLI -> running app)
+REMOTE_CMDS = ("open", "restart_console", "rebuild", "quit", "quit_all")
+NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
+NIF_MESSAGE, NIF_ICON, NIF_TIP, NIF_INFO = 1, 2, 4, 0x10
+NIIF_INFO, NIIF_WARNING, NIIF_ERROR = 1, 2, 3
+MF_STRING, MF_GRAYED, MF_CHECKED, MF_SEPARATOR = 0, 1, 8, 0x800
+TPM_RIGHTBUTTON, TPM_RETURNCMD, TPM_NONOTIFY = 0x2, 0x100, 0x80
+
+
+class Tray:
+    """A notification-area icon with a right-click menu, drawn with plain Win32 calls."""
+
+    def __init__(self, class_name: str, on_command, menu_items):
+        self.on_command = on_command          # callable(cmd: str)
+        self.menu_items = menu_items          # callable() -> [(label, cmd | None, flags)]
+        self._proc = WNDPROC(self._wndproc)   # keep a reference: ctypes callbacks die with their object
+        self._taskbar_created = -1            # set before CreateWindowEx: it sends messages straight away
+        hinst = kernel32.GetModuleHandleW(None)
+        wc = WNDCLASSEXW(cbSize=ctypes.sizeof(WNDCLASSEXW), lpfnWndProc=self._proc, hInstance=hinst,
+                         lpszClassName=class_name)
+        user32.RegisterClassExW(ctypes.byref(wc))
+        self.hwnd = user32.CreateWindowExW(0, class_name, "Agentic OS", 0, 0, 0, 0, 0, None, None, hinst, None)
+        self._taskbar_created = user32.RegisterWindowMessageW("TaskbarCreated")
+        self.icon_ok = self._load_icon()
+        self.icon_warn = user32.LoadIconW(None, ctypes.c_void_p(32515))  # IDI_WARNING
+        self._icon = self.icon_ok
+        self._tip = "Agentic OS"
+        self._add()
+
+    def _load_icon(self):
+        if ICON.exists():
+            h = user32.LoadImageW(None, str(ICON), 1, 16, 16, 0x10)  # IMAGE_ICON, LR_LOADFROMFILE
+            if h:
+                return h
+        return user32.LoadIconW(None, ctypes.c_void_p(32512))  # IDI_APPLICATION
+
+    def _nid(self, flags: int) -> NOTIFYICONDATAW:
+        nid = NOTIFYICONDATAW(cbSize=ctypes.sizeof(NOTIFYICONDATAW), hWnd=self.hwnd, uID=1, uFlags=flags,
+                              uCallbackMessage=WM_TRAY, hIcon=self._icon)
+        nid.szTip = self._tip[:127]
+        return nid
+
+    def _add(self) -> None:
+        shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(self._nid(NIF_MESSAGE | NIF_ICON | NIF_TIP)))
+
+    def update(self, tip: str, warn: bool) -> None:
+        self._tip, self._icon = tip, (self.icon_warn if warn else self.icon_ok)
+        shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(self._nid(NIF_ICON | NIF_TIP)))
+
+    def notify(self, title: str, text: str, level: int = NIIF_INFO) -> None:
+        nid = self._nid(NIF_INFO)
+        nid.szInfoTitle, nid.szInfo, nid.dwInfoFlags = title[:63], text[:255], level
+        shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
+
+    def close(self) -> None:
+        user32.PostMessageW(self.hwnd, WM_CLOSE, 0, 0)
+
+    def _menu(self) -> None:
+        menu = user32.CreatePopupMenu()
+        cmds: dict[int, str] = {}
+        for i, (label, cmd, flags) in enumerate(self.menu_items(), start=1):
+            if label == "-":
+                user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
+                continue
+            user32.AppendMenuW(menu, MF_STRING | flags | (0 if cmd else MF_GRAYED), i, label)
+            if cmd:
+                cmds[i] = cmd
+        pt = wt.POINT()
+        user32.GetCursorPos(ctypes.byref(pt))
+        user32.SetForegroundWindow(self.hwnd)  # or the menu won't close on an outside click
+        chosen = user32.TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0,
+                                       self.hwnd, None)
+        user32.PostMessageW(self.hwnd, 0, 0, 0)
+        user32.DestroyMenu(menu)
+        if chosen in cmds:
+            self.on_command(cmds[chosen])
+
+    def _wndproc(self, hwnd, msg, wparam, lparam):
+        try:
+            if msg == WM_TRAY:
+                if lparam == WM_LBUTTONUP or lparam == NIN_BALLOONUSERCLICK:
+                    self.on_command("open")
+                elif lparam == WM_RBUTTONUP:
+                    self._menu()
+                return 0
+            if msg == WM_REMOTE:
+                if 0 <= wparam < len(REMOTE_CMDS):
+                    self.on_command(REMOTE_CMDS[wparam])
+                return 0
+            if msg == self._taskbar_created:  # Explorer restarted: put the icon back
+                self._add()
+                return 0
+            if msg == WM_CLOSE:
+                user32.DestroyWindow(hwnd)
+                return 0
+            if msg == WM_DESTROY:
+                shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self._nid(0)))
+                user32.PostQuitMessage(0)
+                return 0
+        except Exception:  # an exception escaping a ctypes callback kills the message loop silently
+            log.exception("tray handler failed")
+        return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def run(self) -> None:
+        msg = wt.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+
+
+# --------------------------------------------------------------------------- the app
+
+class App:
+    def __init__(self, port: int, gateway: bool, background: bool):
+        cfg = read_config()
+        self.port = port
+        self.url = f"http://127.0.0.1:{port}/"
+        self.gateway_on = gateway
+        self.background = background
+        self.profile = os.environ.get("HERMES_PROFILE") or cfg.get("hermes_profile") or "default"
+        self.gw_url = (cfg.get("hermes_api_url") or "http://127.0.0.1:8642").rstrip("/")
+        self.gw_port = int(re.search(r":(\d+)", self.gw_url).group(1)) if re.search(r":(\d+)", self.gw_url) else 8642
+        self.state_file = APP_DIR / f"app-state-{port}.json"
+        self.status_file = LOG_DIR / f"launch-status-{port}.js"
+        self.cmds: queue.Queue[str] = queue.Queue()
+        self.lock = threading.RLock()
+        self.console_proc: subprocess.Popen | None = None
+        self.gateway_proc: subprocess.Popen | None = None
+        self.served_slot: str | None = None
+        self.status = {"console": "starting", "gateway": "starting" if gateway else "not watched",
+                       "model": "unknown", "message": ""}
+        self.console_fails = 0
+        self.gateway_fails = 0
+        self.restarts: dict[str, list[float]] = {"console": [], "gateway": []}
+        self.gave_up: set[str] = set()
+        self.building = False
+        self.swapping = False
+        self.update_ready: dict | None = None
+        self.notified: set[str] = set()
+        self.paused_until = 0.0
+        self.tray: Tray | None = None
+        self.stopping = threading.Event()
+
+    # ---- persistence and status
+
+    def load_state(self) -> dict:
+        try:
+            return json.loads(self.state_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def save_state(self, **kv) -> None:
+        s = self.load_state()
+        s.update(kv)
+        self.state_file.write_text(json.dumps(s, indent=2), encoding="utf-8")
+
+    def set_status(self, message: str, **kv) -> None:
+        self.status.update(kv)
+        self.status["message"] = message
+        self.status["at"] = time.time()
+        if message:
+            log.info(message)
+        try:  # the splash page reads this file every 2 s (a script tag works from file://)
+            self.status_file.write_text(f"window.AOS_STATUS = {json.dumps(self.status)};", encoding="utf-8")
+        except OSError:
+            pass
+        self.refresh_tray()
+
+    def refresh_tray(self) -> None:
+        if not self.tray:
+            return
+        s = self.status
+        problems = [f"Console {s['console']}" if s["console"] not in ("running",) else "",
+                    f"Hermes {s['gateway']}" if s["gateway"] not in ("running", "not watched") else "",
+                    "model failing" if s["model"] in ("down", "degraded") else ""]
+        problems = [p for p in problems if p]
+        tip = "Agentic OS: " + (", ".join(problems) if problems else "running")
+        if self.update_ready:
+            tip += " (update ready)"
+        self.tray.update(tip, warn=bool(problems) and s["console"] not in ("starting", "building", "updating"))
+
+    def toast(self, key: str, title: str, text: str, level: int = NIIF_INFO, once: bool = True) -> None:
+        if once and key in self.notified:
+            return
+        self.notified.add(key)
+        log.info("notify: %s: %s", title, text)
+        if self.tray:
+            self.tray.notify(title, text, level)
+
+    # ---- windows
+
+    def open_window(self) -> None:
+        hwnd = find_app_window()
+        if hwnd:
+            focus_window(hwnd)
+            return
+        if self.console_healthy():
+            sc.open_app_window(self.url)
+        else:
+            self.open_splash()
+
+    def open_splash(self) -> None:
+        q = f"?url={self.url}&status={file_url(self.status_file)}&logs={file_url(LOG_DIR)}"
+        sc.open_app_window(file_url(SPLASH) + q)
+
+    # ---- console
+
+    def console_health(self) -> dict | None:
+        h = get_json(self.url + "api/health", timeout=8)
+        return h if h and h.get("name") == "agentic-os-console" else None
+
+    def console_healthy(self) -> bool:
+        return self.console_health() is not None
+
+    def assets_ok(self) -> bool:
+        """The page loads and its stylesheets exist: the check that catches a half-swapped build."""
+        code, html = get_status(self.url, timeout=60)
+        if code != 200:
+            log.warning("page check: GET / returned %s", code)
+            return False
+        css = re.findall(r'href="(/_next/static/[^"]+?\.css)"', html)
+        for href in css[:3]:
+            c, _ = get_status(self.url.rstrip("/") + href, timeout=15)
+            if c != 200:
+                log.warning("page check: %s returned %s", href, c)
+                return False
+        return True
+
+    def start_console(self, slot: str) -> bool:
+        with self.lock:
+            if not sc.free_port("console", self.port):
+                self.set_status(f"Port {self.port} is held by a process that won't stop.", console="blocked")
+                return False
+            env = dict(os.environ, NEXT_DIST_DIR=slot)
+            out = open_log("console.log")
+            out.write(f"\n==== {time.ctime()} start {slot} on {self.port}\n")
+            out.flush()
+            self.console_proc = subprocess.Popen(
+                [node_exe(), "node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", str(self.port)],
+                cwd=REPO, env=env, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                creationflags=DETACHED)
+            self.served_slot = slot
+        deadline = time.time() + 90
+        while time.time() < deadline:
+            if self.console_proc.poll() is not None:
+                break
+            if self.console_healthy():
+                if self.assets_ok():
+                    self.console_fails = 0
+                    self.set_status(f"Console running ({slot}).", console="running")
+                    return True
+                break
+            time.sleep(1)
+        self.set_status(f"The Console didn't come up from {slot}. See console.log.", console="down")
+        self.stop_console()
+        return False
+
+    def stop_console(self) -> None:
+        with self.lock:
+            if self.console_proc and self.console_proc.poll() is None:
+                for p in sc.child_tree(self.console_proc.pid):
+                    sc.terminate(p)
+            self.console_proc = None
+            sc.free_port("console", self.port)
+
+    def current_slot(self, fp: dict) -> str | None:
+        for slot in SLOTS:
+            st = slot_stamp(slot)
+            if st and st.get("fingerprint") == fp["fingerprint"]:
+                return slot
+        return None
+
+    def fallback_slots(self) -> list[str]:
+        """Built slots, newest first, then the legacy .next."""
+        built = [(s, slot_stamp(s)) for s in SLOTS]
+        built = sorted([(s, st) for s, st in built if st is not None], key=lambda x: -(x[1].get("built_at") or 0))
+        out = [s for s, _ in built]
+        if (REPO / LEGACY_SLOT / "BUILD_ID").exists():
+            out.append(LEGACY_SLOT)
+        return out
+
+    def build(self, fp: dict) -> str | None:
+        """Build into the slot that isn't being served. Returns the slot, or None on failure."""
+        target = next((s for s in SLOTS if s != self.served_slot), SLOTS[0])
+        other = next((s for s in SLOTS if s != target), None)
+        self.building = True
+        self.set_status("Building the latest Console. This takes a minute or two.", console=self.status["console"])
+        try:
+            d = REPO / target
+            shutil.rmtree(d, ignore_errors=True)
+            if other and (REPO / other / "cache").exists():  # reuse the compiler cache: much faster
+                shutil.copytree(REPO / other / "cache", d / "cache", dirs_exist_ok=True)
+            out = open_log("build.log")
+            out.write(f"\n==== {time.ctime()} build {target} {fp}\n")
+            out.flush()
+            # `next build` rewrites tsconfig.json to include <distDir>/types; put it back so the
+            # source (and its fingerprint) don't change just because a build ran.
+            tsconfig = REPO / "tsconfig.json"
+            saved = tsconfig.read_bytes() if tsconfig.exists() else None
+            try:
+                r = subprocess.run([node_exe(), "node_modules/next/dist/bin/next", "build"], cwd=REPO,
+                                   env=dict(os.environ, NEXT_DIST_DIR=target, NEXT_TELEMETRY_DISABLED="1"),
+                                   stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                   creationflags=NO_WINDOW, timeout=BUILD_TIMEOUT_S)
+            finally:
+                out.close()
+                if saved is not None and tsconfig.read_bytes() != saved:
+                    tsconfig.write_bytes(saved)
+            if r.returncode != 0 or not (d / "BUILD_ID").exists():
+                self.set_status("The latest code didn't build. See build.log.")
+                return None
+            (d / "aos-build.json").write_text(json.dumps({**fp, "built_at": time.time()}), encoding="utf-8")
+            log.info("built %s", target)
+            return target
+        except (OSError, subprocess.SubprocessError) as e:
+            self.set_status(f"Build failed: {e}")
+            return None
+        finally:
+            self.building = False
+
+    def gateway_idle(self) -> bool:
+        key = profile_env(self.profile, "API_SERVER_KEY")
+        h = get_json(self.gw_url + "/health/detailed", headers={"Authorization": f"Bearer {key}"} if key else None)
+        return not h or not h.get("active_agents")
+
+    def swap_to(self, slot: str) -> bool:
+        previous = self.served_slot if self.served_slot and self.served_slot != slot else None
+        self.swapping = True
+        try:
+            self.set_status(f"Switching the Console to the new build ({slot}).", console="updating")
+            self.stop_console()
+            if self.start_console(slot):
+                self.save_state(slot=slot)
+                return True
+            for back in [s for s in [previous, *self.fallback_slots()] if s and s != slot]:
+                self.set_status(f"The new build didn't start. Rolling back to {back}.", console="updating")
+                if self.start_console(back):
+                    self.toast(f"rollback:{slot}", "Agentic OS", "The new build didn't start, so the previous one is "
+                               "back. Details in console.log.", NIIF_WARNING, once=False)
+                    return False
+            self.set_status("No build would start. See console.log and build.log.", console="down")
+            return False
+        finally:
+            self.swapping = False
+
+    def update(self, fp: dict, wait_idle: bool) -> None:
+        """Build the current source into the spare slot and swap it in."""
+        if self.building:
+            return
+        slot = self.build(fp)
+        if not slot:
+            running = self.console_healthy()
+            self.toast(f"buildfail:{fp['fingerprint']}", "Agentic OS couldn't build the latest code",
+                       "Still on the previous version." if running else "Open the tray menu > Open logs.",
+                       NIIF_WARNING)
+            if not running:
+                self.set_status("The latest code didn't build and no earlier build exists. See build.log.",
+                                console="down")
+            return
+        if wait_idle:
+            deadline = time.time() + IDLE_WAIT_S
+            while not self.gateway_idle() and time.time() < deadline and not self.stopping.is_set():
+                self.set_status("New build ready. Waiting for the current reply to finish before switching.")
+                time.sleep(15)
+        if self.stopping.is_set():
+            return
+        if self.swap_to(slot):
+            self.update_ready = None
+            self.toast(f"updated:{fp['fingerprint']}", "Agentic OS updated",
+                       f"Now running {fp.get('commit') or 'the latest code'}{' (with local changes)' if fp.get('dirty') else ''}.")
+
+    def ensure_console(self) -> None:
+        fp = fingerprint()
+        h = self.console_health()
+        if h:
+            stamp = (h.get("build") or {}).get("stamp") or {}
+            if stamp.get("fingerprint") == fp["fingerprint"]:
+                self.served_slot = (h.get("build") or {}).get("dist_dir")
+                self.set_status("Console already running the latest build.", console="running")
+                return
+            log.info("running Console is stale or unstamped (%s); updating in the background", h.get("build"))
+            self.set_status("Console running. Building the latest version in the background.", console="running")
+            threading.Thread(target=self.update, args=(fp, True), daemon=True).start()
+            return
+        slot = self.current_slot(fp)
+        if slot and self.start_console(slot):
+            self.save_state(slot=slot)
+            return
+        for old in self.fallback_slots():
+            if old != slot and self.start_console(old):  # serve something now, update behind it
+                threading.Thread(target=self.update, args=(fp, True), daemon=True).start()
+                return
+        self.update(fp, wait_idle=False)  # first run: nothing to serve until this build finishes
+
+    def restart_console(self, reason: str) -> None:
+        now = time.time()
+        recent = [t for t in self.restarts["console"] if now - t < RESTART_WINDOW_S]
+        if len(recent) >= MAX_RESTARTS:
+            if "console" not in self.gave_up:
+                self.gave_up.add("console")
+                self.set_status("The Console keeps crashing. Stopped restarting it.", console="crashing")
+                self.toast("gaveup:console", "Agentic OS keeps crashing",
+                           "Stopped restarting it. Tray menu > Open logs, then Restart Console.", NIIF_ERROR,
+                           once=False)
+            return
+        self.restarts["console"] = recent + [now]
+        self.set_status(f"Restarting the Console: {reason}.", console="restarting")
+        fp = fingerprint()
+        candidates = [s for s in [self.current_slot(fp), self.served_slot, *self.fallback_slots()] if s]
+        for slot in dict.fromkeys(candidates):
+            if (REPO / slot / "BUILD_ID").exists() and self.start_console(slot):
+                self.toast(f"restart:{now}", "Agentic OS", f"The Console stopped answering ({reason}) and was "
+                           "restarted.", NIIF_WARNING, once=False)
+                return
+        self.set_status("The Console won't start from any build. See console.log.", console="down")
+
+    # ---- gateway
+
+    def gateway_up(self) -> bool:
+        return sc.listening(self.gw_port) and sc.responsive(self.gw_port)
+
+    def start_gateway(self) -> bool:
+        exe = profile_dir("default") / "hermes-agent" / "venv" / "Scripts" / "hermes.exe"
+        if not exe.exists():
+            self.set_status(f"Hermes isn't installed where expected ({exe}).", gateway="missing")
+            return False
+        with self.lock:
+            if sc.listening(self.gw_port) and not sc.free_port("gateway", self.gw_port):
+                self.set_status(f"Port {self.gw_port} is held by a process that won't stop.", gateway="blocked")
+                return False
+            out = open_log("gateway.log")
+            out.write(f"\n==== {time.ctime()} start gateway ({self.profile})\n")
+            out.flush()
+            args = [str(exe)] + ([] if self.profile == "default" else ["-p", self.profile])
+            self.gateway_proc = subprocess.Popen(args + ["gateway", "run", "--accept-hooks"], stdout=out,
+                                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                                 creationflags=DETACHED)
+        deadline = time.time() + 120
+        while time.time() < deadline:
+            if self.gateway_proc.poll() is not None:
+                break
+            if sc.listening(self.gw_port):
+                self.gateway_fails = 0
+                self.set_status("Hermes running.", gateway="running")
+                return True
+            time.sleep(1)
+        self.set_status("Hermes didn't start. See gateway.log.", gateway="down")
+        return False
+
+    def restart_gateway(self, reason: str) -> None:
+        now = time.time()
+        recent = [t for t in self.restarts["gateway"] if now - t < RESTART_WINDOW_S]
+        if len(recent) >= MAX_RESTARTS:
+            if "gateway" not in self.gave_up:
+                self.gave_up.add("gateway")
+                self.set_status("Hermes keeps crashing. Stopped restarting it.", gateway="crashing")
+                self.toast("gaveup:gateway", "Hermes keeps crashing",
+                           "Stopped restarting it. Tray menu > Open logs, then Restart Hermes.", NIIF_ERROR,
+                           once=False)
+            return
+        self.restarts["gateway"] = recent + [now]
+        self.set_status(f"Restarting Hermes: {reason}.", gateway="restarting")
+        if self.start_gateway():
+            self.toast(f"gwrestart:{now}", "Agentic OS", f"Hermes stopped answering ({reason}) and was restarted.",
+                       NIIF_WARNING, once=False)
+
+    # ---- watching
+
+    def check_model(self) -> None:
+        h = get_json(self.url + "api/health?full=1", timeout=10)
+        m = (h or {}).get("model") or {}
+        state = m.get("state", "unknown")
+        if state != self.status["model"]:
+            self.status["model"] = state
+            self.refresh_tray()
+        if state in ("down", "degraded"):
+            level = NIIF_ERROR if state == "down" else NIIF_WARNING
+            title = "The model isn't answering" if state == "down" else "Running on the fallback model"
+            fix = re.sub(r"`([^`]+)`", r"\1", m.get("fix") or "")
+            self.toast(f"model:{m.get('summary')}", title, f"{m.get('summary', '')} {fix}".strip(), level)
+        else:
+            self.notified = {k for k in self.notified if not k.startswith("model:")}
+
+    def check_update(self) -> None:
+        if self.building or self.swapping:
+            return
+        fp = fingerprint()
+        h = self.console_health()
+        stamp = ((h or {}).get("build") or {}).get("stamp") or {}
+        if h and stamp.get("fingerprint") != fp["fingerprint"]:
+            if not self.update_ready or self.update_ready["fingerprint"] != fp["fingerprint"]:
+                self.update_ready = fp
+                self.refresh_tray()
+                self.toast(f"ready:{fp['fingerprint']}", "Agentic OS update available",
+                           "The code changed since this build. Tray menu > Update now.")
+        elif self.update_ready:
+            self.update_ready = None
+            self.refresh_tray()
+
+    def tick(self, n: int) -> None:
+        if time.time() < self.paused_until or self.swapping:
+            return
+        # Console: a healthy server on the port counts, ours or not (manual restarts are adopted).
+        if self.console_healthy():
+            if self.status["console"] != "running":
+                self.set_status("Console running.", console="running")
+            self.console_fails = 0
+            self.gave_up.discard("console")
+        elif "console" in self.gave_up or (self.building and not self.served_slot):
+            pass  # gave up (needs a manual restart), or the first build is still running
+        else:
+            died = self.console_proc is not None and self.console_proc.poll() is not None
+            self.console_fails = FAILS_BEFORE_RESTART if died else self.console_fails + 1
+            if self.console_fails >= FAILS_BEFORE_RESTART and "console" not in self.gave_up:
+                self.restart_console("process exited" if died else "no answer for 30 seconds")
+        if self.gateway_on:
+            if self.gateway_up():
+                if self.status["gateway"] != "running":
+                    self.set_status("Hermes running.", gateway="running")
+                self.gateway_fails = 0
+                self.gave_up.discard("gateway")
+            elif "gateway" not in self.gave_up:
+                self.gateway_fails += 1
+                if self.gateway_fails >= FAILS_BEFORE_RESTART:
+                    self.restart_gateway("no answer for 30 seconds")
+        if n % 6 == 0:
+            self.check_model()
+        if n % 12 == 0:
+            self.check_update()
+
+    def supervise(self) -> None:
+        try:
+            if self.gateway_on:
+                if self.gateway_up():
+                    self.set_status("Hermes already running.", gateway="running")
+                else:
+                    self.start_gateway()
+            self.ensure_console()
+            if not self.background and self.status["console"] == "running" and not find_app_window():
+                sc.open_app_window(self.url)
+            self.check_model()
+        except Exception:
+            log.exception("startup failed")
+            self.set_status("Startup failed. See app.log.", console="down")
+        n = 0
+        while not self.stopping.is_set():
+            try:
+                cmd = self.cmds.get(timeout=TICK_S)
+            except queue.Empty:
+                cmd = None
+            try:
+                if cmd:
+                    self.handle(cmd)
+                else:
+                    n += 1
+                    self.tick(n)
+            except Exception:
+                log.exception("supervisor step failed (%s)", cmd or "tick")
+
+    # ---- commands
+
+    def command(self, cmd: str) -> None:
+        """From the tray (UI thread): quick ones here, the rest on the supervisor thread."""
+        if cmd == "open":
+            threading.Thread(target=self.open_window, daemon=True).start()
+        elif cmd == "logs":
+            os.startfile(LOG_DIR)
+        elif cmd in ("quit", "quit_all"):
+            self.stopping.set()
+            threading.Thread(target=self.shutdown, args=(cmd == "quit_all",), daemon=True).start()
+        else:
+            self.cmds.put(cmd)
+
+    def handle(self, cmd: str) -> None:
+        if cmd == "restart_console":
+            self.gave_up.discard("console")
+            self.restarts["console"].clear()
+            self.restart_console("restart requested")
+        elif cmd == "restart_gateway":
+            self.gave_up.discard("gateway")
+            self.restarts["gateway"].clear()
+            self.restart_gateway("restart requested")
+        elif cmd == "rebuild":
+            threading.Thread(target=self.update, args=(fingerprint(), True), daemon=True).start()
+        elif cmd == "pause":
+            self.paused_until = 0 if time.time() < self.paused_until else time.time() + 3600
+            self.set_status("Auto-restart paused for an hour." if self.paused_until else "Auto-restart back on.")
+        elif cmd == "autostart":
+            set_autostart(not autostart_enabled())
+            self.set_status("Starts with Windows." if autostart_enabled() else "Won't start with Windows.")
+
+    def shutdown(self, everything: bool) -> None:
+        log.info("quitting (everything=%s)", everything)
+        self.stop_console()
+        if everything:
+            sc.free_port("gateway", self.gw_port)
+        if self.tray:
+            self.tray.close()
+
+    def menu(self):
+        s = self.status
+        paused = time.time() < self.paused_until
+        return [
+            ("Open Agentic OS", "open", 0),
+            ("-", None, 0),
+            (f"Console: {s['console']}", None, 0),
+            (f"Hermes: {s['gateway']}", None, 0),
+            (f"Model: {s['model']}", None, 0),
+            ("-", None, 0),
+            ("Update now" + (" (new code)" if self.update_ready else ""), None if self.building else "rebuild", 0),
+            ("Restart Console", "restart_console", 0),
+            ("Restart Hermes", "restart_gateway" if self.gateway_on else None, 0),
+            ("Pause auto-restart for an hour", "pause", MF_CHECKED if paused else 0),
+            ("Start with Windows", "autostart", MF_CHECKED if autostart_enabled() else 0),
+            ("Open logs", "logs", 0),
+            ("-", None, 0),
+            ("Quit (Hermes keeps running)", "quit", 0),
+            ("Quit and stop Hermes", "quit_all", 0),
+        ]
+
+    def run(self) -> int:
+        self.tray = Tray(tray_class(self.port), self.command, self.menu)
+        self.set_status("Starting Agentic OS…")
+        if not self.background and not self.console_healthy():
+            self.open_splash()  # instant feedback while things start or build
+        threading.Thread(target=self.supervise, daemon=True).start()
+        self.tray.run()
+        self.stopping.set()
+        log.info("tray closed; exiting")
+        return 0
+
+
+# --------------------------------------------------------------------------- autostart
+
+def startup_link() -> Path:
+    return (Path(os.environ["APPDATA"]) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+            / "Agentic OS.lnk")
+
+
+def autostart_enabled() -> bool:
+    return startup_link().exists()
+
+
+def set_autostart(on: bool) -> None:
+    lnk = startup_link()
+    if not on:
+        lnk.unlink(missing_ok=True)
+        return
+    pyw = Path(sys.executable).with_name("pythonw.exe")
+    ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:AOS_LNK);$s.TargetPath=$env:AOS_TARGET;"
+          "$s.Arguments=$env:AOS_ARGS;$s.WorkingDirectory=$env:AOS_DIR;$s.IconLocation=$env:AOS_ICON;"
+          "$s.Description='Start Agentic OS in the tray';$s.Save()")
+    env = dict(os.environ, AOS_LNK=str(lnk), AOS_TARGET=str(pyw if pyw.exists() else sys.executable),
+               AOS_ARGS=f'"{Path(__file__).resolve()}" --background', AOS_DIR=str(REPO), AOS_ICON=f"{ICON},0")
+    subprocess.run(["powershell", "-NoProfile", "-Command", ps], env=env, capture_output=True,
+                   creationflags=NO_WINDOW)
+
+
+# --------------------------------------------------------------------------- entry
+
+def tray_class(port: int) -> str:
+    return f"AgenticOSTray-{port}"
+
+
+def send_remote(port: int, cmd: str) -> bool:
+    hwnd = user32.FindWindowW(tray_class(port), None)
+    if not hwnd:
+        return False
+    user32.AllowSetForegroundWindow(-1)  # ASFW_ANY: let the running app focus its window
+    user32.PostMessageW(hwnd, WM_REMOTE, REMOTE_CMDS.index(cmd), 0)
+    return True
+
+
+def print_status(port: int) -> None:
+    h = get_json(f"http://127.0.0.1:{port}/api/health?full=1", timeout=10)
+    fp = fingerprint()
+    running = bool(user32.FindWindowW(tray_class(port), None))
+    print(f"tray app      {'running' if running else 'not running'}")
+    if not h:
+        print(f"console       not answering on {port}")
+    else:
+        b = h.get("build") or {}
+        st = b.get("stamp") or {}
+        fresh = "current" if st.get("fingerprint") == fp["fingerprint"] else "STALE (code changed since build)"
+        print(f"console       up on {port}, pid {h.get('pid')}, {b.get('dist_dir')} build {b.get('build_id')}, {fresh}")
+        if "gateway" not in h:
+            print("hermes        unknown (this Console build predates the health report)")
+        g = h.get("gateway") or {}
+        if g:
+            print(f"hermes        {'running' if g.get('running') else 'NOT running'}")
+        m = h.get("model") or {}
+        if m:
+            print(f"model         {m.get('state')}: {m.get('summary')}")
+        if m.get("fix"):
+            print(f"              fix: {m['fix']}")
+    print(f"source        {fp.get('commit')}{' + local changes' if fp.get('dirty') else ''} ({fp['fingerprint']})")
+    for s in SLOTS:
+        st = slot_stamp(s)
+        print(f"slot {s:12} {'empty' if st is None else (st.get('commit') or '?') + (' current' if st.get('fingerprint') == fp['fingerprint'] else '')}")
+    print(f"logs          {LOG_DIR}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    cfg = read_config()
+    port = int(cfg.get("port") or 18443)
+    if "--port" in args:
+        i = args.index("--port")
+        port = int(args[i + 1])
+        del args[i:i + 2]
+    gateway = "--no-gateway" not in args
+    background = "--background" in args
+    action = next((a for a in args if not a.startswith("--")), "open")
+    setup_logging()
+
+    if action == "status":
+        print_status(port)
+        return 0
+    if action in ("rebuild", "restart"):
+        if send_remote(port, "rebuild" if action == "rebuild" else "restart_console"):
+            print(f"Asked the running app to {action}. Progress: {LOG_DIR / 'app.log'}")
+            return 0
+        if action == "restart":
+            sc.free_port("console", port)
+        action = "open"
+        background = True
+    if action == "stop":
+        if send_remote(port, "quit_all" if "--all" in args else "quit"):
+            print("Asked the running app to quit.")
+        else:
+            sc.free_port("console", port)
+            if "--all" in args:
+                sc.free_port("gateway", 8642)
+        return 0
+
+    # Single instance per port: a second launch hands over to the running one.
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.argtypes = [wt.LPVOID, wt.BOOL, wt.LPCWSTR]
+    k32.CreateMutexW.restype = wt.HANDLE
+    _mutex = k32.CreateMutexW(None, False, f"Local\\AgenticOS-{port}")  # held until this process exits
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        if not background:
+            send_remote(port, "open")
+        log.info("already running on %s; handed over", port)
+        return 0
+    log.info("==== Agentic OS app starting (port %s, gateway %s, background %s)", port, gateway, background)
+    return App(port, gateway, background).run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

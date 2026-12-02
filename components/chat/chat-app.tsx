@@ -178,7 +178,10 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
         }
         case "done": turn.status = "done"; turn.usage = ev.usage; break;
         case "stopped": turn.status = "stopped"; break;
-        case "error": turn.status = "error"; turn.error = ev.message; break;
+        case "error":
+        turn.status = "error"; turn.error = ev.message;
+        window.dispatchEvent(new Event("aos:health")); // the system banner re-checks and shows the cause
+        break;
         default: return ts;
       }
       return [...ts.slice(0, -1), turn];
