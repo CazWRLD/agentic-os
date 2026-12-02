@@ -98,7 +98,7 @@ function readJSON<T>(key: string, fallback: T): T {
   }
 }
 
-export function Nav() {
+export function Nav({ agent = "Celeste" }: { agent?: string }) {
   const path = usePathname();
   const [open, setOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -412,7 +412,7 @@ export function Nav() {
       </aside>
 
       {paletteOpen && (
-        <QuickJump pins={pins} onClose={() => setPaletteOpen(false)} />
+        <QuickJump pins={pins} agent={agent} onClose={() => setPaletteOpen(false)} />
       )}
     </>
   );
@@ -423,14 +423,14 @@ function BrandMark() {
   return (
     <span
       aria-hidden
-      className="relative grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-[hsl(var(--accent-base))] shadow-[0_0_0_1px_hsl(var(--accent-base)/0.3),0_4px_14px_-4px_hsl(var(--accent-base)/0.6)]"
+      className="relative grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-[hsl(var(--accent-base))] to-[hsl(var(--accent-glow))] shadow-[0_0_0_1px_hsl(var(--accent-base)/0.3),0_4px_14px_-4px_hsl(var(--accent-base)/0.6)]"
     >
       <Orbit className="h-4 w-4 text-white" />
     </span>
   );
 }
 
-function QuickJump({ pins, onClose }: { pins: string[]; onClose: () => void }) {
+function QuickJump({ pins, agent, onClose }: { pins: string[]; agent: string; onClose: () => void }) {
   const router = useRouter();
   const [q, setQ] = useState("");
   const [sel, setSel] = useState(0);
@@ -466,14 +466,29 @@ function QuickJump({ pins, onClose }: { pins: string[]; onClose: () => void }) {
     [onClose, router],
   );
 
+  // Typed text that is not a page becomes a question for the assistant (last row, or the only row).
+  const askText = q.trim();
+  const askIdx = askText ? results.length : -1;
+  const total = results.length + (askText ? 1 : 0);
+  const ask = () => {
+    onClose();
+    const href = `/chat?q=${encodeURIComponent(askText)}`;
+    // Already on Chat: a client push would not restart the page, so load it fresh.
+    if (window.location.pathname.startsWith("/chat")) window.location.assign(href);
+    else router.push(href);
+  };
+
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") onClose();
     else if (e.key === "ArrowDown") {
       e.preventDefault();
-      setSel((s) => Math.min(s + 1, results.length - 1));
+      setSel((s) => Math.min(s + 1, total - 1));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setSel((s) => Math.max(s - 1, 0));
+    } else if (e.key === "Enter" && sel === askIdx) {
+      e.preventDefault();
+      ask();
     } else if (e.key === "Enter" && results[sel]) {
       e.preventDefault();
       go(results[sel].item.href);
@@ -486,7 +501,7 @@ function QuickJump({ pins, onClose }: { pins: string[]; onClose: () => void }) {
       onClick={onClose}
     >
       <div
-        className="dense w-full max-w-md overflow-hidden rounded-lg border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] shadow-2xl"
+        className="dense w-full max-w-lg overflow-hidden rounded-xl border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2 border-b border-[hsl(var(--border-default))] px-3 py-2.5">
@@ -496,15 +511,13 @@ function QuickJump({ pins, onClose }: { pins: string[]; onClose: () => void }) {
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={onKeyDown}
-            placeholder="Jump to a page…"
+            placeholder={`Jump to a page, or ask ${agent}…`}
             className="flex-1 bg-transparent text-sm text-[hsl(var(--fg-primary))] outline-none placeholder:text-[hsl(var(--fg-dim))]"
           />
           <kbd className="font-mono text-[10px] text-[hsl(var(--fg-dim))]">Esc</kbd>
         </div>
         <ul className="max-h-[50vh] overflow-y-auto py-1">
-          {results.length === 0 && (
-            <li className="px-3 py-3 text-sm text-[hsl(var(--fg-dim))]">No page matches “{q}”.</li>
-          )}
+
           {results.map(({ item, group }, idx) => {
             const Icon = item.icon;
             return (
@@ -532,6 +545,24 @@ function QuickJump({ pins, onClose }: { pins: string[]; onClose: () => void }) {
               </li>
             );
           })}
+          {askText && (
+            <li className={results.length ? "border-t border-[hsl(var(--border-default))] mt-1 pt-1" : ""}>
+              <button
+                onMouseEnter={() => setSel(askIdx)}
+                onClick={ask}
+                className={cn(
+                  "flex w-full items-center gap-3 px-3 py-2 text-left text-sm",
+                  sel === askIdx ? "bg-[hsl(var(--accent-base)/0.12)] text-[hsl(var(--fg-primary))]" : "text-[hsl(var(--fg-secondary))]",
+                )}
+              >
+                <MessageSquare className="h-4 w-4 shrink-0 text-[hsl(var(--accent-base))]" />
+                <span className="min-w-0 flex-1 truncate">
+                  Ask {agent}: <span className="text-[hsl(var(--fg-primary))]">“{askText}”</span>
+                </span>
+                {sel === askIdx && <CornerDownLeft className="h-3 w-3 text-[hsl(var(--fg-dim))]" />}
+              </button>
+            </li>
+          )}
         </ul>
       </div>
     </div>

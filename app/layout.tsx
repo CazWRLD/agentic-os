@@ -44,7 +44,7 @@ export default function RootLayout({
       <body className="min-h-screen antialiased font-sans">
         <ThemeProvider>
           <div className="flex min-h-screen flex-col md:flex-row">
-            <Nav />
+            <Nav agent={getConfig().agent_name || "Celeste"} />
             <main className="flex-1 overflow-x-hidden flex flex-col">
               <TopBar agent={getConfig().agent_name || "Celeste"} />
               <div className="flex-1">{children}</div>

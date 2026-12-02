@@ -76,7 +76,7 @@ export function TopBar({ agent = "Celeste" }: { agent?: string }) {
         {!onChat && (
           <Link
             href="/chat"
-            className="flex h-8 items-center gap-1.5 rounded-md bg-[hsl(var(--accent-base))] px-3 text-xs font-medium text-white shadow-sm transition-opacity hover:opacity-90"
+            className="flex h-8 items-center gap-1.5 rounded-md bg-gradient-to-br from-[hsl(var(--accent-base))] to-[hsl(var(--accent-glow))] px-3 text-xs font-medium text-white shadow-sm transition-opacity hover:opacity-90"
           >
             <MessageSquare className="h-3.5 w-3.5" />
             Ask {agent}

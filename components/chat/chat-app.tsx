@@ -98,8 +98,15 @@ export function ChatApp({ token, agent }: { token: string; agent: string }) {
 
   useEffect(() => {
     void loadThreads();
-    const id = new URL(window.location.href).searchParams.get("thread");
-    if (id) void openThread(id);
+    const here = new URL(window.location.href);
+    const id = here.searchParams.get("thread");
+    // ?q= comes from the Today ask bar or the Ctrl K box: start a fresh chat with it.
+    const q = here.searchParams.get("q");
+    if (q && !id) {
+      here.searchParams.delete("q");
+      window.history.replaceState(null, "", here);
+      void sendRef.current(q);
+    } else if (id) void openThread(id);
     try {
       const s = JSON.parse(localStorage.getItem(PANEL_KEY) ?? "{}") as { w?: number; threads?: boolean };
       if (typeof s.w === "number") setPanelW(Math.min(70, Math.max(25, s.w)));
@@ -224,6 +231,9 @@ export function ChatApp({ token, agent }: { token: string; agent: string }) {
       void loadThreads();
     }
   }, [auth, running, threadId, apply, browser, loadThreads, openThread]);
+
+  const sendRef = useRef(send);
+  sendRef.current = send;
 
   const stop = useCallback(() => abort.current?.abort(), []);
 
@@ -455,7 +465,7 @@ function Empty({ agent, onPick }: { agent: string; onPick: (s: string) => void }
 function AgentMark({ size = "sm" }: { size?: "sm" | "lg" }) {
   const lg = size === "lg";
   return (
-    <span aria-hidden className={`${lg ? "mx-auto h-12 w-12 rounded-2xl" : "h-6 w-6 rounded-lg"} grid shrink-0 place-items-center bg-[hsl(var(--accent-base))] shadow-[0_4px_14px_-4px_hsl(var(--accent-base)/0.6)]`}>
+    <span aria-hidden className={`${lg ? "mx-auto h-12 w-12 rounded-2xl" : "h-6 w-6 rounded-lg"} grid shrink-0 place-items-center bg-gradient-to-br from-[hsl(var(--accent-base))] to-[hsl(var(--accent-glow))] shadow-[0_4px_14px_-4px_hsl(var(--accent-base)/0.6)]`}>
       <Orbit className={lg ? "h-6 w-6 text-white" : "h-3.5 w-3.5 text-white"} />
     </span>
   );
