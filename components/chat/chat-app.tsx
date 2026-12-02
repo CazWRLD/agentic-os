@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowUp, CalendarCheck, Check, ChevronRight, Film, Globe, ImagePlus, Inbox, Loader2, Mic, Orbit, PanelLeftClose, PanelLeftOpen,
+  ArrowUp, CalendarCheck, Check, CheckCircle2, ChevronRight, CircleDashed, CircleSlash, Film, Globe, ImagePlus, Inbox, Loader2, Mic, Orbit, ListChecks, PanelLeftClose, PanelLeftOpen,
   PanelRightClose, PanelRightOpen, Plus, Search, Sparkles, Square, Trash2, Wrench, X,
 } from "lucide-react";
 import { findSkills, type FindableSkill } from "@/lib/skill-finder";
+import { isHousekeeping, isPlanStep, planFrom, planProgress, stepDetail, stepDoing, stepLabel, type PlanItem } from "@/lib/chat-steps";
 import { Markdown } from "./markdown";
 import { BrowserPanel, useBrowser } from "./browser-panel";
 import { makeRecognizer, type Rec } from "@/components/voice/voice-dock";
@@ -503,6 +504,8 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               </button>
             )}
 
+            {running && <NowBar turn={turns[turns.length - 1]} agent={agent} onStop={stop} />}
+
             {slashItems.length > 0 && (
               <div role="listbox" aria-label="Skills and commands"
                 className="dense absolute bottom-full left-4 right-4 z-20 mx-auto mb-1 max-w-3xl overflow-hidden rounded-xl border border-[hsl(var(--border-strong))] bg-[hsl(var(--bg-page))] shadow-2xl">
@@ -679,13 +682,20 @@ function AssistantBlock({ turn, live, agent, onLink }: { turn: AssistantTurn; li
   const streaming = turn.status === "streaming" && live;
   const cutOff = turn.status === "streaming" && !live;
   const empty = turn.parts.length === 0;
+  const allSteps = turn.parts.flatMap((p) => (p.kind === "step" ? [p.step] : []));
+  const plan = planFrom(allSteps);
+  // The plan card stands in for todo_list calls, and Hermes loading its own tool list is noise.
+  const groups = groupParts(turn.parts.filter((p) => p.kind !== "step" || !(isPlanStep(p.step) || isHousekeeping(p.step))));
+  const runningStep = streaming ? [...allSteps].reverse().find((s) => s.status === "running") : undefined;
+  const lastIsText = turn.parts[turn.parts.length - 1]?.kind === "text";
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-2">
         <AgentMark />
         <span className="text-xs font-medium text-[hsl(var(--fg-secondary))]">{agent}</span>
       </div>
-      {groupParts(turn.parts).map((g) =>
+      {plan && <PlanCard plan={plan} live={streaming} />}
+      {groups.map((g) =>
         g.kind === "text"
           ? <Markdown key={g.at} text={g.text} onLink={onLink} />
           : (
@@ -695,10 +705,13 @@ function AssistantBlock({ turn, live, agent, onLink }: { turn: AssistantTurn; li
             </div>
           ),
       )}
-      {streaming && empty && (
-        <p className="flex items-center gap-2 text-xs text-[hsl(var(--fg-dim))]"><Loader2 className="h-3.5 w-3.5 animate-spin" /> {agent} is thinking…</p>
+      {streaming && !lastIsText && !runningStep && (
+        <p className="flex items-center gap-2 text-xs text-[hsl(var(--fg-secondary))]" aria-live="polite">
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-[hsl(var(--accent-base))]" />
+          {runningStep ? `${stepDoing(runningStep)}…` : empty ? `${agent} is thinking…` : "Deciding what to do next…"}
+        </p>
       )}
-      {streaming && !empty && <span aria-hidden className="h-3 w-1.5 animate-pulse bg-[hsl(var(--accent-base))]" />}
+      {streaming && lastIsText && <span aria-hidden className="h-3 w-1.5 animate-pulse bg-[hsl(var(--accent-base))]" />}
       {cutOff && <p className="text-xs text-[hsl(var(--fg-dim))]">This turn was cut off before it finished.</p>}
       {turn.status === "stopped" && <p className="text-xs text-[hsl(var(--fg-dim))]">Stopped.</p>}
       {turn.status === "error" && <p className="rounded-md border border-[hsl(var(--status-err)/0.3)] bg-[hsl(var(--status-err-dim))] px-3 py-2 text-xs text-[hsl(var(--status-err))]">{turn.error ?? "Something went wrong."}</p>}
@@ -711,16 +724,15 @@ function StepRow({ step, onLink }: { step: ChatStep; onLink: (u: string) => void
   const running = step.status === "running";
   const url = URL_RE.exec(step.input ?? "")?.[0] ?? URL_RE.exec(step.output ?? "")?.[0];
   const secs = step.ended ? ((step.ended - step.started) / 1000).toFixed(1) : null;
-  const summary = oneLine(step.input);
+  const summary = stepDetail(step);
   return (
     <div className="text-xs">
       <div className="flex items-center gap-2 px-2.5 py-1.5">
         <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex min-w-0 flex-1 items-center gap-2 text-left">
           <ChevronRight className={`h-3 w-3 shrink-0 text-[hsl(var(--fg-dim))] transition-transform ${open ? "rotate-90" : ""}`} />
-          {running ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[hsl(var(--status-warn))]" /> : <Check className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--status-ok))]" />}
-          <Wrench className="h-3 w-3 shrink-0 text-[hsl(var(--fg-dim))]" />
-          <span className="shrink-0 font-mono font-medium">{step.tool}</span>
-          {summary && <span className="min-w-0 truncate font-mono text-[hsl(var(--fg-dim))]">{summary}</span>}
+          {running ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[hsl(var(--accent-base))]" /> : <Check className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--status-ok))]" />}
+          <span className={`shrink-0 font-medium ${running ? "text-[hsl(var(--fg-primary))]" : ""}`}>{running ? `${stepDoing(step)}…` : stepLabel(step)}</span>
+          {summary && <span className="min-w-0 truncate font-mono text-[11px] text-[hsl(var(--fg-dim))]">{summary}</span>}
         </button>
         {url && (
           <button type="button" onClick={() => onLink(url)} title={`Open ${url} in the browser panel`} aria-label="Open in browser panel"
@@ -730,10 +742,86 @@ function StepRow({ step, onLink }: { step: ChatStep; onLink: (u: string) => void
       </div>
       {open && (
         <div className="space-y-2 border-t border-[hsl(var(--border-default))] px-2.5 py-2">
+          <p className="font-mono text-[10px] text-[hsl(var(--fg-dim))]"><Wrench className="mr-1 inline h-3 w-3" />{step.tool}</p>
           <Io label="Input" text={step.input} />
           <Io label="Result" text={running ? undefined : step.output} placeholder={running ? "Still running…" : "No result preview."} />
         </div>
       )}
+    </div>
+  );
+}
+
+/** Pinned above the text box while a turn runs: where the assistant is in its plan, and what it is doing right now. */
+function NowBar({ turn, agent, onStop }: { turn?: Turn; agent: string; onStop: () => void }) {
+  if (!turn || turn.role !== "assistant") return null;
+  const steps = turn.parts.flatMap((p) => (p.kind === "step" ? [p.step] : []));
+  const plan = planFrom(steps);
+  const prog = plan ? planProgress(plan) : null;
+  const runningStep = [...steps].reverse().find((s) => s.status === "running" && !isPlanStep(s));
+  const writing = turn.parts[turn.parts.length - 1]?.kind === "text";
+  const doing = runningStep ? stepDoing(runningStep) : writing ? "Writing the reply" : steps.length ? "Deciding what to do next" : "Thinking";
+  return (
+    <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2.5 rounded-xl border border-[hsl(var(--accent-base)/0.35)] bg-[hsl(var(--bg-page))] px-3 py-2 text-xs shadow-lg" aria-live="polite">
+      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[hsl(var(--accent-base))]" />
+      <span className="min-w-0 flex-1 truncate">
+        {prog?.current ? (
+          <>
+            <span className="font-mono text-[10px] text-[hsl(var(--fg-dim))]">STEP {prog.index}/{prog.total}</span>{" "}
+            <span className="font-medium text-[hsl(var(--fg-primary))]">{prog.current.content}</span>
+            <span className="text-[hsl(var(--fg-dim))]"> · {doing}…</span>
+          </>
+        ) : (
+          <><span className="font-medium text-[hsl(var(--fg-primary))]">{agent}</span><span className="text-[hsl(var(--fg-secondary))]"> · {doing}…</span></>
+        )}
+      </span>
+      {prog && prog.total > 0 && (
+        <span className="hidden h-1 w-16 shrink-0 overflow-hidden rounded-full bg-[hsl(var(--border-default))] sm:block">
+          <span className="block h-full rounded-full bg-[hsl(var(--accent-base))] transition-all" style={{ width: `${(prog.done / prog.total) * 100}%` }} />
+        </span>
+      )}
+      <button type="button" onClick={onStop} className="dense shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
+        Stop <kbd className="font-mono text-[10px]">Esc</kbd>
+      </button>
+    </div>
+  );
+}
+
+/** The assistant's own task list, ticking off live (from its todo_list tool). */
+function PlanCard({ plan, live }: { plan: PlanItem[]; live: boolean }) {
+  const { done, total } = planProgress(plan);
+  const finished = total > 0 && done === total;
+  return (
+    <div className="rounded-xl border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] p-3">
+      <div className="mb-2 flex items-center gap-2 text-xs">
+        <ListChecks className="h-3.5 w-3.5 text-[hsl(var(--accent-base))]" />
+        <span className="font-medium">{finished ? "Plan done" : live ? "Working through the plan" : "Plan"}</span>
+        <span className="ml-auto font-mono text-[10px] text-[hsl(var(--fg-dim))]">{done} of {total} done</span>
+      </div>
+      <div className="mb-2.5 h-1 overflow-hidden rounded-full bg-[hsl(var(--border-default))]">
+        <div className="h-full rounded-full bg-[hsl(var(--accent-base))] transition-all duration-500" style={{ width: `${total ? (done / total) * 100 : 0}%` }} />
+      </div>
+      <ol className="space-y-1.5">
+        {plan.map((p) => {
+          const doing = p.status === "in_progress";
+          return (
+            <li key={p.id} className={`flex items-start gap-2.5 rounded-md px-1.5 py-1 text-[13px] leading-snug transition-colors ${doing && live ? "bg-[hsl(var(--accent-base)/0.10)]" : ""}`}>
+              <span className="mt-0.5 shrink-0">
+                {p.status === "completed" ? <CheckCircle2 className="h-4 w-4 text-[hsl(var(--fg-dim))]" />
+                  : doing && live ? <Loader2 className="h-4 w-4 animate-spin text-[hsl(var(--accent-base))]" />
+                  : p.status === "cancelled" ? <CircleSlash className="h-4 w-4 text-[hsl(var(--fg-dim))]" />
+                  : <CircleDashed className="h-4 w-4 text-[hsl(var(--fg-dim))]" />}
+              </span>
+              <span className={
+                p.status === "completed" || p.status === "cancelled" ? "text-[hsl(var(--fg-dim))] line-through decoration-[hsl(var(--fg-dim)/0.6)]"
+                  : doing && live ? "font-medium text-[hsl(var(--fg-primary))]"
+                  : "text-[hsl(var(--fg-secondary))]"
+              }>
+                {p.content}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
     </div>
   );
 }

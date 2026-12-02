@@ -63,7 +63,7 @@ export async function POST(req: NextRequest) {
         for await (const ev of hermes().runEvents(runId)) {
           if (req.signal.aborted) break;
           if (ev.event === "message.delta") { text += ev.delta; send({ type: "text", text: ev.delta }); }
-          else if (ev.event === "tool.started") send({ type: "step", tool: ev.tool_name });
+          else if (ev.event === "tool.started") send({ type: "step", tool: (ev.tool ?? ev.tool_name) });
           else if (ev.event === "run.completed") {
             if (!text.trim() && ev.output) { text = ev.output; send({ type: "text", text: ev.output }); }
           } else if (ev.event === "run.failed") throw new Error(ev.error);

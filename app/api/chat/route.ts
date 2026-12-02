@@ -82,7 +82,12 @@ export async function POST(req: NextRequest) {
             `You are ${agent}, talking with the user in the Chat page of the Agentic OS Console. ` +
             "Markdown renders here: use headings, lists, tables and fenced code where they help. " +
             "The page has a browser panel beside the chat. Any http(s) link you write can be opened there, " +
-            "and pages you visit with your browser tools show up there as tabs.",
+            "and pages you visit with your browser tools show up there as tabs. " +
+            "The user watches your work live and sees your todo_list as a checklist, the way a coding agent shows its plan. " +
+            "So whenever a request has two or more separate parts, or will take more than a couple of tool calls, your FIRST tool call is todo_list " +
+            "with one plain-language item per part (under ten words each, no jargon). Work through the items one at a time: set an item " +
+            "in_progress before you start it and completed as soon as it is done, so the checklist ticks off as you go. " +
+            "Skip the plan only for a quick question or a single action.",
         });
         runId = run.run_id;
         send({ type: "start", run_id: runId });
@@ -93,13 +98,14 @@ export async function POST(req: NextRequest) {
             appendText(ev.delta);
             send({ type: "text", text: ev.delta });
           } else if (ev.event === "tool.started") {
-            const step: ChatStep = { tool: ev.tool_name, input: ev.preview, status: "running", started: Date.now() };
+            const step: ChatStep = { tool: ev.tool ?? ev.tool_name ?? "tool", input: ev.preview, status: "running", started: Date.now() };
             steps.push(step);
             parts.push({ kind: "step", step });
             send({ type: "step", index: steps.length - 1, tool: step.tool, input: step.input });
           } else if (ev.event === "tool.completed") {
             // Hermes doesn't tag completions with an id: close the oldest open call of that tool.
-            const i = steps.findIndex((s) => s.status === "running" && s.tool === ev.tool_name);
+            const name = ev.tool ?? ev.tool_name ?? "tool";
+            const i = steps.findIndex((s) => s.status === "running" && s.tool === name);
             if (i >= 0) {
               steps[i].status = "done";
               steps[i].output = ev.preview;
