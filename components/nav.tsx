@@ -24,12 +24,14 @@ import {
   BrainCircuit,
   Bot,
   Mail,
+  MessageSquare,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { ThemeToggle } from "@/components/theme-toggle";
 
 const items = [
   { href: "/", label: "Brain", icon: Orbit },
+  { href: "/chat", label: "Chat", icon: MessageSquare },
   { href: "/today", label: "Today", icon: LayoutDashboard },
   { href: "/skills", label: "Skills", icon: Sparkles },
   { href: "/inbox", label: "Inbox", icon: Mail },

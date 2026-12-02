@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Mic, MicOff, Send, X } from "lucide-react";
+import { usePathname } from "next/navigation";
+import Link from "next/link";
 import { useVoice } from "./use-voice";
 
 /**
@@ -29,14 +31,14 @@ type Phase = "idle" | "standby" | "listening" | "thinking" | "speaking";
 type Turn = { role: "user" | "assistant"; content: string };
 
 // Minimal typing for the vendor-prefixed Web Speech API.
-type Rec = {
+export type Rec = {
   lang: string; interimResults: boolean; continuous: boolean;
   onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
   onend: (() => void) | null; onerror: ((e: { error: string }) => void) | null;
   start(): void; stop(): void; abort(): void;
 };
 
-function makeRecognizer(): Rec | null {
+export function makeRecognizer(): Rec | null {
   if (typeof window === "undefined") return null;
   const w = window as unknown as { SpeechRecognition?: new () => Rec; webkitSpeechRecognition?: new () => Rec };
   const C = w.SpeechRecognition ?? w.webkitSpeechRecognition;
@@ -63,7 +65,14 @@ function wakeWords(agent: string): { addressed: RegExp; lead: RegExp } {
 const WAKE_ZONE_W = 380; // px from the right edge
 const WAKE_ZONE_H = 110; // px from the bottom edge
 
-export function VoiceDock({ token, agent = "Celeste" }: { token: string; agent?: string }) {
+export function VoiceDock(props: { token: string; agent?: string }) {
+  // The Chat page has its own composer (with dictation); one text box per screen.
+  const path = usePathname();
+  if (path === "/chat") return null;
+  return <Dock {...props} />;
+}
+
+function Dock({ token, agent = "Celeste" }: { token: string; agent?: string }) {
   const voice = useVoice(token);
   const [phase, setPhase] = useState<Phase>("idle");
   const [open, setOpen] = useState(false);
@@ -305,6 +314,11 @@ export function VoiceDock({ token, agent = "Celeste" }: { token: string; agent?:
           {reply && <p className="leading-relaxed">{reply}</p>}
           {error && <p className="mt-1 text-red-400">{error}</p>}
           {!supported && !heard && !reply && !error && <p className="text-[hsl(var(--fg-dim))]">Mic not supported in this browser. Type instead.</p>}
+          {reply && (
+            <Link href="/chat" onClick={close} className="mt-2 inline-block text-[hsl(var(--fg-dim))] underline-offset-2 hover:text-cyan-400 hover:underline">
+              Open Chat for the full conversation, tool steps and the browser panel
+            </Link>
+          )}
         </div>
       )}
       <form

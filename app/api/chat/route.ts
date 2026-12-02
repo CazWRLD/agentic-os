@@ -1,0 +1,143 @@
+import { NextRequest, NextResponse } from "next/server";
+import { validateToken } from "@/lib/auth";
+import { hermes } from "@/lib/hermes";
+import { getConfig } from "@/lib/config";
+import {
+  historyFor, newThreadId, readThread, saveThread, titleFrom,
+  type ChatPart, type ChatStep, type ChatThread, type ChatTurn,
+} from "@/lib/chats";
+
+export const dynamic = "force-dynamic";
+
+/**
+ * POST /api/chat  { text, thread_id? }
+ *
+ * Sends one turn to Hermes as a run and streams what happens, as NDJSON:
+ *   { type: "thread", id, title }       which thread the turn landed in
+ *   { type: "start", run_id }           the Hermes run (pass to /api/chat/stop)
+ *   { type: "text", text }              reply text as it arrives
+ *   { type: "step", index, tool, input } a tool call started
+ *   { type: "step_done", index, output } that tool call finished
+ *   { type: "done", usage? } | { type: "stopped" } | { type: "error", message }
+ *
+ * The thread is saved before the run starts and again when it ends, so a
+ * reload mid-turn still shows the question.
+ */
+export async function POST(req: NextRequest) {
+  if (!validateToken(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  const body = (await req.json().catch(() => ({}))) as { text?: string; thread_id?: string };
+  const text = body.text?.trim();
+  if (!text) return NextResponse.json({ error: "empty" }, { status: 400 });
+
+  let thread: ChatThread | null = body.thread_id ? readThread(body.thread_id) : null;
+  if (body.thread_id && !thread) return NextResponse.json({ error: "thread not found" }, { status: 404 });
+  const now = Date.now();
+  if (!thread) thread = { id: newThreadId(), title: titleFrom(text), created: now, updated: now, turns: [] };
+
+  const history = historyFor(thread);
+  thread.turns.push({ role: "user", content: text, at: now });
+  const parts: ChatPart[] = [];
+  const turn: Extract<ChatTurn, { role: "assistant" }> = { role: "assistant", parts, at: now, status: "streaming" };
+  thread.turns.push(turn);
+  thread.updated = now;
+  saveThread(thread);
+
+  const t = thread;
+  const agent = getConfig().agent_name || "your assistant";
+  let runId: string | null = null;
+
+  const appendText = (s: string) => {
+    const last = parts[parts.length - 1];
+    if (last?.kind === "text") last.text += s;
+    else parts.push({ kind: "text", text: s });
+  };
+  const steps: ChatStep[] = [];
+
+  const stream = new ReadableStream({
+    async start(controller) {
+      const enc = new TextEncoder();
+      let open = true;
+      const send = (o: unknown) => {
+        if (!open) return;
+        try { controller.enqueue(enc.encode(JSON.stringify(o) + "\n")); } catch { open = false; }
+      };
+      // The browser closing the stream (Stop, navigation) stops the Hermes run too.
+      req.signal.addEventListener("abort", () => {
+        open = false;
+        if (runId) void hermes().stopRun(runId).catch(() => {});
+        // Save the stop now; the event loop below may take a moment to wind down.
+        if (turn.status === "streaming") {
+          turn.status = "stopped";
+          t.updated = Date.now();
+          try { saveThread(t); } catch { /* saved again in finally */ }
+        }
+      });
+
+      send({ type: "thread", id: t.id, title: t.title });
+      try {
+        const run = await hermes().startRun({
+          input: text,
+          conversationHistory: history,
+          instructions:
+            `You are ${agent}, talking with the user in the Chat page of the Agentic OS Console. ` +
+            "Markdown renders here: use headings, lists, tables and fenced code where they help. " +
+            "The page has a browser panel beside the chat. Any http(s) link you write can be opened there, " +
+            "and pages you visit with your browser tools show up there as tabs.",
+        });
+        runId = run.run_id;
+        send({ type: "start", run_id: runId });
+
+        for await (const ev of hermes().runEvents(runId)) {
+          if (req.signal.aborted) break;
+          if (ev.event === "message.delta") {
+            appendText(ev.delta);
+            send({ type: "text", text: ev.delta });
+          } else if (ev.event === "tool.started") {
+            const step: ChatStep = { tool: ev.tool_name, input: ev.preview, status: "running", started: Date.now() };
+            steps.push(step);
+            parts.push({ kind: "step", step });
+            send({ type: "step", index: steps.length - 1, tool: step.tool, input: step.input });
+          } else if (ev.event === "tool.completed") {
+            // Hermes doesn't tag completions with an id: close the oldest open call of that tool.
+            const i = steps.findIndex((s) => s.status === "running" && s.tool === ev.tool_name);
+            if (i >= 0) {
+              steps[i].status = "done";
+              steps[i].output = ev.preview;
+              steps[i].ended = Date.now();
+              send({ type: "step_done", index: i, output: ev.preview });
+            }
+          } else if (ev.event === "run.completed") {
+            // Some runs send the whole answer only here.
+            const said = parts.filter((p) => p.kind === "text").map((p) => (p as { text: string }).text).join("");
+            if (!said.trim() && ev.output) { appendText(ev.output); send({ type: "text", text: ev.output }); }
+            turn.status = "done";
+            turn.usage = ev.usage ? { input_tokens: ev.usage.input_tokens, output_tokens: ev.usage.output_tokens } : undefined;
+            send({ type: "done", usage: turn.usage });
+          } else if (ev.event === "run.failed") {
+            if (req.signal.aborted) { turn.status = "stopped"; continue; }
+            turn.status = "error";
+            turn.error = ev.error;
+            send({ type: "error", message: ev.error });
+          }
+        }
+        if (turn.status === "streaming") turn.status = req.signal.aborted ? "stopped" : "done";
+        if (turn.status === "stopped") send({ type: "stopped" });
+      } catch (e) {
+        turn.status = req.signal.aborted ? "stopped" : "error";
+        if (turn.status === "error") {
+          turn.error = (e as Error).message;
+          send({ type: "error", message: turn.error });
+        }
+      } finally {
+        for (const s of steps) if (s.status === "running") { s.status = "done"; s.ended = Date.now(); }
+        t.updated = Date.now();
+        try { saveThread(t); } catch { /* the reply still reached the page */ }
+        if (open) try { controller.close(); } catch { /* already closed */ }
+      }
+    },
+  });
+
+  return new Response(stream, {
+    headers: { "content-type": "application/x-ndjson", "cache-control": "no-cache", "x-content-type-options": "nosniff" },
+  });
+}
