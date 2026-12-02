@@ -480,10 +480,15 @@ function AssistantBlock({ turn, live, agent, onLink }: { turn: AssistantTurn; li
         <AgentMark />
         <span className="text-xs font-medium text-[hsl(var(--fg-secondary))]">{agent}</span>
       </div>
-      {turn.parts.map((p: ChatPart, i) =>
-        p.kind === "text"
-          ? <Markdown key={i} text={p.text} onLink={onLink} />
-          : <StepRow key={i} step={live ? p.step : { ...p.step, status: "done" }} onLink={onLink} />,
+      {groupParts(turn.parts).map((g) =>
+        g.kind === "text"
+          ? <Markdown key={g.at} text={g.text} onLink={onLink} />
+          : (
+            // A run of back-to-back tool calls reads as one list instead of a stack of cards.
+            <div key={g.at} className="dense divide-y divide-[hsl(var(--border-default))] overflow-hidden rounded-lg border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))]">
+              {g.steps.map((s, j) => <StepRow key={j} step={live ? s : { ...s, status: "done" }} onLink={onLink} />)}
+            </div>
+          ),
       )}
       {streaming && empty && (
         <p className="flex items-center gap-2 text-xs text-[hsl(var(--fg-dim))]"><Loader2 className="h-3.5 w-3.5 animate-spin" /> {agent} is thinking…</p>
@@ -503,7 +508,7 @@ function StepRow({ step, onLink }: { step: ChatStep; onLink: (u: string) => void
   const secs = step.ended ? ((step.ended - step.started) / 1000).toFixed(1) : null;
   const summary = oneLine(step.input);
   return (
-    <div className="rounded-lg border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] text-xs">
+    <div className="text-xs">
       <div className="flex items-center gap-2 px-2.5 py-1.5">
         <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex min-w-0 flex-1 items-center gap-2 text-left">
           <ChevronRight className={`h-3 w-3 shrink-0 text-[hsl(var(--fg-dim))] transition-transform ${open ? "rotate-90" : ""}`} />
@@ -537,6 +542,20 @@ function Io({ label, text, placeholder = "None." }: { label: string; text?: stri
         : <p className="text-[hsl(var(--fg-dim))]">{placeholder}</p>}
     </div>
   );
+}
+
+type PartGroup = { kind: "text"; text: string; at: number } | { kind: "steps"; steps: ChatStep[]; at: number };
+
+/** Merge consecutive step parts so they render as one list. */
+function groupParts(parts: ChatPart[]): PartGroup[] {
+  const out: PartGroup[] = [];
+  parts.forEach((p, i) => {
+    const last = out[out.length - 1];
+    if (p.kind === "text") out.push({ kind: "text", text: p.text, at: i });
+    else if (last?.kind === "steps") last.steps.push(p.step);
+    else out.push({ kind: "steps", steps: [p.step], at: i });
+  });
+  return out;
 }
 
 function oneLine(s?: string): string {
