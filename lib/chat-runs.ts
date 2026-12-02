@@ -1,0 +1,279 @@
+/**
+ * Chat turns that live on the server, not in the browser tab.
+ *
+ * A turn starts a Hermes run and this module reads it to the end, whatever
+ * the page does: minimize the window, switch chats, reload, or close it and
+ * the run keeps going and the thread is saved as it goes. Pages subscribe to
+ * a run to watch it (the whole event list is replayed first, so a page that
+ * comes back mid-turn catches up), and only an explicit stop ends it early.
+ *
+ * Several turns can run at once, one per thread, which is how the assistant
+ * works on a task in one chat while you talk to it in another.
+ */
+
+import { hermes } from "./hermes";
+import {
+  historyFor, newThreadId, readThread, saveThread, titleFrom,
+  type ChatPart, type ChatStep, type ChatThread, type ChatTurn,
+} from "./chats";
+import { isHousekeeping, isPlanStep, planFrom, stepDoing } from "./chat-steps";
+
+/** What a page receives, as NDJSON lines (see app/api/chat/route.ts). */
+export type RunEvent =
+  | { type: "thread"; id: string; title: string }
+  | { type: "start"; run_id: string }
+  | { type: "text"; text: string }
+  | { type: "step"; index: number; tool: string; input?: string }
+  | { type: "step_done"; index: number; output?: string }
+  | { type: "done"; usage?: { input_tokens: number; output_tokens: number } }
+  | { type: "stopped" }
+  | { type: "error"; message: string };
+
+type Status = "running" | "done" | "stopped" | "error";
+
+type Live = {
+  threadId: string;
+  title: string;
+  /** Started as a background task (from "Run in background" or moved there). */
+  background: boolean;
+  runId: string | null;
+  status: Status;
+  started: number;
+  ended?: number;
+  events: RunEvent[];
+  listeners: Set<(ev: RunEvent) => void>;
+  turn: Extract<ChatTurn, { role: "assistant" }>;
+  steps: ChatStep[];
+  stopRequested: boolean;
+  /** The chat was deleted: stop, and don't save it back. */
+  discarded?: boolean;
+};
+
+/** A run as the Tasks list shows it. */
+export type RunSummary = {
+  thread_id: string;
+  title: string;
+  background: boolean;
+  status: Status;
+  started: number;
+  ended?: number;
+  /** "Step 2 of 4: Search for competitors", or what it's doing right now. */
+  doing?: string;
+  plan?: { done: number; total: number };
+  /** The start of the reply, once there is one. */
+  preview?: string;
+  error?: string;
+};
+
+// One registry per server process (kept on globalThis so dev reloads don't lose runs).
+const g = globalThis as unknown as { __aosRuns?: Map<string, Live> };
+const runs: Map<string, Live> = (g.__aosRuns ??= new Map());
+
+const KEEP_FINISHED_MS = 60 * 60_000;
+
+function prune() {
+  const now = Date.now();
+  for (const [id, r] of runs) if (r.status !== "running" && r.ended && now - r.ended > KEEP_FINISHED_MS) runs.delete(id);
+}
+
+export function activeRun(threadId: string): Live | undefined {
+  const r = runs.get(threadId);
+  return r && r.status === "running" ? r : undefined;
+}
+
+export function getRun(threadId: string): Live | undefined {
+  return runs.get(threadId);
+}
+
+/**
+ * Start a turn. Returns once the thread is saved with the question; the run
+ * itself carries on in the background.
+ */
+export function startTurn(opts: {
+  text: string;
+  threadId?: string;
+  instructions: string;
+  background?: boolean;
+}): { ok: true; live: Live } | { ok: false; status: number; error: string } {
+  prune();
+  let thread: ChatThread | null = opts.threadId ? readThread(opts.threadId) : null;
+  if (opts.threadId && !thread) return { ok: false, status: 404, error: "thread not found" };
+  if (thread && activeRun(thread.id)) return { ok: false, status: 409, error: "This chat is still working on your last message. Stop it, or start a new chat." };
+  const now = Date.now();
+  if (!thread) thread = { id: newThreadId(), title: titleFrom(opts.text), created: now, updated: now, turns: [] };
+
+  const history = historyFor(thread);
+  thread.turns.push({ role: "user", content: opts.text, at: now });
+  const parts: ChatPart[] = [];
+  const turn: Extract<ChatTurn, { role: "assistant" }> = { role: "assistant", parts, at: now, status: "streaming" };
+  thread.turns.push(turn);
+  thread.updated = now;
+  saveThread(thread);
+
+  const live: Live = {
+    threadId: thread.id, title: thread.title, background: !!opts.background, runId: null, status: "running",
+    started: now, events: [], listeners: new Set(), turn, steps: [], stopRequested: false,
+  };
+  runs.set(thread.id, live);
+  void drive(live, thread, opts.text, history, opts.instructions);
+  return { ok: true, live };
+}
+
+function emit(live: Live, ev: RunEvent) {
+  live.events.push(ev);
+  for (const fn of live.listeners) { try { fn(ev); } catch { /* a page went away */ } }
+}
+
+async function drive(live: Live, t: ChatThread, text: string, history: ReturnType<typeof historyFor>, instructions: string) {
+  const { turn, steps } = live;
+  const parts = turn.parts;
+  const appendText = (s: string) => {
+    const last = parts[parts.length - 1];
+    if (last?.kind === "text") last.text += s;
+    else parts.push({ kind: "text", text: s });
+  };
+  // Save as it goes, so a page that opens the chat mid-turn sees the work so far.
+  let lastSave = Date.now();
+  const saveSoon = () => {
+    if (live.discarded || Date.now() - lastSave < 3000) return;
+    lastSave = Date.now();
+    t.updated = lastSave;
+    try { saveThread(t); } catch { /* saved again at the end */ }
+  };
+
+  emit(live, { type: "thread", id: t.id, title: t.title });
+  try {
+    const run = await hermes().startRun({ input: text, conversationHistory: history, instructions });
+    live.runId = run.run_id;
+    emit(live, { type: "start", run_id: run.run_id });
+    if (live.stopRequested) void hermes().stopRun(run.run_id).catch(() => {});
+
+    for await (const ev of hermes().runEvents(run.run_id)) {
+      if (ev.event === "message.delta") {
+        appendText(ev.delta);
+        emit(live, { type: "text", text: ev.delta });
+      } else if (ev.event === "tool.started") {
+        const step: ChatStep = { tool: ev.tool ?? ev.tool_name ?? "tool", input: ev.preview, status: "running", started: Date.now() };
+        steps.push(step);
+        parts.push({ kind: "step", step });
+        emit(live, { type: "step", index: steps.length - 1, tool: step.tool, input: step.input });
+      } else if (ev.event === "tool.completed") {
+        // Hermes doesn't tag completions with an id: close the oldest open call of that tool.
+        const name = ev.tool ?? ev.tool_name ?? "tool";
+        const i = steps.findIndex((s) => s.status === "running" && s.tool === name);
+        if (i >= 0) {
+          steps[i].status = "done";
+          steps[i].output = ev.preview;
+          steps[i].ended = Date.now();
+          emit(live, { type: "step_done", index: i, output: ev.preview });
+        }
+      } else if (ev.event === "run.completed") {
+        // Some runs send the whole answer only here.
+        const said = parts.filter((p) => p.kind === "text").map((p) => (p as { text: string }).text).join("");
+        if (!said.trim() && ev.output) { appendText(ev.output); emit(live, { type: "text", text: ev.output }); }
+        turn.status = "done";
+        turn.usage = ev.usage ? { input_tokens: ev.usage.input_tokens, output_tokens: ev.usage.output_tokens } : undefined;
+      } else if (ev.event === "run.failed") {
+        if (live.stopRequested) { turn.status = "stopped"; continue; }
+        turn.status = "error";
+        turn.error = ev.error;
+      }
+      saveSoon();
+    }
+    if (turn.status === "streaming") turn.status = live.stopRequested ? "stopped" : "done";
+  } catch (e) {
+    turn.status = live.stopRequested ? "stopped" : "error";
+    if (turn.status === "error") turn.error = (e as Error).message;
+  } finally {
+    for (const s of steps) if (s.status === "running") { s.status = "done"; s.ended = Date.now(); }
+    t.updated = Date.now();
+    if (!live.discarded) try { saveThread(t); } catch { /* the reply still reached the page */ }
+    live.status = turn.status === "streaming" ? "done" : (turn.status as Status);
+    live.ended = Date.now();
+    emit(live, turn.status === "done"
+      ? { type: "done", usage: turn.usage }
+      : turn.status === "stopped" ? { type: "stopped" } : { type: "error", message: turn.error ?? "Something went wrong." });
+    live.listeners.clear();
+  }
+}
+
+/** Watch a run: replays everything so far from `from`, then live events. Returns unsubscribe. */
+export function subscribe(live: Live, fn: (ev: RunEvent) => void, from = 0): () => void {
+  for (const ev of live.events.slice(from)) fn(ev);
+  if (live.status !== "running") return () => {};
+  live.listeners.add(fn);
+  return () => { live.listeners.delete(fn); };
+}
+
+/**
+ * A run as an NDJSON response. The page going away (another chat, reload,
+ * closed window) only stops the watching: the run keeps going on the server.
+ */
+export function streamRun(signal: AbortSignal, live: Live, from = 0): Response {
+  let unsub = () => {};
+  const stream = new ReadableStream({
+    start(controller) {
+      const enc = new TextEncoder();
+      let open = true;
+      const close = () => { if (!open) return; open = false; unsub(); try { controller.close(); } catch { /* closed */ } };
+      signal.addEventListener("abort", close);
+      unsub = subscribe(live, (ev) => {
+        if (!open) return;
+        try { controller.enqueue(enc.encode(JSON.stringify(ev) + "\n")); } catch { open = false; return; }
+        if (ev.type === "done" || ev.type === "stopped" || ev.type === "error") close();
+      }, from);
+      if (live.status !== "running") close();
+    },
+    cancel() { unsub(); },
+  });
+  return new Response(stream, {
+    headers: { "content-type": "application/x-ndjson", "cache-control": "no-cache", "x-content-type-options": "nosniff" },
+  });
+}
+
+export async function discardTurn(threadId: string): Promise<void> {
+  const live = runs.get(threadId);
+  if (!live) return;
+  live.discarded = true;
+  await stopTurn(threadId);
+  runs.delete(threadId);
+}
+
+export async function stopTurn(threadId: string): Promise<boolean> {
+  const live = activeRun(threadId);
+  if (!live) return false;
+  live.stopRequested = true;
+  if (live.runId) await hermes().stopRun(live.runId).catch(() => {});
+  return true;
+}
+
+/** Move a running turn to the background (the page stopped watching it on purpose). */
+export function setBackground(threadId: string, on: boolean) {
+  const live = runs.get(threadId);
+  if (live) live.background = on;
+}
+
+export function summaries(): RunSummary[] {
+  prune();
+  return [...runs.values()].sort((a, b) => b.started - a.started).map((r) => {
+    const all = r.steps;
+    const plan = planFrom(all);
+    const total = plan?.filter((p) => p.status !== "cancelled").length ?? 0;
+    const done = plan?.filter((p) => p.status === "completed").length ?? 0;
+    const current = plan?.find((p) => p.status === "in_progress");
+    const step = [...all].reverse().find((s) => s.status === "running" && !isPlanStep(s) && !isHousekeeping(s));
+    const text = r.turn.parts.filter((p) => p.kind === "text").map((p) => (p as { text: string }).text).join("").trim();
+    return {
+      thread_id: r.threadId,
+      title: r.title,
+      background: r.background,
+      status: r.status,
+      started: r.started,
+      ended: r.ended,
+      doing: r.status !== "running" ? undefined : current ? current.content : step ? stepDoing(step) : text ? "Writing the reply" : "Thinking",
+      plan: total ? { done, total } : undefined,
+      preview: text ? text.replace(/[#*_`>|]/g, "").replace(/\s+/g, " ").slice(0, 220) : undefined,
+      error: r.turn.error,
+    };
+  });
+}
