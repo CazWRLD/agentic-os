@@ -709,6 +709,41 @@ class App:
     def gateway_up(self) -> bool:
         return sc.listening(self.gw_port) and sc.responsive(self.gw_port)
 
+    @staticmethod
+    def hermes_updating() -> bool:
+        """True while `hermes update` (or an update script) runs: Hermes is down on purpose, so leave it alone.
+        Restarting the gateway mid-update fights the updater for the venv and can wreck the update."""
+        ps = ("Get-CimInstance Win32_Process -Filter \"name like 'python%' or name like 'hermes%'\" | "
+              "ForEach-Object { $_.CommandLine }")
+        try:
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                                 errors="replace", timeout=30, creationflags=NO_WINDOW,
+                                 stdin=subprocess.DEVNULL).stdout or ""
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return any(re.search(r"hermes(_cli\.main|\.exe)?\"?\s+update\b|_update_takeover|run-hermes-update", line,
+                             re.I) and "--list-venv-holders" not in line for line in out.splitlines())
+
+    def gateway_failure_reason(self) -> str:
+        """Why the last gateway start died, from the tail of gateway.log, in plain words."""
+        try:
+            tail = (LOG_DIR / "gateway.log").read_text(encoding="utf-8", errors="replace")[-6000:]
+            tail = tail[tail.rfind("==== "):]
+        except OSError:
+            return "See gateway.log."
+        p = self.profile
+        if "does not get a gateway of its own" in tail:
+            return (f"This Hermes version won't run a separate gateway for the '{p}' profile. Fix once: set "
+                    f"gateway.standalone: true in the {p} profile's config.yaml, then Restart Hermes from the tray.")
+        if "update is still running" in tail or "pulled new code but did not restart" in tail:
+            return "A Hermes update is unfinished. Run `hermes update` once, then Restart Hermes from the tray."
+        if re.search(r"address already in use|10048", tail, re.I):
+            return f"Port {self.gw_port} is taken by another program."
+        if re.search(r"ModuleNotFoundError|ImportError", tail):
+            return "Hermes is missing a Python package (often after an update). Run `hermes update`."
+        last = [l.strip() for l in tail.splitlines() if l.strip() and not l.startswith("====")]
+        return (last[-1][:200] if last else "It exited without saying why.") + " (gateway.log)"
+
     def start_gateway(self) -> bool:
         exe = profile_dir("default") / "hermes-agent" / "venv" / "Scripts" / "hermes.exe"
         if not exe.exists():
@@ -734,7 +769,7 @@ class App:
                 self.set_status("Hermes running.", gateway="running")
                 return True
             time.sleep(1)
-        self.set_status("Hermes didn't start. See gateway.log.", gateway="down")
+        self.set_status(f"Hermes didn't start. {self.gateway_failure_reason()}", gateway="down")
         return False
 
     def restart_gateway(self, reason: str) -> None:
@@ -743,10 +778,9 @@ class App:
         if len(recent) >= MAX_RESTARTS:
             if "gateway" not in self.gave_up:
                 self.gave_up.add("gateway")
-                self.set_status("Hermes keeps crashing. Stopped restarting it.", gateway="crashing")
-                self.toast("gaveup:gateway", "Hermes keeps crashing",
-                           "Stopped restarting it. Tray menu > Open logs, then Restart Hermes.", NIIF_ERROR,
-                           once=False)
+                why = self.gateway_failure_reason()
+                self.set_status(f"Hermes keeps failing to start. Stopped retrying. {why}", gateway="crashing")
+                self.toast("gaveup:gateway", "Hermes won't start", why, NIIF_ERROR, once=False)
             return
         self.restarts["gateway"] = recent + [now]
         self.set_status(f"Restarting Hermes: {reason}.", gateway="restarting")
@@ -813,7 +847,12 @@ class App:
             elif "gateway" not in self.gave_up:
                 self.gateway_fails += 1
                 if self.gateway_fails >= FAILS_BEFORE_RESTART:
-                    self.restart_gateway("no answer for 30 seconds")
+                    if self.hermes_updating():
+                        self.gateway_fails = 0
+                        if self.status["gateway"] != "updating":
+                            self.set_status("Hermes is updating. Waiting for it to finish.", gateway="updating")
+                    else:
+                        self.restart_gateway("no answer for 30 seconds")
         if n % 6 == 0:
             self.check_model()
         if n % 12 == 0:
@@ -824,6 +863,8 @@ class App:
             if self.gateway_on:
                 if self.gateway_up():
                     self.set_status("Hermes already running.", gateway="running")
+                elif self.hermes_updating():
+                    self.set_status("Hermes is updating. Waiting for it to finish.", gateway="updating")
                 else:
                     self.start_gateway()
             self.ensure_console()
