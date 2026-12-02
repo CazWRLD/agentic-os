@@ -53,6 +53,9 @@ APP_DIR = Path.home() / ".hermes" / "agentic-os"
 LOG_DIR = APP_DIR / "logs"
 ICON = APP_DIR / "agentic-os.ico"
 SPLASH = Path(__file__).resolve().parent / "app" / "starting.html"
+JOBS_DIR = APP_DIR / "requests"          # the Console drops Update/Restart Celeste requests here
+JOB_FILE = APP_DIR / "hermes-job.json"   # progress of the current or last job, read by Settings
+HEARTBEAT = APP_DIR / "tray-heartbeat.json"
 SLOTS = (".next-app-a", ".next-app-b")
 LEGACY_SLOT = ".next"  # what plain `npm run build` produces; last-resort fallback
 SOURCES = ("app", "components", "lib", "hooks", "styles", "public", "middleware.ts", "next.config.mjs",
@@ -121,6 +124,35 @@ def open_log(name: str):
     except OSError:
         pass
     return open(p, "a", encoding="utf-8", errors="replace")
+
+
+def git_in(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True, errors="replace",
+                          creationflags=NO_WINDOW, timeout=120).stdout
+
+
+def explain_update_failure(out: str, code: int) -> str:
+    """The reason a `hermes update` failed, in plain words."""
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out or "")
+    if code == 124:
+        return "It took longer than 30 minutes and was stopped."
+    if code == 0:
+        return ""
+    checks = [
+        (r"venv.?holder|being used by another process|WinError 32|Access is denied|PermissionError",
+         "Another program was still using Hermes' files."),
+        (r"Could not resolve host|getaddrinfo failed|Connection (timed out|refused|reset)|network is unreachable|"
+         r"SSL|HTTPSConnectionPool", "Couldn't reach the internet to download it."),
+        (r"CONFLICT|merge conflict|would be overwritten|local changes", "Local edits to Hermes clash with the new version."),
+        (r"No space left|disk (is )?full|ENOSPC", "The disk is full."),
+        (r"update is still running|update.*in progress|lock (is )?held", "Another update was already running."),
+        (r"ModuleNotFoundError|ImportError|Failed to (build|install)|pip|uv.*error", "Installing its Python packages failed."),
+    ]
+    for pat, msg in checks:
+        if re.search(pat, text, re.I):
+            return msg
+    last = [l.strip() for l in text.splitlines() if l.strip()]
+    return f"Hermes said: {last[-1][:200]}" if last else f"It stopped with code {code}."
 
 
 def git(*args: str) -> str:
@@ -429,6 +461,8 @@ class App:
         self.paused_until = 0.0
         self.tray: Tray | None = None
         self.stopping = threading.Event()
+        self.job_active = False
+        self.job: dict = {}
 
     # ---- persistence and status
 
@@ -788,9 +822,332 @@ class App:
             self.toast(f"gwrestart:{now}", "Agentic OS", f"Hermes stopped answering ({reason}) and was restarted.",
                        NIIF_WARNING, once=False)
 
+    # ---- Update / Restart Celeste (Hermes) jobs, asked for from the Console or the tray
+    #
+    # The Console writes ~/.hermes/agentic-os/requests/<id>.json; this app runs the job (it is the
+    # watchdog, so nothing fights it) and reports each step to hermes-job.json, which Settings shows.
+
+    def heartbeat(self) -> None:
+        try:
+            HEARTBEAT.write_text(json.dumps({"at": time.time(), "port": self.port, "pid": os.getpid(),
+                                             "job_active": self.job_active}), encoding="utf-8")
+        except OSError:
+            pass
+
+    def poll_requests(self) -> None:
+        if not JOBS_DIR.exists():
+            return
+        for f in sorted(JOBS_DIR.glob("*.json")):
+            try:
+                req = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                f.unlink(missing_ok=True)
+                continue
+            if int(req.get("port") or self.port) != self.port:
+                continue  # meant for another instance (a test one on a side port)
+            f.unlink(missing_ok=True)
+            self.start_job(str(req.get("action")), str(req.get("id") or int(time.time())))
+
+    def start_job(self, action: str, jid: str) -> bool:
+        if action not in ("check", "restart", "update") or self.job_active or not self.gateway_on:
+            return False
+        self.job_active = True
+        threading.Thread(target=self.run_job, args=(action, jid), daemon=True).start()
+        return True
+
+    def job_save(self) -> None:
+        try:
+            tmp = JOB_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.job, indent=1), encoding="utf-8")
+            tmp.replace(JOB_FILE)
+        except OSError:
+            pass
+
+    def step(self, name: str) -> None:
+        for s in self.job["steps"]:
+            if s["state"] == "running":
+                s["state"] = "done"
+        self.job["steps"].append({"name": name, "state": "running", "at": time.time()})
+        self.job["detail"] = ""
+        log.info("celeste job: %s", name)
+        self.job_save()
+
+    def finish(self, state: str, message: str, fix: str | None = None) -> None:
+        for s in self.job["steps"]:
+            if s["state"] == "running":
+                s["state"] = "done" if state == "done" else "failed"
+        self.job.update(state=state, message=message, fix=fix, ended=time.time(), detail="")
+        log.info("celeste job %s: %s %s", state, message, fix or "")
+        self.job_save()
+        level = NIIF_INFO if state == "done" else NIIF_WARNING if state == "rolled_back" else NIIF_ERROR
+        if self.job.get("action") != "check":
+            self.toast(f"job:{self.job['id']}", "Celeste", f"{message} {fix or ''}".strip(), level, once=False)
+
+    def run_job(self, action: str, jid: str) -> None:
+        self.job = {"id": jid, "action": action, "state": "running", "started": time.time(), "steps": [],
+                    "message": "", "fix": None, "detail": "", "log": str(LOG_DIR / "hermes-update.log")}
+        self.job_save()
+        self.set_status({"update": "Updating Celeste.", "restart": "Restarting Celeste.",
+                         "check": "Checking for a Celeste update."}[action],
+                        **({"gateway": "updating"} if action != "check" else {}))
+        try:
+            getattr(self, f"job_{action}")()
+        except Exception as e:
+            log.exception("celeste job failed")
+            self.finish("failed", f"Something unexpected went wrong: {e}", "Details are in app.log.")
+        finally:
+            self.job_active = False
+            self.gateway_fails = 0
+            self.gave_up.discard("gateway")
+            self.restarts["gateway"].clear()
+            self.set_status("", gateway="running" if self.gateway_up() else "down")
+
+    # -- helpers
+
+    def hermes_home(self) -> Path:
+        return profile_dir("default")
+
+    def hermes_exe(self) -> Path:
+        return self.hermes_home() / "hermes-agent" / "venv" / "Scripts" / "hermes.exe"
+
+    def run_logged(self, args: list[str], timeout: int, cwd: Path | None = None) -> tuple[int, str]:
+        """Run a command, appending its output to hermes-update.log and showing the latest line live."""
+        out_lines: list[str] = []
+        with open_log("hermes-update.log") as logf:
+            logf.write(f"\n[{time.ctime()}] $ {' '.join(args)}\n")
+            logf.flush()
+            try:
+                p = subprocess.Popen(args, cwd=cwd or (self.hermes_home() / "hermes-agent"), stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, errors="replace",
+                                     creationflags=NO_WINDOW, env=dict(os.environ, PYTHONIOENCODING="utf-8",
+                                                                       NO_COLOR="1"))
+            except OSError as e:
+                logf.write(f"-> could not start: {e}\n")
+                return 127, str(e)
+            timed_out = threading.Event()
+
+            def kill_tree():
+                timed_out.set()
+                for x in sc.child_tree(p.pid):
+                    sc.terminate(x)
+
+            killer = threading.Timer(timeout, kill_tree)
+            killer.start()
+            last_save = 0.0
+            try:
+                for line in p.stdout:
+                    logf.write(line)
+                    out_lines.append(line)
+                    clean = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", line).strip()
+                    if clean and time.time() - last_save > 1:
+                        self.job["detail"] = clean[:200]
+                        self.job_save()
+                        last_save = time.time()
+                p.wait()
+            finally:
+                killer.cancel()
+            code = 124 if timed_out.is_set() else p.returncode
+            logf.write(f"-> exit {code}\n")
+        return code, "".join(out_lines)
+
+    def hermes_version(self) -> str:
+        code, out = self.run_logged([str(self.hermes_exe()), "--version"], 90)
+        first = next((l.strip() for l in out.splitlines() if re.search(r"\d+\.\d+", l)), "")
+        return first[:120] or "unknown"
+
+    def procs_matching(self, *needles: str) -> list[int]:
+        ps = "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }"
+        try:
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                                 errors="replace", timeout=60, creationflags=NO_WINDOW,
+                                 stdin=subprocess.DEVNULL).stdout or ""
+        except (OSError, subprocess.SubprocessError):
+            return []
+        pids = []
+        for line in out.splitlines():
+            pid, _, cl = line.partition("\t")
+            if pid.strip().isdigit() and int(pid) != os.getpid() and all(n.lower() in cl.lower() for n in needles):
+                pids.append(int(pid))
+        return pids
+
+    def stop_hermes(self, for_update: bool) -> bool:
+        """Stop the gateway (and, before an update, anything else running from the Hermes venv)."""
+        sc.free_port("gateway", self.gw_port)
+        for pid in self.procs_matching("gateway", "run", "hermes"):
+            for p in sc.child_tree(pid):
+                sc.terminate(p)
+        if for_update:
+            for _ in range(3):
+                code, out = self.run_logged([str(self.hermes_exe()), "update", "--list-venv-holders"], 120)
+                try:
+                    holders = json.loads(out[out.index("["):out.rindex("]") + 1])
+                except ValueError:
+                    holders = []
+                if not holders:
+                    break
+                self.job["detail"] = f"Closing {len(holders)} program(s) that use Hermes"
+                self.job_save()
+                for h in holders:
+                    pid = int(h.get("pid", 0)) if isinstance(h, dict) else 0
+                    if pid and pid != os.getpid():
+                        for p in sc.child_tree(pid):
+                            sc.terminate(p)
+                time.sleep(3)
+        time.sleep(3)
+        return not sc.listening(self.gw_port)
+
+    def snapshot(self) -> Path:
+        """Copy the state that can't be rebuilt (config, keys, chats, memories, skills) before touching Hermes."""
+        home = self.hermes_home()
+        dest = home / "backups" / f"agentic-os-{time.strftime('%Y%m%d-%H%M%S')}"
+        for base in [home, *(p for p in (home / "profiles").glob("*") if p.is_dir())]:
+            rel = base.relative_to(home)
+            for name in ("config.yaml", ".env", "auth.json", "SOUL.md"):
+                if (base / name).is_file():
+                    (dest / rel).mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(base / name, dest / rel / name)
+            for db in list(base.glob("*.db")) + list(base.glob("*.db-wal")):
+                (dest / rel).mkdir(parents=True, exist_ok=True)
+                try:
+                    shutil.copy2(db, dest / rel / db.name)
+                except OSError:
+                    pass
+            for d in ("memories", "skills"):
+                if (base / d).is_dir():
+                    shutil.copytree(base / d, dest / rel / d, dirs_exist_ok=True,
+                                    ignore=shutil.ignore_patterns("node_modules", "__pycache__", ".git"))
+        return dest
+
+    def set_standalone(self) -> bool:
+        """Newer Hermes refuses a per-profile gateway unless the profile opts in (its own suggested fix)."""
+        cfg = profile_dir(self.profile) / "config.yaml"
+        if self.profile == "default" or not cfg.exists():
+            return False
+        text = cfg.read_text(encoding="utf-8")
+        if re.search(r"^\s+standalone:\s*true", text, re.M):
+            return False
+        shutil.copy2(cfg, cfg.with_name(f"config.yaml.bak-standalone-{time.strftime('%Y%m%d%H%M%S')}"))
+        if re.search(r"^gateway:\s*$", text, re.M):
+            text = re.sub(r"^gateway:\s*$", "gateway:\n  standalone: true", text, count=1, flags=re.M)
+        else:
+            text = text.rstrip("\n") + "\ngateway:\n  standalone: true\n"
+        cfg.write_text(text, encoding="utf-8")
+        log.info("set gateway.standalone: true in %s", cfg)
+        return True
+
+    def bring_up_hermes(self) -> bool:
+        """Start the gateway and confirm it answers; applies the standalone fix once if newer Hermes needs it."""
+        if self.start_gateway() and self.wait_gateway():
+            return True
+        if "won't run a separate gateway" in self.gateway_failure_reason() and self.set_standalone():
+            self.step("Turning on this Hermes version's setting for Celeste's own gateway")
+            time.sleep(2)
+            return self.start_gateway() and self.wait_gateway()
+        return False
+
+    def wait_gateway(self, seconds: int = 90) -> bool:
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            if self.gateway_up():
+                return True
+            time.sleep(2)
+        return False
+
+    # -- jobs
+
+    def job_check(self) -> None:
+        self.step("Asking Hermes whether a newer version exists")
+        current = self.hermes_version()
+        code, out = self.run_logged([str(self.hermes_exe()), "update", "--check"], 180)
+        text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out)
+        self.job["current"] = current
+        if re.search(r"up to date|already (on|at) the latest|no update", text, re.I):
+            self.job["available"] = False
+            self.finish("done", f"Celeste is up to date ({current}).")
+        elif code == 0 and re.search(r"available|behind|new version|commits?", text, re.I):
+            self.job["available"] = True
+            line = next((l.strip() for l in text.splitlines() if re.search(r"available|behind", l, re.I)), "")
+            self.finish("done", f"An update is available. {line}".strip())
+        else:
+            self.job["available"] = None
+            last = [l.strip() for l in text.splitlines() if l.strip()]
+            self.finish("failed", "Couldn't tell whether an update is available.",
+                        (last[-1][:200] if last else "No answer from Hermes.") + " Full output in hermes-update.log.")
+
+    def job_restart(self) -> None:
+        self.step("Stopping Celeste")
+        self.stop_hermes(for_update=False)
+        self.step("Starting Celeste")
+        if self.bring_up_hermes():
+            self.finish("done", "Celeste restarted and is answering.")
+        else:
+            self.finish("failed", "Celeste didn't come back after the restart.", self.gateway_failure_reason())
+
+    def job_update(self) -> None:
+        ha = self.hermes_home() / "hermes-agent"
+        self.step("Checking the current version")
+        old_version = self.hermes_version()
+        self.job["from_version"] = old_version
+        try:
+            old_head = git_in(ha, "rev-parse", "HEAD").strip()
+            patch = git_in(ha, "diff", "--binary", "HEAD")
+        except (OSError, subprocess.SubprocessError):
+            old_head, patch = "", ""
+        backup = self.hermes_home() / "backups" / f"agentic-os-pre-update-{time.strftime('%Y%m%d-%H%M%S')}"
+        backup.mkdir(parents=True, exist_ok=True)
+        (backup / "old-head.txt").write_text(old_head, encoding="utf-8")
+        (backup / "local-changes.patch").write_text(patch, encoding="utf-8")
+
+        self.step("Stopping Celeste so the update can replace her files")
+        if not self.stop_hermes(for_update=True):
+            self.step("Starting Celeste again")
+            self.bring_up_hermes()
+            self.finish("failed", "Couldn't stop Celeste cleanly, so nothing was changed.",
+                        f"Something keeps port {self.gw_port} open. Restart the computer, then try again.")
+            return
+
+        self.step("Saving a safety copy of settings, chats and memories")
+        snap = self.snapshot()
+        self.job["backup"] = str(snap)
+
+        self.step("Downloading and installing the update (several minutes)")
+        code, out = self.run_logged([str(self.hermes_exe()), "update", "--yes", "--no-backup", "--no-gateway-restart"],
+                                    30 * 60)
+        why = explain_update_failure(out, code)
+
+        if code == 0:
+            self.step("Starting the new Celeste")
+            if self.bring_up_hermes():
+                new_version = self.hermes_version()
+                self.job["to_version"] = new_version
+                same = new_version == old_version
+                self.finish("done", "Celeste was already up to date and is running." if same
+                            else f"Celeste updated to {new_version} and is answering.")
+                return
+            why = f"The update installed, but Celeste wouldn't start on it. {self.gateway_failure_reason()}"
+
+        # Roll back to exactly what ran before.
+        self.step("Putting the previous version back")
+        self.stop_hermes(for_update=True)
+        if old_head:
+            self.run_logged(["git", "reset", "--hard", old_head], 300, cwd=ha)
+            if patch.strip():
+                (backup / "local-changes.patch").write_text(patch, encoding="utf-8")
+                self.run_logged(["git", "apply", "--whitespace=nowarn", str(backup / "local-changes.patch")], 120,
+                                cwd=ha)
+        self.step("Starting Celeste on the previous version")
+        if self.bring_up_hermes():
+            self.finish("rolled_back", f"The update didn't work, so Celeste is back on {old_version}. {why}",
+                        "Nothing was lost. Try again later; details are in hermes-update.log.")
+        else:
+            self.finish("failed", f"The update didn't work and Celeste won't start on the previous version either. {why}",
+                        f"Your data is safe in {snap}. Run `hermes update` in a terminal to see the full error.")
+
     # ---- watching
 
     def check_model(self) -> None:
+        if self.job_active:
+            return  # Hermes is down on purpose; don't warn about the model
         h = get_json(self.url + "api/health?full=1", timeout=10)
         m = (h or {}).get("model") or {}
         state = m.get("state", "unknown")
@@ -838,7 +1195,7 @@ class App:
             self.console_fails = FAILS_BEFORE_RESTART if died else self.console_fails + 1
             if self.console_fails >= FAILS_BEFORE_RESTART and "console" not in self.gave_up:
                 self.restart_console("process exited" if died else "no answer for 30 seconds")
-        if self.gateway_on:
+        if self.gateway_on and not self.job_active:  # an Update/Restart Celeste job owns Hermes meanwhile
             if self.gateway_up():
                 if self.status["gateway"] != "running":
                     self.set_status("Hermes running.", gateway="running")
@@ -875,15 +1232,19 @@ class App:
             log.exception("startup failed")
             self.set_status("Startup failed. See app.log.", console="down")
         n = 0
+        next_tick = time.time() + TICK_S
         while not self.stopping.is_set():
             try:
-                cmd = self.cmds.get(timeout=TICK_S)
+                cmd = self.cmds.get(timeout=2)  # short wait: Console buttons (requests/) should feel instant
             except queue.Empty:
                 cmd = None
             try:
+                self.heartbeat()
+                self.poll_requests()
                 if cmd:
                     self.handle(cmd)
-                else:
+                elif time.time() >= next_tick:
+                    next_tick = time.time() + TICK_S
                     n += 1
                     self.tick(n)
             except Exception:
@@ -909,9 +1270,9 @@ class App:
             self.restarts["console"].clear()
             self.restart_console("restart requested")
         elif cmd == "restart_gateway":
-            self.gave_up.discard("gateway")
-            self.restarts["gateway"].clear()
-            self.restart_gateway("restart requested")
+            self.start_job("restart", f"tray-{int(time.time())}")
+        elif cmd == "update_hermes":
+            self.start_job("update", f"tray-{int(time.time())}")
         elif cmd == "rebuild":
             threading.Thread(target=self.update, args=(fingerprint(), True), daemon=True).start()
         elif cmd == "pause":
@@ -941,7 +1302,8 @@ class App:
             ("-", None, 0),
             ("Update now" + (" (new code)" if self.update_ready else ""), None if self.building else "rebuild", 0),
             ("Restart Console", "restart_console", 0),
-            ("Restart Hermes", "restart_gateway" if self.gateway_on else None, 0),
+            ("Restart Celeste (Hermes)", "restart_gateway" if self.gateway_on and not self.job_active else None, 0),
+            ("Update Celeste (Hermes)", "update_hermes" if self.gateway_on and not self.job_active else None, 0),
             ("Pause auto-restart for an hour", "pause", MF_CHECKED if paused else 0),
             ("Start with Windows", "autostart", MF_CHECKED if autostart_enabled() else 0),
             ("Open logs", "logs", 0),

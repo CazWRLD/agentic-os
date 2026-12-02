@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getConfig } from "@/lib/config";
 import { hermes } from "@/lib/hermes";
 import { modelHealth, readBuildStamp } from "@/lib/model-health";
+import { currentJob } from "@/lib/celeste-ops";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +27,7 @@ export async function GET(req: NextRequest) {
   if (!req.nextUrl.searchParams.get("full")) return NextResponse.json(base);
 
   const status = await hermes().status();
+  const job = currentJob();
   return NextResponse.json({
     ...base,
     gateway: {
@@ -34,5 +36,6 @@ export async function GET(req: NextRequest) {
       active_agents: status.active_agents ?? 0,
     },
     model: modelHealth(),
+    celeste_job: job ? { action: job.action, state: job.state, step: job.steps.at(-1)?.name } : null,
   });
 }

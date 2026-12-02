@@ -7,6 +7,7 @@ import { getOrCreateToken } from "@/lib/auth";
 import { voiceStatus } from "@/lib/voice";
 import { SpeakButton } from "@/components/voice/speak-button";
 import { BrainViewSettings } from "@/components/settings/brain-view-settings";
+import { CelesteCard } from "@/components/settings/celeste-card";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +27,7 @@ export default async function SettingsPage() {
       </header>
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <CelesteCard token={getOrCreateToken()} agent={cfg.agent_name || "Celeste"} />
         <BrainViewSettings />
         <Card>
           <CardHeader>

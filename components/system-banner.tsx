@@ -14,6 +14,7 @@ type Health = {
   build?: { build_id: string | null };
   gateway?: { running: boolean };
   model?: { state: "ok" | "degraded" | "down" | "unknown"; summary: string; fix?: string };
+  celeste_job?: { action: string; state: string; step?: string } | null;
 };
 
 type Notice = { key: string; tone: "error" | "warn" | "info"; title: string; fix?: string; action?: "reload" };
@@ -56,12 +57,21 @@ export function SystemBanner() {
         next = { key: `build:${id}`, tone: "info", title: "Agentic OS restarted on a newer build.", action: "reload" };
       } else {
         if (!buildRef.current) buildRef.current = id;
-        if (h.gateway && !h.gateway.running) {
+        if (h.celeste_job?.state === "running") {
+          next = {
+            key: `job:${h.celeste_job.action}`,
+            tone: "info",
+            title: h.celeste_job.action === "update" ? "Celeste is updating. She'll be back in a few minutes."
+              : h.celeste_job.action === "restart" ? "Celeste is restarting." : "Checking for a Celeste update…",
+            fix: h.celeste_job.step ? `Now: ${h.celeste_job.step}. Details in Settings.` : undefined,
+          };
+          delay = 5_000;
+        } else if (h.gateway && !h.gateway.running) {
           next = {
             key: "gateway",
             tone: "error",
             title: "Hermes isn't running, so Chat and skills can't answer.",
-            fix: "The Agentic OS tray app restarts it within a minute. No tray icon? Open Agentic OS from the Start menu.",
+            fix: "The Agentic OS tray app restarts it within a minute, or use Restart in Settings. No tray icon? Open Agentic OS from the Start menu.",
           };
         } else if (h.model && (h.model.state === "down" || h.model.state === "degraded")) {
           next = {
