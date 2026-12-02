@@ -7,7 +7,8 @@ import {
 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useLearning, hostOf } from "./use-learning";
-import { LearnBar, LearnEmpty, ReaderView, SaveNoteButton } from "./learn-station";
+import { LearnBar, LearnEmpty, LiveThoughts, ReaderView, SaveNoteButton } from "./learn-station";
+import { useWatch } from "./use-watch";
 import { findSkills, type FindableSkill } from "@/lib/skill-finder";
 import { isHousekeeping, isPlanStep, planFrom, planProgress, stepDetail, stepDoing, stepLabel, type PlanItem } from "@/lib/chat-steps";
 import { Markdown } from "./markdown";
@@ -89,6 +90,17 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   const box = useRef<HTMLTextAreaElement | null>(null);
   const rec = useRef<Rec | null>(null);
   const split = useRef<HTMLDivElement | null>(null);
+
+  // Learning Station: watch along (a video's transcript, or a screen you share) and share thoughts.
+  const watch = useWatch(token, {
+    videoUrl: () => (learning.page?.video ? learning.page.url : null),
+    videoAt: () => learning.videoAt.current,
+    title: () => learning.page?.data?.title ?? null,
+    speak: (t) => { if (!abort.current && !voice.speaking) voice.readAloud(t); },
+    busy: () => !!abort.current || voice.speaking,
+  });
+  const stopWatch = watch.stop;
+  useEffect(() => { if (!learning.on) stopWatch(); }, [learning.on, stopWatch]);
 
   // ---- threads -------------------------------------------------------------
 
@@ -213,7 +225,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       ? [typed || (ready.length > 1 ? "What's in these?" : "What's in this?"), ...ready.map((a) => `[Attached ${a.kind} #${a.id}: ${a.path}]`), ATTACH_NOTE].join("\n")
       : typed;
     // In the Learning Station the page you have open goes along, so the assistant reads what you read.
-    const learn = learning.on ? { url: activeUrl ?? undefined } : undefined;
+    const learn = learning.on ? { url: activeUrl ?? undefined, at: learning.videoAt.current ?? undefined } : undefined;
     const text = learn?.url ? `${base}\n[Reading: ${learn.url}]` : base;
     setAttachments([]);
     setDropHint(false);
@@ -565,7 +577,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
             </button>
           </header>
           {learning.on && (
-            <LearnBar learning={learning} agent={agent} running={running} onPrompt={(p) => void send(p)}
+            <LearnBar learning={learning} watch={watch} agent={agent} running={running} onPrompt={(p) => void send(p)}
               onOpen={(u) => browser.openUrl(u, "you")} onExit={() => learning.setOn(false)} />
           )}
 
@@ -598,6 +610,10 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               </button>
             )}
 
+            {learning.on && (
+              <LiveThoughts watch={watch} agent={agent} onSeek={(t) => learning.seekRef.current?.(t)}
+                onAsk={(t) => { setInput(`About your thought: "${t}"\n\n`); setTimeout(() => box.current?.focus(), 0); }} />
+            )}
             {running && <NowBar turn={turns[turns.length - 1]} agent={agent} onStop={() => { stop(); voice.stop(); }} />}
             {!running && voice.speaking && (
               <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2.5 rounded-xl border border-[hsl(var(--accent-base)/0.35)] bg-[hsl(var(--bg-page))] px-3 py-2 text-xs shadow-lg" aria-live="polite">

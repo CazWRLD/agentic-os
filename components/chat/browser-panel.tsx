@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { isVideoUrl } from "./use-learning";
 import { Bot, BookOpen, ExternalLink, Globe, Maximize2, Monitor, Plus, RotateCw, ShieldAlert, Smartphone, Tablet, X } from "lucide-react";
 
 /**
@@ -215,7 +216,7 @@ export function BrowserPanel({ b, learn }: { b: Browser; learn?: PanelLearn }) {
               ? "Type a topic or an address above, or ask in the chat where to start. Pages open here, and the assistant reads along with you."
               : "Pages the assistant visits open here as tabs. Click any link in the chat, or type an address above."}
           </div>
-        ) : learn && (learn.reader || tab.embeddable === false) ? (
+        ) : learn && (learn.reader || tab.embeddable === false || isVideoUrl(tab.url)) ? (
           learn.renderReader(tab)
         ) : tab.embeddable === null ? (
           <p className="m-auto text-xs text-[hsl(var(--fg-dim))]">Checking {tab.url}…</p>

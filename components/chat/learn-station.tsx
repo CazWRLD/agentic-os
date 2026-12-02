@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  BookmarkPlus, BookOpen, Check, Clock, ExternalLink, GraduationCap, Highlighter, History, Loader2,
+  BookmarkPlus, BookOpen, Check, Clock, ExternalLink, Film, Eye, Pause, Play, Square, MonitorUp, Volume2, VolumeX, GraduationCap, Highlighter, History, Loader2,
   MessageSquareQuote, Plus, Save, Sparkles, X,
 } from "lucide-react";
 import { Markdown } from "./markdown";
-import { LEARN_PROMPTS, hostOf, type Learning } from "./use-learning";
+import { LEARN_PROMPTS, VIDEO_PROMPTS, clock, hostOf, type Learning, type LearnVideo } from "./use-learning";
 import type { BrowserTab } from "./browser-panel";
+import { PACES, type Watch } from "./use-watch";
 
 /**
  * The Learning Station: Chat plus the browser panel, set up for learning
@@ -65,6 +66,7 @@ export function ReaderView({ learning, tab, onLink, onAsk }: {
   const minutes = Math.max(1, Math.round(p.words / 230));
   return (
     <div ref={box} onMouseUp={onUp} onKeyUp={onUp} className="relative h-full w-full overflow-y-auto bg-[hsl(var(--bg-page))]">
+      {page.video ? <VideoView video={page.video} learning={learning} /> : (
       <article className="mx-auto max-w-[68ch] px-6 py-6">
         <p className="mb-1 flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.14em] text-[hsl(var(--fg-dim))]">
           <span className="truncate">{hostOf(p.url).split("/")[0]}</span>·<span className="flex shrink-0 items-center gap-1"><Clock className="h-3 w-3" />{minutes} min read</span>
@@ -81,6 +83,7 @@ export function ReaderView({ learning, tab, onLink, onAsk }: {
         </div>
         {p.cut && <p className="mt-6 text-xs text-[hsl(var(--fg-dim))]">The page goes on; open it in a new window for the rest.</p>}
       </article>
+      )}
 
       {sel && (
         <div className="dense absolute z-10 flex -translate-x-1/2 -translate-y-full items-center gap-0.5 whitespace-nowrap rounded-lg border border-[hsl(var(--border-strong))] bg-[hsl(var(--bg-page))] p-1 text-xs shadow-2xl"
@@ -99,10 +102,99 @@ export function ReaderView({ learning, tab, onLink, onAsk }: {
   );
 }
 
+// ---- Video view: player, chapters, live transcript ----------------------------
+
+function VideoView({ video, learning }: { video: LearnVideo; learning: Learning }) {
+  const frame = useRef<HTMLIFrameElement | null>(null);
+  const list = useRef<HTMLOListElement | null>(null);
+  const [at, setAt] = useState(0);
+  const [follow, setFollow] = useState(true);
+  const { videoAt, seekRef } = learning;
+
+  // The YouTube player reports its time over postMessage once we say we're listening.
+  useEffect(() => {
+    if (!video.youtube) return;
+    const onMsg = (e: MessageEvent) => {
+      if (!/youtube(-nocookie)?\.com$/.test(new URL(e.origin).hostname)) return;
+      try {
+        const d = (typeof e.data === "string" ? JSON.parse(e.data) : e.data) as { event?: string; info?: { currentTime?: number } };
+        const t = d.info?.currentTime;
+        if (typeof t === "number") { videoAt.current = t; setAt(t); }
+      } catch { /* not the player */ }
+    };
+    window.addEventListener("message", onMsg);
+    const post = (o: unknown) => frame.current?.contentWindow?.postMessage(JSON.stringify(o), "*");
+    const hello = setInterval(() => post({ event: "listening", id: 1, channel: "widget" }), 1500);
+    seekRef.current = (t: number) => { post({ event: "command", func: "seekTo", args: [t, true] }); post({ event: "command", func: "playVideo", args: [] }); };
+    return () => { window.removeEventListener("message", onMsg); clearInterval(hello); seekRef.current = null; videoAt.current = null; };
+  }, [video.youtube, videoAt, seekRef]);
+
+  const current = (() => { let i = -1; video.transcript.forEach((c, j) => { if (c.t <= at + 0.5) i = j; }); return i; })();
+  useEffect(() => {
+    if (!follow || current < 0) return;
+    const el = list.current?.children[current] as HTMLElement | undefined;
+    el?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [current, follow]);
+
+  const seek = (t: number) => seekRef.current?.(t);
+  return (
+    <div className="flex min-h-full flex-col">
+      {video.youtube ? (
+        <div className="sticky top-0 z-[5] bg-black">
+          <iframe ref={frame} title={video.title} className="aspect-video w-full border-0"
+            src={`https://www.youtube-nocookie.com/embed/${video.youtube}?enablejsapi=1&rel=0&modestbranding=1&origin=${encodeURIComponent(typeof window === "undefined" ? "" : window.location.origin)}`}
+            allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen />
+        </div>
+      ) : (
+        <a href={video.url} target="_blank" rel="noreferrer" className="m-4 flex items-center gap-2 rounded-lg border border-[hsl(var(--border-default))] p-3 text-xs hover:bg-[hsl(var(--border-default))]/40">
+          <Film className="h-4 w-4" /> Play it in a new window; the transcript is below.
+        </a>
+      )}
+      <div className="px-5 py-4">
+        <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-[hsl(var(--fg-dim))]">
+          {video.channel ?? "Video"}{video.duration ? ` · ${clock(video.duration)}` : ""}{video.youtube ? ` · at ${clock(at)}` : ""}
+        </p>
+        <h1 className="mt-1 text-lg font-semibold leading-snug tracking-tight text-[hsl(var(--fg-primary))]">{video.title}</h1>
+        {video.chapters.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {video.chapters.map((c, i) => {
+              const on = at >= c.start && (video.chapters[i + 1]?.start ?? Infinity) > at;
+              return (
+                <button key={c.start} type="button" onClick={() => seek(c.start)} disabled={!video.youtube}
+                  className={`dense rounded-full border px-2 py-0.5 text-[11px] ${on ? "border-[hsl(var(--accent-base)/0.6)] bg-[hsl(var(--accent-base)/0.12)] text-[hsl(var(--fg-primary))]" : "border-[hsl(var(--border-default))] text-[hsl(var(--fg-secondary))] hover:border-[hsl(var(--accent-base)/0.4)]"}`}>
+                  <span className="font-mono text-[10px] text-[hsl(var(--fg-dim))]">{clock(c.start)}</span> {c.title}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        <div className="mt-4 flex items-center gap-2">
+          <p className="flex-1 font-mono text-[10px] uppercase tracking-[0.14em] text-[hsl(var(--fg-dim))]">Transcript</p>
+          {video.youtube && video.transcript.length > 0 && (
+            <label className="flex items-center gap-1.5 text-[11px] text-[hsl(var(--fg-dim))]">
+              <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow along
+            </label>
+          )}
+        </div>
+        {video.transcript.length === 0 && <p className="mt-2 text-xs text-[hsl(var(--fg-dim))]">This video has no captions, so there&apos;s no transcript. You can still ask about it and use screen watching.</p>}
+        <ol ref={list} className="mt-2 space-y-0.5 text-sm leading-relaxed">
+          {video.transcript.map((c, i) => (
+            <li key={i} className={`flex gap-2.5 rounded-md px-1.5 py-0.5 ${i === current ? "bg-[hsl(var(--accent-base)/0.12)] text-[hsl(var(--fg-primary))]" : "text-[hsl(var(--fg-secondary))]"}`}>
+              <button type="button" onClick={() => seek(c.t)} disabled={!video.youtube} className="dense w-11 shrink-0 text-right font-mono text-[11px] text-[hsl(var(--accent-base))] hover:underline disabled:text-[hsl(var(--fg-dim))]">{clock(c.t)}</button>
+              <span>{c.text}</span>
+            </li>
+          ))}
+        </ol>
+      </div>
+    </div>
+  );
+}
+
 // ---- Learn bar (top of the conversation) --------------------------------------
 
-export function LearnBar({ learning, agent, running, onPrompt, onOpen, onExit }: {
+export function LearnBar({ learning, watch, agent, running, onPrompt, onOpen, onExit }: {
   learning: Learning;
+  watch: Watch;
   agent: string;
   running: boolean;
   onPrompt: (prompt: string) => void;
@@ -142,8 +234,10 @@ export function LearnBar({ learning, agent, running, onPrompt, onOpen, onExit }:
           className="dense shrink-0 rounded-md p-1 text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40"><X className="h-3.5 w-3.5" /></button>
       </div>
 
+      <WatchControls watch={watch} agent={agent} canVideo={!!p?.video?.youtube && p.video.transcript.length > 0} />
+
       <div className="dense mt-2 flex flex-wrap gap-1.5">
-        {LEARN_PROMPTS.map((q) => (
+        {(p?.video ? VIDEO_PROMPTS : LEARN_PROMPTS).map((q) => (
           <button key={q.key} type="button" disabled={running || (!p && q.key !== "next")} onClick={() => onPrompt(q.prompt)}
             title={!p && q.key !== "next" ? "Open a page first" : q.prompt}
             className="rounded-full border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-page))] px-2.5 py-1 text-[11px] text-[hsl(var(--fg-secondary))] transition-colors hover:border-[hsl(var(--accent-base)/0.5)] hover:text-[hsl(var(--fg-primary))] disabled:opacity-40">
@@ -207,6 +301,96 @@ export function LearnBar({ learning, agent, running, onPrompt, onOpen, onExit }:
             </>
           )}
         </div>
+      )}
+    </div>
+  );
+}
+
+// ---- Watching along: controls and the live thoughts feed ---------------------
+
+function WatchControls({ watch, agent, canVideo }: { watch: Watch; agent: string; canVideo: boolean }) {
+  const btn = "dense flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] hover:bg-[hsl(var(--border-default))]/40";
+  if (!watch.mode) {
+    return (
+      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+        <span className="text-[hsl(var(--fg-dim))]">Watch along:</span>
+        {canVideo && (
+          <button type="button" onClick={watch.startVideo} className={`${btn} border border-[hsl(var(--border-default))] text-[hsl(var(--fg-secondary))]`}
+            title={`${agent} follows the video's transcript as you watch and shares thoughts. No screenshots.`}>
+            <Film className="h-3.5 w-3.5" /> This video
+          </button>
+        )}
+        <button type="button" onClick={() => void watch.startScreen()} className={`${btn} border border-[hsl(var(--border-default))] text-[hsl(var(--fg-secondary))]`}
+          title={`Share a screen, window or tab. ${agent} looks at it every so often and shares thoughts. Stop any time.`}>
+          <MonitorUp className="h-3.5 w-3.5" /> Share my screen
+        </button>
+        {watch.error && <span className="text-[hsl(var(--status-err))]">{watch.error}</span>}
+      </div>
+    );
+  }
+  const what = watch.mode === "screen" ? "your screen" : "along";
+  return (
+    <div role="status" className="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-red-400/40 bg-red-500/10 px-2 py-1 text-[11px]">
+      <span className={`h-2 w-2 shrink-0 rounded-full bg-red-500 ${watch.paused ? "" : "animate-pulse"}`} />
+      <Eye className="h-3.5 w-3.5 text-red-300" />
+      <span className="font-medium text-[hsl(var(--fg-primary))]">{watch.paused ? `Paused watching ${what}` : `${agent} is watching ${what}`}</span>
+      {watch.thinking && <Loader2 className="h-3 w-3 animate-spin text-[hsl(var(--fg-dim))]" />}
+      <span className="flex-1" />
+      <label className="flex items-center gap-1 text-[hsl(var(--fg-dim))]">
+        every
+        <select value={watch.pace} onChange={(e) => watch.setPace(Number(e.target.value))} aria-label="How often"
+          className="rounded border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-page))] px-1 py-0.5 text-[11px] text-[hsl(var(--fg-primary))]">
+          {PACES.map((p) => <option key={p} value={p}>{p < 60 ? `${p}s` : `${p / 60} min`}</option>)}
+        </select>
+      </label>
+      <button type="button" onClick={() => watch.setAloud(!watch.aloud)} aria-pressed={watch.aloud} className={btn}
+        title={watch.aloud ? "Thoughts are spoken. Click to only show them." : "Thoughts are only shown. Click to hear them."}>
+        {watch.aloud ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+      </button>
+      <button type="button" onClick={watch.now} disabled={watch.thinking} className={btn} title="Share a thought now"><Sparkles className="h-3.5 w-3.5" /> Now</button>
+      <button type="button" onClick={() => watch.setPaused(!watch.paused)} className={btn}>
+        {watch.paused ? <><Play className="h-3.5 w-3.5" /> Resume</> : <><Pause className="h-3.5 w-3.5" /> Pause</>}
+      </button>
+      <button type="button" onClick={watch.stop} className={`${btn} text-red-300`}><Square className="h-3 w-3 fill-current" /> Stop</button>
+    </div>
+  );
+}
+
+/** The thoughts shared while watching, newest first, above the message box. */
+export function LiveThoughts({ watch, agent, onAsk, onSeek }: { watch: Watch; agent: string; onAsk: (text: string) => void; onSeek: (t: number) => void }) {
+  const [open, setOpen] = useState(true);
+  if (!watch.mode && watch.thoughts.length === 0) return null;
+  const list = [...watch.thoughts].reverse();
+  return (
+    <div className="mx-auto mb-2 max-w-3xl rounded-xl border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-page))] text-xs shadow-lg">
+      <div className="flex items-center gap-2 px-3 py-1.5">
+        <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="flex flex-1 items-center gap-2 text-left">
+          <Sparkles className="h-3.5 w-3.5 text-[hsl(var(--accent-base))]" />
+          <span className="font-medium text-[hsl(var(--fg-primary))]">Live thoughts</span>
+          <span className="text-[hsl(var(--fg-dim))]">
+            {watch.thinking ? `${agent} is thinking…` : list.length ? `${list.length}` : watch.mode === "video" ? "Play the video; thoughts come as it goes" : "First thought in a moment"}
+          </span>
+        </button>
+        {watch.mode === "screen" && watch.lastFrame && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={watch.lastFrame} alt={`What ${agent} saw last`} title={`What ${agent} saw last. Screenshots are deleted once looked at.`} className="h-7 rounded border border-[hsl(var(--border-default))]" />
+        )}
+        {list.length > 0 && <button type="button" onClick={watch.clear} className="dense rounded px-1 text-[10px] text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-primary))]">Clear</button>}
+      </div>
+      {open && list.length > 0 && (
+        <ul className="max-h-40 space-y-1 overflow-y-auto border-t border-[hsl(var(--border-default))] px-3 py-2">
+          {list.map((t) => (
+            <li key={t.at} className="group flex items-start gap-2">
+              <span className="mt-0.5 w-10 shrink-0 font-mono text-[10px] text-[hsl(var(--fg-dim))]">
+                {t.videoAt !== undefined
+                  ? <button type="button" onClick={() => onSeek(t.videoAt!)} className="text-[hsl(var(--accent-base))] hover:underline">{clock(t.videoAt)}</button>
+                  : new Date(t.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}
+              </span>
+              <span className="min-w-0 flex-1 text-[hsl(var(--fg-secondary))]">{t.text}</span>
+              <button type="button" onClick={() => onAsk(t.text)} className="dense shrink-0 rounded px-1 text-[10px] text-[hsl(var(--fg-dim))] opacity-0 hover:text-[hsl(var(--fg-primary))] group-hover:opacity-100">Ask more</button>
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );

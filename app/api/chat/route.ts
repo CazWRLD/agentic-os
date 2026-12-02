@@ -3,6 +3,7 @@ import { validateToken } from "@/lib/auth";
 import { hermes } from "@/lib/hermes";
 import { getConfig } from "@/lib/config";
 import { forPrompt, pageText } from "@/lib/page-text";
+import { clock, forPromptVideo, isVideoUrl, videoInfo } from "@/lib/video";
 import {
   historyFor, newThreadId, readThread, saveThread, titleFrom,
   type ChatPart, type ChatStep, type ChatThread, type ChatTurn,
@@ -26,10 +27,10 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(req: NextRequest) {
   if (!validateToken(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  const body = (await req.json().catch(() => ({}))) as { text?: string; thread_id?: string; learn?: { url?: string } };
+  const body = (await req.json().catch(() => ({}))) as { text?: string; thread_id?: string; learn?: { url?: string; at?: number } };
   const text = body.text?.trim();
   if (!text) return NextResponse.json({ error: "empty" }, { status: 400 });
-  const learning = body.learn ? await learningContext(body.learn.url) : "";
+  const learning = body.learn ? await learningContext(body.learn.url, typeof body.learn.at === "number" ? body.learn.at : undefined) : "";
 
   let thread: ChatThread | null = body.thread_id ? readThread(body.thread_id) : null;
   if (body.thread_id && !thread) return NextResponse.json({ error: "thread not found" }, { status: 404 });
@@ -156,7 +157,7 @@ export async function POST(req: NextRequest) {
  * The page open in the browser panel goes along as context, so the assistant
  * reads what the user is reading.
  */
-async function learningContext(url?: string): Promise<string> {
+async function learningContext(url?: string, at?: number): Promise<string> {
   let s =
     "\n\nLEARNING STATION is on: the user is browsing the web beside this chat to learn something, with you as their study partner. " +
     "Teach like a sharp tutor: plain words first, then the detail; tie new ideas to what they already said; use short examples. " +
@@ -166,6 +167,19 @@ async function learningContext(url?: string): Promise<string> {
     "The user saves notes to their Memory from the station, so when they ask for notes, write clean markdown notes they can keep. " +
     "Lines that start with \"> \" in their message are text they highlighted on the page.";
   if (!url) return `${s}\nNo page is open yet: help them pick where to start and give links.`;
+  if (isVideoUrl(url)) {
+    try {
+      const v = await videoInfo(url);
+      return s +
+        "\n\nA video is open beside the chat, and its transcript is below, so you don't need to fetch it. \"This video\" means this one. " +
+        "When you break it down, give a chaptered summary with [m:ss] timestamps, the key points, and what to take away. Cite timestamps when you answer questions. " +
+        "If you need to see the picture, you can download it with yt-dlp and pull frames with ffmpeg." +
+        (at !== undefined ? ` The user is at ${clock(at)} in the video right now.` : "") +
+        `\n<video>\n${forPromptVideo(v)}\n</video>`;
+    } catch (e) {
+      return `${s}\n\nThe video open beside the chat is ${url}, but the Console couldn't read its transcript (${(e as Error).message}).`;
+    }
+  }
   try {
     const p = await pageText(url);
     s += `\n\nThe page open beside the chat right now: "${p.title}" (${p.url}). ` +

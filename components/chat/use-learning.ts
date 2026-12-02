@@ -10,6 +10,32 @@ import { useCallback, useEffect, useRef, useState } from "react";
  */
 
 export type LearnPage = { url: string; title: string; description?: string; text: string; words: number; cut?: boolean };
+export type LearnVideo = {
+  id: string; url: string; title: string; channel?: string; duration?: number; thumbnail?: string;
+  chapters: { start: number; title: string }[]; transcript: { t: number; text: string }[]; youtube?: string;
+};
+
+/** YouTube id from any of its link shapes (client copy of lib/video.ts). */
+export function youtubeId(raw: string): string | null {
+  try {
+    const u = new URL(raw);
+    const host = u.hostname.replace(/^(www|m|music)\./, "");
+    if (host === "youtu.be") return u.pathname.slice(1).split("/")[0] || null;
+    if (host === "youtube.com" || host === "youtube-nocookie.com") {
+      if (u.pathname === "/watch") return u.searchParams.get("v");
+      return /^\/(embed|shorts|live|v)\/([\w-]{6,})/.exec(u.pathname)?.[2] ?? null;
+    }
+  } catch { /* not a URL */ }
+  return null;
+}
+export function isVideoUrl(raw: string): boolean {
+  if (youtubeId(raw)) return true;
+  try { return /(^|\.)(vimeo\.com|ted\.com|loom\.com|dailymotion\.com)$/.test(new URL(raw).hostname); } catch { return false; }
+}
+export const clock = (s: number) => {
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = Math.floor(s % 60);
+  return h ? `${h}:${String(m).padStart(2, "0")}:${String(x).padStart(2, "0")}` : `${m}:${String(x).padStart(2, "0")}`;
+};
 export type Visit = { url: string; title: string; at: number };
 export type Highlight = { text: string; url: string; title: string; at: number };
 export type SavedNote = { title: string; at: number };
@@ -27,12 +53,25 @@ export const LEARN_PROMPTS = [
   { key: "next", label: "Go deeper", prompt: "What should I read next to go deeper on this? Give me three links, each with one line on why." },
 ] as const;
 
+export const VIDEO_PROMPTS = [
+  { key: "breakdown", label: "Break down this video", prompt: "Break down this video: a chaptered summary with [m:ss] timestamps, the key points, and what I should take away." },
+  { key: "sofar", label: "What did I just watch?", prompt: "Recap the part of the video I just watched, up to where I am now, in plain words." },
+  { key: "quiz", label: "Quiz me", prompt: "Quiz me on this video. One question at a time, and wait for my answer." },
+  { key: "terms", label: "Key terms", prompt: "List the key terms in this video, each with a one-line meaning and the [m:ss] where it comes up." },
+  { key: "notes", label: "Make notes", prompt: "Write study notes on this video that I can keep: the big idea, key points with [m:ss] timestamps, terms, and open questions. Markdown, no intro." },
+  { key: "next", label: "Go deeper", prompt: "What should I watch or read next to go deeper on this? Give me three links, each with one line on why." },
+] as const;
+
 export function useLearning(token: string, activeUrl: string | null) {
   const [on, setOn] = useState(false);
   const [reader, setReader] = useState(true);
   const [session, setSession] = useState<LearnSession>(fresh);
-  const [page, setPage] = useState<{ url: string; loading: boolean; data?: LearnPage; error?: string } | null>(null);
-  const cache = useRef(new Map<string, LearnPage>());
+  const [page, setPage] = useState<{ url: string; loading: boolean; data?: LearnPage; video?: LearnVideo; error?: string } | null>(null);
+  const cache = useRef(new Map<string, { data?: LearnPage; video?: LearnVideo }>());
+  /** Where you are in the video that's open (seconds), kept up to date by the player. */
+  const videoAt = useRef<number | null>(null);
+  /** Jump the open video to a time; set by the player. */
+  const seekRef = useRef<((t: number) => void) | null>(null);
   const loaded = useRef(false);
 
   useEffect(() => {
@@ -53,17 +92,26 @@ export function useLearning(token: string, activeUrl: string | null) {
   // Read the page you're on (server side), and log the visit.
   useEffect(() => {
     if (!on || !activeUrl) { setPage(null); return; }
+    videoAt.current = null;
     const hit = cache.current.get(activeUrl);
-    if (hit) { setPage({ url: activeUrl, loading: false, data: hit }); return; }
+    if (hit) { setPage({ url: activeUrl, loading: false, ...hit }); return; }
     let live = true;
+    const video = isVideoUrl(activeUrl);
     setPage({ url: activeUrl, loading: true });
-    fetch(`/api/learn/page?url=${encodeURIComponent(activeUrl)}`, { headers: { authorization: `Bearer ${token}` } })
+    fetch(`/api/learn/${video ? "video" : "page"}?url=${encodeURIComponent(activeUrl)}`, { headers: { authorization: `Bearer ${token}` } })
       .then((r) => r.json())
-      .then((d: LearnPage & { error?: string }) => {
+      .then((d: (LearnPage | LearnVideo) & { error?: string }) => {
         if (!live) return;
         if (d.error) { setPage({ url: activeUrl, loading: false, error: d.error }); return; }
-        cache.current.set(activeUrl, d);
-        setPage({ url: activeUrl, loading: false, data: d });
+        const got = video
+          ? (() => {
+            const v = d as LearnVideo;
+            const text = v.transcript.map((c) => c.text).join(" ");
+            return { video: v, data: { url: v.url, title: v.title, description: v.channel, text, words: text.split(/\s+/).length } };
+          })()
+          : { data: d as LearnPage };
+        cache.current.set(activeUrl, got);
+        setPage({ url: activeUrl, loading: false, ...got });
       })
       .catch(() => { if (live) setPage({ url: activeUrl, loading: false, error: "Couldn't reach the Console." }); });
     return () => { live = false; };
@@ -116,7 +164,7 @@ export function useLearning(token: string, activeUrl: string | null) {
   const newSession = useCallback(() => setSession(fresh()), []);
   const setTopic = useCallback((topic: string) => setSession((s) => (s.topic ? s : { ...s, topic: topic.slice(0, 80) })), []);
 
-  return { on, setOn, reader, setReader, page, session, highlight, removeHighlight, save, sessionNote, newSession, setTopic };
+  return { on, setOn, reader, setReader, page, session, highlight, removeHighlight, save, sessionNote, newSession, setTopic, videoAt, seekRef };
 }
 
 export type Learning = ReturnType<typeof useLearning>;
