@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isVideoUrl } from "./use-learning";
-import { Bot, BookOpen, ExternalLink, Globe, Maximize2, Monitor, Plus, RotateCw, ShieldAlert, Smartphone, Tablet, X } from "lucide-react";
+import { isVideoUrl, youtubeId } from "./use-learning";
+import { Bot, BookOpen, ExternalLink, Globe, Loader2, Maximize2, Monitor, MonitorPlay, Plus, RotateCw, ShieldAlert, Smartphone, Tablet, X } from "lucide-react";
 
 /**
  * Browser panel beside the chat: tabs of pages you or the assistant opened.
@@ -106,8 +106,23 @@ export function useBrowser(token: string) {
     setActive((cur) => (cur === id ? (rest[Math.max(0, i - 1)]?.id ?? null) : cur));
   }, [commit]);
 
-  return { tabs, active, setActive, open, setOpen, openUrl, navigate, reload, close };
+  // The assistant's own browser, shown live as a pinned first tab.
+  const [screen, setScreen] = useState(false);
+  const showScreen = useCallback((reveal = true) => {
+    setScreen(true);
+    setActive(SCREEN);
+    if (reveal) setOpen(true);
+  }, []);
+  const hideScreen = useCallback(() => {
+    setScreen(false);
+    setActive((cur) => (cur === SCREEN ? (tabsRef.current[tabsRef.current.length - 1]?.id ?? null) : cur));
+  }, []);
+
+  return { token, tabs, active, setActive, open, setOpen, openUrl, navigate, reload, close, screen, showScreen, hideScreen };
 }
+
+/** The active-tab id of the assistant's screen tab. */
+export const SCREEN = -1;
 
 export type Browser = ReturnType<typeof useBrowser>;
 
@@ -119,14 +134,22 @@ export type PanelLearn = {
   renderReader: (tab: BrowserTab) => React.ReactNode;
 };
 
-export function BrowserPanel({ b, learn }: { b: Browser; learn?: PanelLearn }) {
-  const tab = b.tabs.find((t) => t.id === b.active) ?? null;
+export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
+  b: Browser;
+  learn?: PanelLearn;
+  agent?: string;
+  /** Ask the assistant to open a page in its own browser (shown live in the screen tab). */
+  onAgentOpen?: (url: string) => void;
+}) {
+  const onScreen = b.screen && b.active === SCREEN;
+  const tab = onScreen ? null : (b.tabs.find((t) => t.id === b.active) ?? null);
   const [address, setAddress] = useState("");
   const [device, setDevice] = useState<Device>("fit");
   const [scale, setScale] = useState(1);
   const stage = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => { setAddress(tab?.url ?? ""); }, [tab?.url, tab?.id]);
+  const [agentUrl, setAgentUrl] = useState("");
+  useEffect(() => { setAddress(onScreen ? agentUrl : (tab?.url ?? "")); }, [tab?.url, tab?.id, onScreen, agentUrl]);
 
   useEffect(() => {
     const el = stage.current;
@@ -141,7 +164,11 @@ export function BrowserPanel({ b, learn }: { b: Browser; learn?: PanelLearn }) {
 
   const go = (e: React.FormEvent) => {
     e.preventDefault();
-    if (tab) b.navigate(tab.id, address);
+    if (onScreen) {
+      const url = normalizeUrl(address);
+      if (url && url !== agentUrl && onAgentOpen) onAgentOpen(url);
+      else if (url) b.openUrl(url, "you");
+    } else if (tab) b.navigate(tab.id, address);
     else b.openUrl(address, "you");
   };
 
@@ -150,6 +177,20 @@ export function BrowserPanel({ b, learn }: { b: Browser; learn?: PanelLearn }) {
     <section aria-label="Browser panel" className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
       {/* Tabs */}
       <div className="flex items-center gap-1 overflow-x-auto border-b border-[hsl(var(--border-default))] px-2 pt-2">
+        {b.screen ? (
+          <div className={`group flex shrink-0 items-center gap-1 rounded-t-md border border-b-0 px-2 py-1 text-xs ${onScreen ? "border-[hsl(var(--border-default))] bg-[hsl(var(--border-default))]/30" : "border-transparent text-[hsl(var(--fg-dim))]"}`}>
+            <button type="button" onClick={() => b.showScreen()} title={`${agent}'s own browser, live`} className="flex items-center gap-1.5">
+              <MonitorPlay className="h-3 w-3 shrink-0 text-cyan-400" />
+              <span>{agent}&apos;s screen</span>
+            </button>
+            <button type="button" onClick={b.hideScreen} aria-label={`Close ${agent}'s screen`} className="rounded p-0.5 opacity-60 hover:bg-[hsl(var(--border-default))]/60 hover:opacity-100"><X className="h-3 w-3" /></button>
+          </div>
+        ) : (
+          <button type="button" onClick={() => b.showScreen()} title={`Watch ${agent}'s own browser live`} aria-label={`Show ${agent}'s screen`}
+            className="mb-1 flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-[11px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
+            <MonitorPlay className="h-3.5 w-3.5" /> {agent}&apos;s screen
+          </button>
+        )}
         {b.tabs.map((t) => {
           const host = (() => { try { return new URL(t.url).host; } catch { return t.url; } })();
           const on = t.id === b.active;
@@ -173,7 +214,9 @@ export function BrowserPanel({ b, learn }: { b: Browser; learn?: PanelLearn }) {
       {/* Address bar + sizes */}
       <div className="flex items-center gap-1.5 border-b border-[hsl(var(--border-default))] px-2 py-1.5">
         <form onSubmit={go} className="flex min-w-0 flex-1 items-center rounded-md border border-[hsl(var(--border-default))] px-2 py-1">
-          <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder={learn ? "Address, or a topic to look up" : "Address, a topic, or a port like 3000"}
+          <input value={address} onChange={(e) => setAddress(e.target.value)}
+            placeholder={onScreen ? `Send ${agent} to an address or topic` : learn ? "Address, or a topic to look up" : "Address, a topic, or a port like 3000"}
+            title={onScreen ? `Press Enter to send ${agent} there` : undefined}
             aria-label="Address" className="min-w-0 flex-1 bg-transparent font-mono text-xs outline-none" />
         </form>
         {tab && (
@@ -194,7 +237,7 @@ export function BrowserPanel({ b, learn }: { b: Browser; learn?: PanelLearn }) {
             </button>
           </div>
         )}
-        {!(learn?.reader) && <div className="flex rounded-md border border-[hsl(var(--border-default))] p-0.5">
+        {!(learn?.reader) && !onScreen && <div className="flex rounded-md border border-[hsl(var(--border-default))] p-0.5">
           {(Object.keys(DEVICES) as Device[]).map((key) => {
             const { label, Icon } = DEVICES[key];
             return (
@@ -209,7 +252,9 @@ export function BrowserPanel({ b, learn }: { b: Browser; learn?: PanelLearn }) {
 
       {/* Page */}
       <div ref={stage} className="relative flex min-h-0 flex-1 items-start justify-center overflow-hidden bg-black/20">
-        {!tab ? (
+        {onScreen ? (
+          <AgentScreen token={b.token} agent={agent} onUrl={setAgentUrl} onOpenHere={(u) => b.openUrl(u, "you")} />
+        ) : !tab ? (
           <div className="m-auto max-w-xs p-6 text-center text-xs text-[hsl(var(--fg-dim))]">
             {learn ? <BookOpen className="mx-auto mb-2 h-6 w-6 opacity-60" /> : <Globe className="mx-auto mb-2 h-6 w-6 opacity-60" />}
             {learn
@@ -218,6 +263,11 @@ export function BrowserPanel({ b, learn }: { b: Browser; learn?: PanelLearn }) {
           </div>
         ) : learn && (learn.reader || tab.embeddable === false || isVideoUrl(tab.url)) ? (
           learn.renderReader(tab)
+        ) : youtubeId(tab.url) ? (
+          // YouTube won't load in a frame, but its embed player does: play it right here, with sound.
+          <iframe key={`${tab.id}-${tab.nonce}-${tab.url}`} title={tab.url} className="aspect-video w-full max-h-full border-0 bg-black"
+            src={`https://www.youtube-nocookie.com/embed/${youtubeId(tab.url)}?autoplay=1&rel=0`}
+            allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen />
         ) : tab.embeddable === null ? (
           <p className="m-auto text-xs text-[hsl(var(--fg-dim))]">Checking {tab.url}…</p>
         ) : tab.embeddable === false ? (
@@ -225,9 +275,17 @@ export function BrowserPanel({ b, learn }: { b: Browser; learn?: PanelLearn }) {
             <ShieldAlert className="mx-auto mb-2 h-6 w-6 text-amber-400" />
             <p className="mb-1 font-medium">Can&apos;t show this page here</p>
             <p className="mb-4 text-xs text-[hsl(var(--fg-dim))]">{tab.reason ?? "This site blocks being shown inside another page."}</p>
-            <a href={tab.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-md bg-cyan-500/15 px-3 py-1.5 text-xs text-cyan-300 hover:bg-cyan-500/25">
-              <ExternalLink className="h-3.5 w-3.5" /> Open in a new window
-            </a>
+            <div className="flex flex-wrap justify-center gap-2">
+              {onAgentOpen && (
+                <button type="button" onClick={() => onAgentOpen(tab.url)} title={`${agent} opens it in ${agent}'s own browser, and you watch it live here`}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-cyan-500/15 px-3 py-1.5 text-xs text-cyan-300 hover:bg-cyan-500/25">
+                  <MonitorPlay className="h-3.5 w-3.5" /> Have {agent} open it
+                </button>
+              )}
+              <a href={tab.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-md border border-[hsl(var(--border-default))] px-3 py-1.5 text-xs hover:bg-[hsl(var(--border-default))]/40">
+                <ExternalLink className="h-3.5 w-3.5" /> Open in a new window
+              </a>
+            </div>
             <p className="mt-3 break-all font-mono text-[10px] text-[hsl(var(--fg-dim))]">{tab.url}</p>
           </div>
         ) : device === "fit" ? (
@@ -247,5 +305,80 @@ export function BrowserPanel({ b, learn }: { b: Browser; learn?: PanelLearn }) {
         )}
       </div>
     </section>
+  );
+}
+
+type Frame = { url: string; title: string; image: string; tabs: { url: string; title: string }[]; at: number };
+type View = { live: false; reason: string; last?: Frame } | ({ live: true } & Frame);
+
+/**
+ * The assistant's own browser, live: a screenshot every second or so while
+ * this tab is on screen. Sites that won't load in a frame (YouTube, Google,
+ * most big sites) still show here, because it's the assistant's real browser.
+ * The browser closes between steps, so the last frame stays up until the next.
+ */
+function AgentScreen({ token, agent, onUrl, onOpenHere }: {
+  token: string;
+  agent: string;
+  onUrl: (url: string) => void;
+  onOpenHere: (url: string) => void;
+}) {
+  const [view, setView] = useState<View | null>(null);
+  const [now, setNow] = useState(Date.now());
+  const onUrlRef = useRef(onUrl);
+  onUrlRef.current = onUrl;
+
+  useEffect(() => {
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const tick = async () => {
+      const visible = document.visibilityState === "visible";
+      if (visible) {
+        try {
+          const r = await fetch("/api/chat/agent-view", { headers: { authorization: `Bearer ${token}` }, cache: "no-store" });
+          const v = (await r.json()) as View;
+          if (!alive) return;
+          setView(v);
+          const f = v.live ? v : v.last;
+          if (f) onUrlRef.current(f.url);
+        } catch { /* try again */ }
+      }
+      setNow(Date.now());
+      if (alive) timer = setTimeout(tick, visible ? 1200 : 5000);
+    };
+    void tick();
+    return () => { alive = false; if (timer) clearTimeout(timer); };
+  }, [token]);
+
+  if (!view) return <p className="m-auto flex items-center gap-2 text-xs text-[hsl(var(--fg-dim))]"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Looking for {agent}&apos;s browser…</p>;
+  const frame = view.live ? view : view.last;
+  if (!frame) {
+    return (
+      <div className="m-auto max-w-xs p-6 text-center text-xs text-[hsl(var(--fg-dim))]">
+        <MonitorPlay className="mx-auto mb-2 h-6 w-6 opacity-60" />
+        <p className="mb-1 text-sm text-[hsl(var(--fg-primary))]">Nothing on {agent}&apos;s screen yet</p>
+        <p>Type an address above, or ask in the chat, and you&apos;ll watch {agent} browse here.</p>
+      </div>
+    );
+  }
+  const age = Math.max(0, Math.round((now - frame.at) / 1000));
+  const ago = age < 60 ? `${age}s ago` : age < 3600 ? `${Math.round(age / 60)} min ago` : "a while ago";
+  return (
+    <div className="flex h-full w-full min-h-0 flex-col">
+      <div className="flex items-center gap-2 border-b border-[hsl(var(--border-default))] bg-[hsl(var(--bg-page))] px-2 py-1 text-[11px]">
+        {view.live
+          ? <span className="flex shrink-0 items-center gap-1 text-red-400"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-400" />Live</span>
+          : <span className="shrink-0 text-[hsl(var(--fg-dim))]" title="The browser closes between steps; this is the last thing it showed.">Last seen {ago}</span>}
+        <span className="min-w-0 flex-1 truncate text-[hsl(var(--fg-secondary,var(--fg-primary)))]" title={frame.url}>{frame.title || frame.url}</span>
+        {frame.tabs.length > 1 && <span className="shrink-0 text-[hsl(var(--fg-dim))]">{frame.tabs.length} tabs</span>}
+        <button type="button" onClick={() => onOpenHere(frame.url)} title="Open this page in a tab of your own"
+          className="shrink-0 rounded px-1.5 py-0.5 text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">Open it yourself</button>
+      </div>
+      <div className="flex min-h-0 flex-1 items-start justify-center overflow-auto p-2">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={frame.image} alt={`${agent}'s browser showing ${frame.title || frame.url}`}
+          className={`max-h-full max-w-full rounded-md object-contain shadow-2xl transition-opacity ${view.live ? "" : "opacity-80"}`} />
+      </div>
+    </div>
   );
 }

@@ -155,6 +155,8 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   const openThreadRef = useRef(openThread);
   openThreadRef.current = openThread;
   const detachRef = useRef<() => void>(() => {});
+  /** What you last asked here, so a "play …" request can put the video in the player. */
+  const lastAsk = useRef("");
 
   // "Open" on a finished-task heads-up (components/task-notifier.tsx) while you're already in Chat.
   useEffect(() => {
@@ -265,6 +267,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     speakAt.current = now;
     beginVoice();
     const ctl: Ctl = new AbortController();
+    lastAsk.current = typed;
     await watchRun(ctl, () => fetch("/api/chat", {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
@@ -289,6 +292,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       const reader = r.body.getReader();
       const dec = new TextDecoder();
       let buf = "";
+      let said = "";
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
@@ -313,10 +317,20 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
             }
           } else if (ev.type === "step") {
             apply(ev);
-            const url = BROWSING_TOOL.test(ev.tool) ? URL_RE.exec(ev.input ?? "")?.[0] : undefined;
-            if (url) browser.openUrl(url, "agent");
+            // Its own browser: watch it live. Page readers (web_extract and the like): open the page as a tab.
+            if (/^browser_/.test(ev.tool) && !/^browser_vault/.test(ev.tool)) browser.showScreen();
+            else {
+              const url = BROWSING_TOOL.test(ev.tool) ? URL_RE.exec(ev.input ?? "")?.[0] : undefined;
+              if (url) browser.openUrl(url, "agent");
+            }
           } else if (ev.type !== "start") {
             apply(ev);
+            if (ev.type === "text") said += ev.text;
+            // "Play / put on / watch …": the video goes in the player beside the chat, where you can hear it.
+            if (ev.type === "done" && /\b(play|put on|watch|show me)\b/i.test(lastAsk.current)) {
+              const video = said.match(/https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?[^\s)\]"'<>]*v=|live\/|shorts\/)|youtu\.be\/)[\w-]{6,}[^\s)\]"'<>]*/)?.[0];
+              if (video) browser.openUrl(video, "agent");
+            }
           }
         }
       }
@@ -903,7 +917,12 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
                 reader: learning.reader,
                 setReader: learning.setReader,
                 renderReader: (tab) => <ReaderView learning={learning} tab={tab} onLink={(u) => browser.navigate(tab.id, u)} onAsk={askAbout} />,
-              } : undefined} />
+              } : undefined} agent={agent} onAgentOpen={(url) => {
+                const ask = `Open ${url} in your browser and tell me in a sentence or two what's on it.`;
+                browser.showScreen();
+                // Busy here: run it alongside as a background task so the current turn keeps going.
+                if (abort.current) void sendBackground(ask); else void sendRef.current(ask);
+              }} />
             </div>
           </>
         )}

@@ -6,7 +6,7 @@ import {
   MessageSquareQuote, Plus, Save, Sparkles, X,
 } from "lucide-react";
 import { Markdown } from "./markdown";
-import { LEARN_PROMPTS, VIDEO_PROMPTS, clock, hostOf, type Learning, type LearnVideo } from "./use-learning";
+import { LEARN_PROMPTS, VIDEO_PROMPTS, clock, hostOf, youtubeId, type Learning, type LearnVideo } from "./use-learning";
 import type { BrowserTab } from "./browser-panel";
 import { PACES, type Watch } from "./use-watch";
 
@@ -42,6 +42,16 @@ export function ReaderView({ learning, tab, onLink, onAsk }: {
     setSel({ text, x: Math.min(Math.max(r.left + r.width / 2 - b.left, 150), b.width - 150), y: r.top - b.top + el.scrollTop });
   }, []);
 
+  // A YouTube video plays right away; the transcript fills in when it arrives (a long or live video can take a while).
+  const ytId = youtubeId(tab.url);
+  if (ytId && !page?.video) {
+    const pending = !page || page.loading ? "Getting the transcript…" : (page.error ?? "There's no transcript for this one.");
+    return (
+      <div className="relative h-full w-full overflow-y-auto bg-[hsl(var(--bg-page))]">
+        <VideoView video={{ id: ytId, url: tab.url, title: "", chapters: [], transcript: [], youtube: ytId }} learning={learning} pending={pending} autoplay={tab.by === "agent"} />
+      </div>
+    );
+  }
   if (!page || page.loading) {
     return <p className="m-auto flex items-center gap-2 text-xs text-[hsl(var(--fg-dim))]"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Reading {hostOf(tab.url)}…</p>;
   }
@@ -66,7 +76,7 @@ export function ReaderView({ learning, tab, onLink, onAsk }: {
   const minutes = Math.max(1, Math.round(p.words / 230));
   return (
     <div ref={box} onMouseUp={onUp} onKeyUp={onUp} className="relative h-full w-full overflow-y-auto bg-[hsl(var(--bg-page))]">
-      {page.video ? <VideoView video={page.video} learning={learning} /> : (
+      {page.video ? <VideoView video={page.video} learning={learning} autoplay={tab.by === "agent"} /> : (
       <article className="mx-auto max-w-[68ch] px-6 py-6">
         <p className="mb-1 flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.14em] text-[hsl(var(--fg-dim))]">
           <span className="truncate">{hostOf(p.url).split("/")[0]}</span>·<span className="flex shrink-0 items-center gap-1"><Clock className="h-3 w-3" />{minutes} min read</span>
@@ -104,7 +114,7 @@ export function ReaderView({ learning, tab, onLink, onAsk }: {
 
 // ---- Video view: player, chapters, live transcript ----------------------------
 
-function VideoView({ video, learning }: { video: LearnVideo; learning: Learning }) {
+function VideoView({ video, learning, pending, autoplay }: { video: LearnVideo; learning: Learning; pending?: string; autoplay?: boolean }) {
   const frame = useRef<HTMLIFrameElement | null>(null);
   const list = useRef<HTMLOListElement | null>(null);
   const [at, setAt] = useState(0);
@@ -142,7 +152,7 @@ function VideoView({ video, learning }: { video: LearnVideo; learning: Learning 
       {video.youtube ? (
         <div className="sticky top-0 z-[5] bg-black">
           <iframe ref={frame} title={video.title} className="aspect-video w-full border-0"
-            src={`https://www.youtube-nocookie.com/embed/${video.youtube}?enablejsapi=1&rel=0&modestbranding=1&origin=${encodeURIComponent(typeof window === "undefined" ? "" : window.location.origin)}`}
+            src={`https://www.youtube-nocookie.com/embed/${video.youtube}?enablejsapi=1&rel=0&modestbranding=1${autoplay ? "&autoplay=1" : ""}&origin=${encodeURIComponent(typeof window === "undefined" ? "" : window.location.origin)}`}
             allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen />
         </div>
       ) : (
@@ -176,7 +186,8 @@ function VideoView({ video, learning }: { video: LearnVideo; learning: Learning 
             </label>
           )}
         </div>
-        {video.transcript.length === 0 && <p className="mt-2 text-xs text-[hsl(var(--fg-dim))]">This video has no captions, so there&apos;s no transcript. You can still ask about it and use screen watching.</p>}
+        {pending && <p className="mt-2 flex items-center gap-1.5 text-xs text-[hsl(var(--fg-dim))]">{/^Getting/.test(pending) && <Loader2 className="h-3 w-3 animate-spin" />}{pending}</p>}
+        {!pending && video.transcript.length === 0 && <p className="mt-2 text-xs text-[hsl(var(--fg-dim))]">This video has no captions, so there&apos;s no transcript. You can still ask about it and use screen watching.</p>}
         <ol ref={list} className="mt-2 space-y-0.5 text-sm leading-relaxed">
           {video.transcript.map((c, i) => (
             <li key={i} className={`flex gap-2.5 rounded-md px-1.5 py-0.5 ${i === current ? "bg-[hsl(var(--accent-base)/0.12)] text-[hsl(var(--fg-primary))]" : "text-[hsl(var(--fg-secondary))]"}`}>
