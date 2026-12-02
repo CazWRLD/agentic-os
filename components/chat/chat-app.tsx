@@ -3,12 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp, CalendarCheck, Check, CheckCircle2, ChevronRight, CircleDashed, CircleSlash, Film, Globe, ImagePlus, Inbox, Loader2, Mic, Orbit, ListChecks, PanelLeftClose, PanelLeftOpen,
-  PanelRightClose, PanelRightOpen, Plus, Search, Sparkles, Square, Trash2, Wrench, X,
+  PanelRightClose, PanelRightOpen, Plus, Search, Sparkles, Square, Trash2, Volume2, VolumeX, Wrench, X,
 } from "lucide-react";
 import { findSkills, type FindableSkill } from "@/lib/skill-finder";
 import { isHousekeeping, isPlanStep, planFrom, planProgress, stepDetail, stepDoing, stepLabel, type PlanItem } from "@/lib/chat-steps";
 import { Markdown } from "./markdown";
 import { BrowserPanel, useBrowser } from "./browser-panel";
+import { useReplyVoice } from "./use-reply-voice";
 import { makeRecognizer, type Rec } from "@/components/voice/voice-dock";
 import type { ChatPart, ChatStep, ChatSummary, ChatThread, ChatTurn } from "@/lib/chats";
 import { getCurrentChat, setCurrentChat } from "@/lib/current-chat";
@@ -50,6 +51,10 @@ const SLASH_COMMANDS = [{ cmd: "/new", what: "Start a fresh chat" }];
 export function ChatApp({ token, agent, skills = [] }: { token: string; agent: string; skills?: FindableSkill[] }) {
   const auth = useMemo(() => ({ authorization: `Bearer ${token}` }), [token]);
   const browser = useBrowser(token);
+  // Replies are read aloud in the assistant's voice; speakAt marks the reply this page is reading.
+  const voice = useReplyVoice(token);
+  const beginVoice = voice.begin;
+  const speakAt = useRef<number | null>(null);
 
   const [threads, setThreads] = useState<ChatSummary[]>([]);
   const [threadId, setThreadId] = useState<string | null>(null);
@@ -206,6 +211,8 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     stick.current = true;
     const now = Date.now();
     setTurns((ts) => [...ts, { role: "user", content: text, at: now }, { role: "assistant", parts: [], at: now, status: "streaming" }]);
+    speakAt.current = now;
+    beginVoice();
     setRunning(true);
     const ctl = new AbortController();
     abort.current = ctl;
@@ -271,7 +278,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       setRunning(false);
       void loadThreads();
     }
-  }, [auth, running, threadId, apply, browser, loadThreads, openThread]);
+  }, [auth, running, threadId, apply, browser, loadThreads, openThread, beginVoice]);
 
   const sendRef = useRef(send);
   sendRef.current = send;
@@ -301,11 +308,25 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && abort.current) { e.preventDefault(); stop(); }
+      if (e.key === "Escape" && abort.current) { e.preventDefault(); stop(); voice.stop(); }
+      else if (e.key === "Escape" && voice.speaking) { e.preventDefault(); voice.stop(); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [stop]);
+  }, [stop, voice]);
+
+  // ---- voice: read the reply aloud as it streams ---------------------------
+
+  const { feed: feedVoice, stop: stopVoice } = voice;
+  useEffect(() => {
+    const last = turns[turns.length - 1];
+    if (!last || last.role !== "assistant" || last.at !== speakAt.current) return;
+    if (last.status === "stopped" || last.status === "error") { speakAt.current = null; if (last.status === "stopped") stopVoice(); return; }
+    const text = last.parts.flatMap((p) => (p.kind === "text" ? [p.text] : [])).join("\n\n");
+    const final = last.status !== "streaming";
+    feedVoice(text, final);
+    if (final) speakAt.current = null;
+  }, [turns, feedVoice, stopVoice]);
 
   const lastUser = [...turns].reverse().find((t): t is Extract<Turn, { role: "user" }> => t.role === "user")?.content;
 
@@ -470,6 +491,13 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
             </span>
             <button type="button" onClick={() => void openThread(null)} disabled={running} title="New chat" aria-label="New chat"
               className="rounded-md p-1 text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 disabled:opacity-50 md:hidden"><Plus className="h-4 w-4" /></button>
+            <button type="button" onClick={voice.toggle} aria-pressed={voice.enabled}
+              title={voice.enabled ? `${agent} reads replies aloud. Click to mute.` : `Muted. Click to have ${agent} read replies aloud.`}
+              aria-label={voice.enabled ? "Mute spoken replies" : "Turn on spoken replies"}
+              className={`flex items-center gap-1 rounded-md px-1.5 py-1 hover:bg-[hsl(var(--border-default))]/40 ${voice.enabled ? "text-[hsl(var(--accent-base))]" : "text-[hsl(var(--fg-dim))]"}`}>
+              {voice.enabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+              <span className="hidden text-[11px] sm:inline">{voice.enabled ? "Voice on" : "Voice off"}</span>
+            </button>
             <button type="button" onClick={() => browser.setOpen(!browser.open)} title={browser.open ? "Hide browser panel" : "Show browser panel"}
               aria-label={browser.open ? "Hide browser panel" : "Show browser panel"} aria-pressed={browser.open}
               className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40">
@@ -484,7 +512,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               {turns.map((t, i) =>
                 t.role === "user"
                   ? <UserBubble key={i} text={t.content} token={token} />
-                  : <AssistantBlock key={i} turn={t} live={running && i === turns.length - 1} agent={agent} onLink={openLink} />,
+                  : <AssistantBlock key={i} turn={t} live={running && i === turns.length - 1} agent={agent} onLink={openLink} onSpeak={voice.readAloud} />,
               )}
               {error && <p className="rounded-md border border-[hsl(var(--status-err)/0.3)] bg-[hsl(var(--status-err-dim))] px-3 py-2 text-xs text-[hsl(var(--status-err))]">{error}</p>}
             </div>
@@ -504,7 +532,19 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               </button>
             )}
 
-            {running && <NowBar turn={turns[turns.length - 1]} agent={agent} onStop={stop} />}
+            {running && <NowBar turn={turns[turns.length - 1]} agent={agent} onStop={() => { stop(); voice.stop(); }} />}
+            {!running && voice.speaking && (
+              <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2.5 rounded-xl border border-[hsl(var(--accent-base)/0.35)] bg-[hsl(var(--bg-page))] px-3 py-2 text-xs shadow-lg" aria-live="polite">
+                <Volume2 className="h-3.5 w-3.5 shrink-0 animate-pulse text-[hsl(var(--accent-base))]" />
+                <span className="flex-1"><span className="font-medium text-[hsl(var(--fg-primary))]">{agent}</span><span className="text-[hsl(var(--fg-secondary))]"> is speaking…</span></span>
+                <button type="button" onClick={voice.stop} className="dense shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
+                  Stop talking <kbd className="font-mono text-[10px]">Esc</kbd>
+                </button>
+              </div>
+            )}
+            {voice.error && voice.enabled && !voice.speaking && (
+              <p className="mx-auto mb-2 max-w-3xl px-1 text-[11px] text-[hsl(var(--fg-dim))]">Couldn&apos;t speak that reply: {voice.error}</p>
+            )}
 
             {slashItems.length > 0 && (
               <div role="listbox" aria-label="Skills and commands"
@@ -677,7 +717,7 @@ function UserBubble({ text, token }: { text: string; token: string }) {
   );
 }
 
-function AssistantBlock({ turn, live, agent, onLink }: { turn: AssistantTurn; live: boolean; agent: string; onLink: (u: string) => void }) {
+function AssistantBlock({ turn, live, agent, onLink, onSpeak }: { turn: AssistantTurn; live: boolean; agent: string; onLink: (u: string) => void; onSpeak?: (text: string) => void }) {
   // A saved turn still marked streaming that this page isn't reading was cut off (Console restart, closed tab).
   const streaming = turn.status === "streaming" && live;
   const cutOff = turn.status === "streaming" && !live;
@@ -712,6 +752,12 @@ function AssistantBlock({ turn, live, agent, onLink }: { turn: AssistantTurn; li
         </p>
       )}
       {streaming && lastIsText && <span aria-hidden className="h-3 w-1.5 animate-pulse bg-[hsl(var(--accent-base))]" />}
+      {!streaming && onSpeak && lastIsText && (
+        <button type="button" onClick={() => onSpeak(turn.parts.flatMap((p) => (p.kind === "text" ? [p.text] : [])).join("\n\n"))}
+          className="dense flex w-fit items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
+          <Volume2 className="h-3 w-3" /> Read aloud
+        </button>
+      )}
       {cutOff && <p className="text-xs text-[hsl(var(--fg-dim))]">This turn was cut off before it finished.</p>}
       {turn.status === "stopped" && <p className="text-xs text-[hsl(var(--fg-dim))]">Stopped.</p>}
       {turn.status === "error" && <p className="rounded-md border border-[hsl(var(--status-err)/0.3)] bg-[hsl(var(--status-err-dim))] px-3 py-2 text-xs text-[hsl(var(--status-err))]">{turn.error ?? "Something went wrong."}</p>}
