@@ -755,8 +755,11 @@ class App:
                                  stdin=subprocess.DEVNULL).stdout or ""
         except (OSError, subprocess.SubprocessError):
             return False
-        return any(re.search(r"hermes(_cli\.main|\.exe)?\"?\s+update\b|_update_takeover|run-hermes-update", line,
-                             re.I) and "--list-venv-holders" not in line for line in out.splitlines())
+        # Only the real installer counts. A wrapper script that waits for the gateway must not,
+        # or the tray waits on it while it waits on the tray.
+        return any(re.search(r"hermes(_cli\.main|\.exe)?\"?\s+update\b|_update_takeover", line, re.I)
+                   and not re.search(r"--(version|check|list-venv-holders)\b", line)
+                   for line in out.splitlines())
 
     def gateway_failure_reason(self) -> str:
         """Why the last gateway start died, from the tail of gateway.log, in plain words."""
@@ -818,7 +821,7 @@ class App:
             return
         self.restarts["gateway"] = recent + [now]
         self.set_status(f"Restarting Hermes: {reason}.", gateway="restarting")
-        if self.start_gateway():
+        if self.bring_up_hermes():
             self.toast(f"gwrestart:{now}", "Agentic OS", f"Hermes stopped answering ({reason}) and was restarted.",
                        NIIF_WARNING, once=False)
 
@@ -864,6 +867,9 @@ class App:
             pass
 
     def step(self, name: str) -> None:
+        if not self.job_active or not self.job or "steps" not in self.job:
+            log.info("celeste: %s", name)  # called outside a job (the watchdog's own restart)
+            return
         for s in self.job["steps"]:
             if s["state"] == "running":
                 s["state"] = "done"
