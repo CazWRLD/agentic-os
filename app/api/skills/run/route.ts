@@ -78,9 +78,9 @@ function translateRunEvent(ev: RunEvent): Record<string, unknown> | null {
     case "message.delta":
       return { type: "delta", text: ev.delta };
     case "tool.started":
-      return { type: "tool", tool: ev.tool_name, status: "start" };
+      return { type: "tool", tool: (ev.tool ?? ev.tool_name), status: "start" };
     case "tool.completed":
-      return { type: "tool", tool: ev.tool_name, status: "complete" };
+      return { type: "tool", tool: (ev.tool ?? ev.tool_name), status: "complete" };
     case "run.completed":
       return { type: "done", final_response: ev.output };
     case "run.failed":
