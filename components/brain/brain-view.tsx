@@ -2,10 +2,11 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Crosshair, ExternalLink, Square, Volume2, VolumeX, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Crosshair, Square, Volume2, VolumeX, X } from "lucide-react";
 import type { Brain, BrainNode, BrainType } from "@/lib/brain";
 import { speakableFromHtml, useVoice } from "@/components/voice/use-voice";
 import { SessionCards } from "@/components/brain/session-cards";
+import { BrainSidebar } from "@/components/brain/brain-sidebar";
 
 // 3d-force-graph's chainable instance is loosely typed; keep it local.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -26,10 +27,6 @@ const THEMES = [
   { name: "lime", accent: "#84cc16", glow: "rgba(132,204,22,0.35)" },
   { name: "cyan", accent: "#38bdf8", glow: "rgba(56,189,248,0.35)" },
 ];
-const LINKS = [
-  ["Chat", "/chat"], ["Today", "/today"], ["Inbox", "/inbox"], ["Memory", "/memory"],
-  ["Skills", "/skills"], ["Wiki", "/wiki"], ["Media", "/media"], ["Settings", "/settings"],
-] as const;
 type BuildPhase = "scaffold" | "code" | "test" | "launch";
 type Build = {
   status: "none" | "running" | "done" | "error";
@@ -86,7 +83,6 @@ export function BrainView({
   const hiddenRef = useRef<Set<BrainType>>(new Set());
   const [selected, setSelected] = useState<string | null>(focus);
   const [hidden, setHidden] = useState<Set<BrainType>>(new Set());
-  const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState(false);
   const [repel, setRepel] = useState(60);
   const [linkLen, setLinkLen] = useState(40);
@@ -420,16 +416,6 @@ export function BrainView({
     lastModel.current = m;
   }, [live.model]);
 
-  const runSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = query.trim().toLowerCase();
-    if (!q) return;
-    const hit = brain.nodes.find((n) => n.title.toLowerCase() === q)
-      ?? brain.nodes.find((n) => n.title.toLowerCase().includes(q))
-      ?? brain.nodes.find((n) => n.excerpt.toLowerCase().includes(q));
-    if (hit) select(hit.id);
-  };
-
   const sel = selected ? byId.get(selected) : undefined;
   const linked = sel ? [...(neighbors.get(sel.id) ?? [])].map((id) => byId.get(id)!).filter(Boolean).slice(0, 40) : [];
   const ringState = voice.speaking ? "SPEAKING"
@@ -457,124 +443,15 @@ export function BrainView({
         </div>
       )}
 
-      {/* LEFT: brain inspector */}
-      <aside className={`absolute bottom-3 left-3 top-3 flex transition-transform ${collapsed ? "-translate-x-[268px]" : ""}`}>
-        <div className={`${panel} flex w-[260px] flex-col gap-3 overflow-y-auto p-3`}>
-          <div>
-            <div className={`${mono} text-[13px] font-bold tracking-wide`}>{brain.agent.toUpperCase()} OS</div>
-            <div className={`${mono} text-[10px] text-white/40`}>{brain.nodes.length} nodes · {brain.links.length} connections</div>
-            <nav className={`${mono} mt-1.5 flex flex-wrap gap-x-2 gap-y-0.5 text-[10px]`} aria-label="Console pages">
-              {LINKS.map(([label, href]) => (
-                <Link key={href} href={href} className="text-white/45 hover:text-white" >{label}</Link>
-              ))}
-              <button type="button" onClick={() => window.dispatchEvent(new Event("aos:quickjump"))}
-                title="Every page (Ctrl K)" className="text-white/45 hover:text-white">
-                All pages <span className="text-white/25">Ctrl K</span>
-              </button>
-            </nav>
-          </div>
-          <form onSubmit={runSearch}>
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search the brain…"
-              className="w-full rounded border border-white/10 bg-black/40 px-2 py-1.5 text-xs outline-none placeholder:text-white/30" />
-          </form>
-
-          <section>
-            <div className={label}>Inspector</div>
-            <div className="mt-1.5 rounded border border-white/[0.06] bg-black/30 p-2.5 text-[11px] leading-relaxed text-white/50">
-              {sel ? (
-                <div className="space-y-1.5">
-                  <div className="flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full" style={{ background: colorOf.get(sel.type) }} />
-                    <span className={`${mono} text-[9px] uppercase text-white/40`}>{sel.type} · {sel.degree} links</span>
-                  </div>
-                  <div className="text-[13px] font-semibold text-white/90">{sel.title}</div>
-                  {sel.excerpt && <p className="line-clamp-5">{sel.excerpt}</p>}
-                  {sel.href && <Link href={sel.href} className="inline-flex items-center gap-1" style={{ color: accent }}>Read note <ExternalLink className="h-3 w-3" /></Link>}
-                  {linked.length > 0 && (
-                    <ul className="max-h-36 space-y-0.5 overflow-y-auto pt-1">
-                      {linked.map((n) => (
-                        <li key={n.id}>
-                          <button onClick={() => select(n.id)} className="flex w-full items-center gap-1.5 truncate text-left hover:text-white">
-                            <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: colorOf.get(n.type) }} />{n.title}
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              ) : (
-                <>Click a node to focus it — only that node and its connections light up, and you can read its note here.</>
-              )}
-            </div>
-          </section>
-
-          <section>
-            <div className={label}>Top hubs</div>
-            <ul className="mt-1.5 space-y-0.5 rounded border border-white/[0.06] bg-black/30 p-2">
-              {brain.hubs.map((h) => (
-                <li key={h.id}>
-                  <button onClick={() => select(h.id)} className="flex w-full items-center justify-between gap-2 py-0.5 text-left text-[12px] hover:text-white">
-                    <span className="flex items-center gap-2 truncate">
-                      <span className="h-1.5 w-1.5 rounded-full" style={{ background: h.type === "Router" ? accent : colorOf.get(h.type) }} />
-                      {h.title}
-                    </span>
-                    <span className={`${mono} text-[10px] text-white/35`}>{h.degree}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
-
-          <section>
-            <div className={label}>Forces</div>
-            <div className="mt-1.5 space-y-2 rounded border border-white/[0.06] bg-black/30 p-2.5 text-[12px]">
-              {([["Repel", repel, setRepel, 10, 200], ["Link length", linkLen, setLinkLen, 10, 150]] as const).map(([n, v, set, lo, hi]) => (
-                <label key={n} className="flex items-center justify-between gap-3">
-                  <span className="text-white/60">{n}</span>
-                  <input type="range" min={lo} max={hi} value={v} onChange={(e) => set(Number(e.target.value))} style={{ accentColor: accent }} className="w-28" />
-                </label>
-              ))}
-            </div>
-          </section>
-
-          <section>
-            <div className={label}>Display</div>
-            <div className="mt-1.5 space-y-1.5 rounded border border-white/[0.06] bg-black/30 p-2.5 text-[12px]">
-              {([["particles", "Particle flow"], ["rotate", "Auto-rotate"], ["stars", "Starfield"]] as const).map(([k, n]) => (
-                <label key={k} className="flex items-center justify-between">
-                  <span className="text-white/60">{n}</span>
-                  <input type="checkbox" checked={display[k]} onChange={(e) => setDisplay((d) => ({ ...d, [k]: e.target.checked }))} style={{ accentColor: accent }} />
-                </label>
-              ))}
-            </div>
-          </section>
-
-          <section>
-            <div className={label}>Theme</div>
-            <div className="mt-1.5 rounded border border-white/[0.06] bg-black/30 p-2.5">
-              <div className="flex gap-1.5">
-                {THEMES.map((t, i) => (
-                  <button key={t.name} onClick={() => setTheme(i)} aria-label={t.name}
-                    className={`h-7 flex-1 rounded ${i === theme ? "ring-2 ring-white/60" : ""}`}
-                    style={{ background: `linear-gradient(135deg, #0b0f14 45%, ${t.accent} 46%)` }} />
-                ))}
-              </div>
-              <div className="mt-2 grid grid-cols-2 gap-1.5 text-[11px]">
-                {(["type", "heat"] as const).map((m) => (
-                  <button key={m} onClick={() => setColorMode(m)} className="rounded py-1"
-                    style={colorMode === m ? { background: accent, color: "#04120c", fontWeight: 600 } : { background: "rgba(255,255,255,0.05)" }}>
-                    {m === "type" ? "By type" : "Heatmap"}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </section>
-          <div className={`${mono} mt-auto text-[9px] leading-relaxed text-white/25`}>drag = orbit · scroll = zoom · click = focus</div>
-        </div>
-        <button onClick={() => setCollapsed((c) => !c)} className={`${panel} ml-2 h-7 w-7 self-start`} aria-label="Toggle panel">
-          {collapsed ? <ChevronRight className="mx-auto h-3.5 w-3.5" /> : <ChevronLeft className="mx-auto h-3.5 w-3.5" />}
-        </button>
-      </aside>
+      {/* LEFT: Go / Focus / View panel */}
+      <BrainSidebar
+        agent={brain.agent} nodes={brain.nodes} linkCount={brain.links.length} hubs={brain.hubs}
+        sel={sel} linked={linked} colorOf={colorOf} accent={accent} select={(id) => select(id)}
+        collapsed={collapsed} setCollapsed={setCollapsed}
+        repel={repel} setRepel={setRepel} linkLen={linkLen} setLinkLen={setLinkLen}
+        display={display} setDisplay={setDisplay}
+        themes={THEMES} theme={theme} setTheme={setTheme} colorMode={colorMode} setColorMode={setColorMode}
+      />
 
       {/* TOP CENTER: fit / quick actions */}
       <div className={`${panel} absolute left-1/2 top-3 flex -translate-x-1/2 items-center gap-1 px-1.5 py-1`}>
@@ -592,7 +469,7 @@ export function BrainView({
           className={`${mono} rounded px-2 py-1 text-[11px] text-white/70 hover:bg-white/5 disabled:opacity-50`}>{briefBusy ? "Brief…" : "Brief"}</button>
       </div>
 
-      <div className="pointer-events-none absolute top-14 flex w-[460px] max-w-[calc(100vw-24px)] flex-col gap-2 transition-all" style={{ left: collapsed ? 56 : 300 }}>
+      <div className="pointer-events-none absolute top-14 flex w-[460px] max-w-[calc(100vw-24px)] flex-col gap-2 transition-all" style={{ left: collapsed ? 56 : 340 }}>
       {/* TEARDOWN PANEL */}
       {tdOpen && td.status !== "none" && (
         <div className={`${panel} pointer-events-auto p-3.5`}>
