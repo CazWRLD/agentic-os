@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowUp, CalendarCheck, Check, CheckCircle2, ChevronRight, CircleDashed, CircleSlash, Film, Globe, ImagePlus, Inbox, Loader2, Mic, Orbit, ListChecks, PanelLeftClose, PanelLeftOpen,
+  ArrowUp, AudioLines, CalendarCheck, Check, CheckCircle2, ChevronRight, CircleDashed, CircleSlash, Film, Globe, ImagePlus, Inbox, Loader2, Mic, Orbit, ListChecks, PanelLeftClose, PanelLeftOpen,
   PanelRightClose, PanelRightOpen, Plus, Search, Sparkles, Square, Trash2, Volume2, VolumeX, Wrench, X, GraduationCap, BookOpen, Layers,
 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
@@ -19,6 +19,7 @@ import { isHousekeeping, isPlanStep, planFrom, planProgress, stepDetail, stepDoi
 import { Markdown } from "./markdown";
 import { BrowserPanel, useBrowser } from "./browser-panel";
 import { useReplyVoice } from "./use-reply-voice";
+import { useTalkMode } from "./use-talk-mode";
 import { makeRecognizer, type Rec } from "@/components/voice/voice-dock";
 import type { ChatPart, ChatStep, ChatSummary, ChatThread, ChatTurn } from "@/lib/chats";
 import { getCurrentChat, setCurrentChat } from "@/lib/current-chat";
@@ -414,6 +415,15 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     void runs.refresh();
   }, [auth, detach, voice]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Talk mode: hands-free conversation. Speak, pause, and it sends; the reply is read aloud, then it listens again.
+  const talk = useTalkMode({
+    busy: running || voice.speaking || listening,
+    typing: !!input.trim(),
+    send: (t) => void sendRef.current(t),
+    onError: setError,
+  });
+  const talkToggle = talk.toggle;
+
   // ---- Learning Station ------------------------------------------------------
 
   const setLearnOn = learning.setOn;
@@ -488,12 +498,13 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && abort.current) { e.preventDefault(); stop(); voice.stop(); }
+      if (e.altKey && (e.key === "t" || e.key === "T")) { e.preventDefault(); talkToggle(); }
+      else if (e.key === "Escape" && abort.current) { e.preventDefault(); stop(); voice.stop(); }
       else if (e.key === "Escape" && voice.speaking) { e.preventDefault(); voice.stop(); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [stop, voice]);
+  }, [stop, voice, talkToggle]);
 
   // ---- voice: read the reply aloud as it streams ---------------------------
 
@@ -692,6 +703,13 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
             })()}
             <button type="button" onClick={() => void openThread(null)} title="New chat" aria-label="New chat"
               className="rounded-md p-1 text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 disabled:opacity-50 md:hidden"><Plus className="h-4 w-4" /></button>
+            <button type="button" onClick={() => { if (!talk.on && !voice.enabled) voice.toggle(); talk.toggle(); }} aria-pressed={talk.on}
+              title={talk.on ? `Talk mode on: just speak to ${agent}. Click to stop (Alt+T).` : `Talk to ${agent} hands-free (Alt+T)`}
+              aria-label={talk.on ? "Turn talk mode off" : "Turn talk mode on"}
+              className={`flex items-center gap-1 rounded-md px-1.5 py-1 hover:bg-[hsl(var(--border-default))]/40 ${talk.on ? "bg-red-400/10 text-red-400" : "text-[hsl(var(--fg-dim))]"}`}>
+              <AudioLines className={`h-4 w-4 ${talk.listening ? "animate-pulse" : ""}`} />
+              <span className="hidden text-[11px] sm:inline">{talk.on ? "Talking" : "Talk"}</span>
+            </button>
             <button type="button" onClick={voice.toggle} aria-pressed={voice.enabled}
               title={voice.enabled ? `${agent} reads replies aloud. Click to mute.` : `Muted. Click to have ${agent} read replies aloud.`}
               aria-label={voice.enabled ? "Mute spoken replies" : "Turn on spoken replies"}
@@ -750,6 +768,17 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
             {learning.on && (
               <LiveThoughts watch={watch} agent={agent} onSeek={(t) => learning.seekRef.current?.(t)}
                 onAsk={(t) => { setInput(`About your thought: "${t}"\n\n`); setTimeout(() => box.current?.focus(), 0); }} />
+            )}
+            {talk.on && !running && !voice.speaking && (
+              <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2.5 rounded-xl border border-red-400/40 bg-[hsl(var(--bg-page))] px-3 py-2 text-xs shadow-lg" aria-live="polite">
+                <span className={`h-2 w-2 shrink-0 rounded-full bg-red-400 ${talk.listening ? "animate-pulse" : "opacity-40"}`} />
+                <span className="min-w-0 flex-1 truncate text-[hsl(var(--fg-secondary))]">
+                  {talk.heard ? <>“{talk.heard}”</> : talk.listening ? `Listening. Just talk to ${agent}.` : input.trim() ? "Paused while you type." : "Mic warming up…"}
+                </span>
+                <button type="button" onClick={talk.toggle} className="dense shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
+                  End talk <kbd className="font-mono text-[10px]">Alt T</kbd>
+                </button>
+              </div>
             )}
             {notice && (
               <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2 rounded-xl border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-page))] px-3 py-2 text-xs text-[hsl(var(--fg-secondary))] shadow-lg" role="status">
