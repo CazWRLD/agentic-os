@@ -7,6 +7,7 @@ import type { Brain, BrainNode, BrainType } from "@/lib/brain";
 import { speakableFromHtml, useVoice } from "@/components/voice/use-voice";
 import { SessionCards } from "@/components/brain/session-cards";
 import { BrainSidebar } from "@/components/brain/brain-sidebar";
+import { BRAIN_PREFS_EVENT, BRAIN_THEMES, loadBrainPrefs } from "@/lib/brain-prefs";
 
 // 3d-force-graph's chainable instance is loosely typed; keep it local.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -21,12 +22,7 @@ type Teardown = {
   started?: string;
 };
 
-const THEMES = [
-  { name: "emerald", accent: "#34d399", glow: "rgba(52,211,153,0.35)" },
-  { name: "violet", accent: "#a78bfa", glow: "rgba(167,139,250,0.35)" },
-  { name: "lime", accent: "#84cc16", glow: "rgba(132,204,22,0.35)" },
-  { name: "cyan", accent: "#38bdf8", glow: "rgba(56,189,248,0.35)" },
-];
+const THEMES = BRAIN_THEMES;
 type BuildPhase = "scaffold" | "code" | "test" | "launch";
 type Build = {
   status: "none" | "running" | "done" | "error";
@@ -95,6 +91,22 @@ export function BrainView({
   const [caption, setCaption] = useState("");
   const [ready, setReady] = useState(false);
   const voice = useVoice(token);
+
+  // Layout, effects and colour come from Settings (lib/brain-prefs) and update live.
+  const themeLocked = useRef(false);
+  useEffect(() => {
+    const apply = () => {
+      const p = loadBrainPrefs();
+      setRepel(p.repel); setLinkLen(p.linkLen);
+      setDisplay({ particles: p.particles, rotate: p.rotate, stars: p.stars });
+      themeLocked.current = p.theme !== "auto";
+      if (p.theme !== "auto") setTheme(p.theme);
+    };
+    apply();
+    window.addEventListener(BRAIN_PREFS_EVENT, apply);
+    window.addEventListener("storage", apply);
+    return () => { window.removeEventListener(BRAIN_PREFS_EVENT, apply); window.removeEventListener("storage", apply); };
+  }, []);
 
   const auth = useMemo(() => ({ authorization: `Bearer ${token}` }), [token]);
   const colorOf = useMemo(() => new Map(types.map((t) => [t.type, t.color])), [types]);
@@ -412,7 +424,7 @@ export function BrainView({
   useEffect(() => {
     const m = live.model;
     if (!m) return;
-    if (lastModel.current !== null && lastModel.current !== m) setTheme(themeForModel(m));
+    if (lastModel.current !== null && lastModel.current !== m && !themeLocked.current) setTheme(themeForModel(m));
     lastModel.current = m;
   }, [live.model]);
 
@@ -448,9 +460,7 @@ export function BrainView({
         agent={brain.agent} nodes={brain.nodes} linkCount={brain.links.length} hubs={brain.hubs}
         sel={sel} linked={linked} colorOf={colorOf} accent={accent} select={(id) => select(id)}
         collapsed={collapsed} setCollapsed={setCollapsed}
-        repel={repel} setRepel={setRepel} linkLen={linkLen} setLinkLen={setLinkLen}
-        display={display} setDisplay={setDisplay}
-        themes={THEMES} theme={theme} setTheme={setTheme} colorMode={colorMode} setColorMode={setColorMode}
+        colorMode={colorMode} setColorMode={setColorMode}
       />
 
       {/* TOP CENTER: fit / quick actions */}

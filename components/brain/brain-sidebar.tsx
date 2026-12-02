@@ -5,21 +5,20 @@ import { useEffect, useMemo, useState } from "react";
 import {
   BookOpen, Bot, BrainCircuit, ChevronDown, ChevronLeft, ChevronRight, Clapperboard, Command,
   Compass, Crosshair, ExternalLink, LayoutDashboard, Mail, MessageSquare, ScanSearch, Search,
-  Settings, SlidersHorizontal, Sparkles, Wrench, X,
+  Settings, Sparkles, Wrench, X,
 } from "lucide-react";
 import type { BrainNode, BrainType } from "@/lib/brain";
 
 /**
  * The Brain view's left panel, in three tabs:
  *   Go       the rest of the OS, plus the brain's biggest hubs
+ *   Find     browse every skill, tool, note and page in the brain by kind
  *   Focus    the selected node: what it is, where it lives in the OS, what it links to
- *   View     forces, display and colour controls for the graph
+ * Layout, effects and colour live on the Settings page (lib/brain-prefs).
  * Selecting a node (click, search, the assistant citing it) switches to Focus.
  */
 
-type Tab = "go" | "focus" | "view";
-type Display = { particles: boolean; rotate: boolean; stars: boolean };
-type Theme = { name: string; accent: string };
+type Tab = "go" | "find" | "focus";
 
 const mono = "font-[family-name:var(--font-mono)]";
 
@@ -40,8 +39,8 @@ const DESTINATIONS = [
 const TYPE_PAGE: Partial<Record<BrainType, { href: string; label: string }>> = {
   Wiki: { href: "/wiki", label: "Wiki" },
   Concepts: { href: "/wiki", label: "Wiki" },
-  Skills: { href: "/skills", label: "Skills" },
-  Suites: { href: "/skills", label: "Skills" },
+  Skills: { href: "/tools", label: "Tools" },
+  Suites: { href: "/tools", label: "Tools" },
   Tools: { href: "/tools", label: "Tools" },
   Teardowns: { href: "/teardowns", label: "Teardowns" },
   Notes: { href: "/memory", label: "Memory" },
@@ -60,10 +59,6 @@ export function BrainSidebar(props: {
   select: (id: string | null) => void;
   collapsed: boolean;
   setCollapsed: (fn: (c: boolean) => boolean) => void;
-  repel: number; setRepel: (v: number) => void;
-  linkLen: number; setLinkLen: (v: number) => void;
-  display: Display; setDisplay: (fn: (d: Display) => Display) => void;
-  themes: Theme[]; theme: number; setTheme: (i: number) => void;
   colorMode: "type" | "heat"; setColorMode: (m: "type" | "heat") => void;
 }) {
   const { agent, nodes, sel, linked, colorOf, accent, select, collapsed } = props;
@@ -100,8 +95,8 @@ export function BrainSidebar(props: {
   const panel = "rounded-xl border border-white/[0.07] bg-[#0a0d13]/90 shadow-[0_20px_60px_-30px_rgba(0,0,0,0.9)] backdrop-blur-md";
   const tabs: { id: Tab; label: string; icon: typeof Compass }[] = [
     { id: "go", label: "Go", icon: Compass },
+    { id: "find", label: "Find", icon: Search },
     { id: "focus", label: "Focus", icon: Crosshair },
-    { id: "view", label: "View", icon: SlidersHorizontal },
   ];
 
   return (
@@ -225,8 +220,8 @@ export function BrainSidebar(props: {
                   </Link>
                 </div>
                 {TYPE_PAGE[sel.type] && (
-                  <Link href={TYPE_PAGE[sel.type]!.href} className="mt-2 flex items-center gap-1 text-[10.5px] text-white/40 hover:text-white/80">
-                    All {sel.type.toLowerCase()} in {TYPE_PAGE[sel.type]!.label} <ChevronRight className="h-3 w-3" />
+                  <Link href={TYPE_PAGE[sel.type]!.href === "/tools" ? `/tools?q=${encodeURIComponent(sel.title)}` : TYPE_PAGE[sel.type]!.href} className="mt-2 flex items-center gap-1 text-[10.5px] text-white/40 hover:text-white/80">
+                    {TYPE_PAGE[sel.type]!.href === "/tools" ? "Find it in Tools" : `All ${sel.type.toLowerCase()} in ${TYPE_PAGE[sel.type]!.label}`} <ChevronRight className="h-3 w-3" />
                   </Link>
                 )}
               </section>
@@ -276,63 +271,22 @@ export function BrainSidebar(props: {
             </div>
           ))}
 
-          {tab === "view" && (
-            <div className="space-y-4">
-              <section>
-                <SectionLabel>Layout</SectionLabel>
-                <div className="space-y-3 rounded-lg border border-white/[0.06] bg-white/[0.02] p-3">
-                  {([["Spread", props.repel, props.setRepel, 10, 200], ["Link length", props.linkLen, props.setLinkLen, 10, 150]] as const).map(([n, v, set, lo, hi]) => (
-                    <label key={n} className="block">
-                      <span className="flex justify-between text-[11px] text-white/60"><span>{n}</span><span className={`${mono} text-white/35`}>{v}</span></span>
-                      <input type="range" min={lo} max={hi} value={v} onChange={(e) => set(Number(e.target.value))} style={{ accentColor: accent }} className="mt-1 w-full" />
-                    </label>
-                  ))}
-                </div>
-              </section>
-              <section>
-                <SectionLabel>Effects</SectionLabel>
-                <div className="divide-y divide-white/[0.05] rounded-lg border border-white/[0.06] bg-white/[0.02]">
-                  {([["particles", "Particle flow"], ["rotate", "Auto-rotate"], ["stars", "Starfield"]] as const).map(([k, n]) => (
-                    <button key={k} type="button" role="switch" aria-checked={props.display[k]}
-                      onClick={() => props.setDisplay((d) => ({ ...d, [k]: !d[k] }))}
-                      className="flex w-full items-center justify-between px-3 py-2 text-[12px] text-white/70 hover:text-white">
-                      {n}
-                      <span className="relative h-4 w-7 rounded-full transition-colors" style={{ background: props.display[k] ? accent : "rgba(255,255,255,0.12)" }}>
-                        <span className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all ${props.display[k] ? "left-3.5" : "left-0.5"}`} />
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </section>
-              <section>
-                <SectionLabel>Colour</SectionLabel>
-                <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-3">
-                  <div className="flex gap-1.5">
-                    {props.themes.map((t, i) => (
-                      <button key={t.name} type="button" onClick={() => props.setTheme(i)} aria-label={`${t.name} theme`} title={t.name}
-                        className={`h-7 flex-1 rounded-md transition-shadow ${i === props.theme ? "ring-2 ring-white/70 ring-offset-1 ring-offset-black" : ""}`}
-                        style={{ background: `linear-gradient(135deg, #0b0f14 40%, ${t.accent} 41%)` }} />
-                    ))}
-                  </div>
-                  <div className="mt-2 grid grid-cols-2 gap-1 rounded-md bg-black/40 p-0.5 text-[11px]">
-                    {(["type", "heat"] as const).map((m) => (
-                      <button key={m} type="button" onClick={() => props.setColorMode(m)} className="rounded py-1 transition-colors"
-                        style={props.colorMode === m ? { background: accent, color: "#04120c", fontWeight: 600 } : { color: "rgba(255,255,255,0.55)" }}>
-                        {m === "type" ? "By type" : "Heatmap"}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </section>
-              <p className={`${mono} text-[9.5px] leading-relaxed text-white/30`}>drag to orbit · scroll to zoom · click to focus · right-click to pan</p>
-            </div>
-          )}
+          {tab === "find" && <FindTab nodes={nodes} colorOf={colorOf} accent={accent} select={select} selectedId={sel?.id} />}
         </div>
 
         {/* Footer: settings shortcut */}
         <div className="flex items-center justify-between border-t border-white/[0.06] px-3 py-2">
-          <span className={`${mono} text-[9.5px] text-white/30`}>/ to type · Ctrl K for pages</span>
-          <Link href="/settings" title="Settings" className="text-white/35 hover:text-white"><Settings className="h-3.5 w-3.5" /></Link>
+          <div className="flex rounded-md bg-black/40 p-0.5 text-[10.5px]" role="group" aria-label="Colour nodes by">
+            {(["type", "heat"] as const).map((m) => (
+              <button key={m} type="button" onClick={() => props.setColorMode(m)} className="rounded px-2 py-0.5 transition-colors"
+                style={props.colorMode === m ? { background: accent, color: "#04120c", fontWeight: 600 } : { color: "rgba(255,255,255,0.5)" }}>
+                {m === "type" ? "By type" : "Heatmap"}
+              </button>
+            ))}
+          </div>
+          <Link href="/settings#brain-view" title="Layout, effects and colour" className="flex items-center gap-1 text-[10.5px] text-white/40 hover:text-white">
+            <Settings className="h-3.5 w-3.5" /> View settings
+          </Link>
         </div>
       </div>
       <button type="button" onClick={() => props.setCollapsed((c) => !c)} title={collapsed ? "Show panel" : "Hide panel"}
@@ -345,4 +299,73 @@ export function BrainSidebar(props: {
 
 function SectionLabel({ children }: { children: React.ReactNode }) {
   return <div className={`${mono} mb-1.5 px-0.5 text-[9.5px] uppercase tracking-[0.18em] text-white/35`}>{children}</div>;
+}
+
+
+const FIND_KINDS: { type: BrainType; label: string }[] = [
+  { type: "Skills", label: "Skills" },
+  { type: "Tools", label: "Tools" },
+  { type: "Suites", label: "Suites" },
+  { type: "Wiki", label: "Wiki" },
+  { type: "Concepts", label: "Concepts" },
+  { type: "Notes", label: "Notes" },
+  { type: "Teardowns", label: "Teardowns" },
+  { type: "Files", label: "Files" },
+];
+
+/** Browse the brain by kind (Skills, Tools, …) with a filter box; A to Z, biggest first on ties. */
+function FindTab({ nodes, colorOf, accent, select, selectedId }: {
+  nodes: BrainNode[]; colorOf: Map<BrainType, string>; accent: string;
+  select: (id: string | null) => void; selectedId?: string;
+}) {
+  const [kind, setKind] = useState<BrainType>("Skills");
+  const [q, setQ] = useState("");
+  const counts = useMemo(() => {
+    const m = new Map<BrainType, number>();
+    for (const n of nodes) m.set(n.type, (m.get(n.type) ?? 0) + 1);
+    return m;
+  }, [nodes]);
+  const list = useMemo(() => {
+    const term = q.trim().toLowerCase();
+    return nodes
+      .filter((n) => n.type === kind && (!term || n.title.toLowerCase().includes(term) || n.excerpt.toLowerCase().includes(term)))
+      .sort((a, b) => a.title.localeCompare(b.title));
+  }, [nodes, kind, q]);
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap gap-1">
+        {FIND_KINDS.filter((k) => counts.get(k.type)).map((k) => (
+          <button key={k.type} type="button" onClick={() => setKind(k.type)}
+            className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${kind === k.type ? "border-white/25 bg-white/[0.08] text-white" : "border-white/[0.07] text-white/50 hover:text-white/80"}`}>
+            <span className="h-1.5 w-1.5 rounded-full" style={{ background: colorOf.get(k.type) }} />
+            {k.label}
+            <span className={`${mono} text-[9.5px] text-white/35`}>{counts.get(k.type)}</span>
+          </button>
+        ))}
+      </div>
+      <div className="relative">
+        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-white/30" />
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Filter ${kind.toLowerCase()}…`} aria-label={`Filter ${kind}`}
+          className="w-full rounded-lg border border-white/10 bg-black/40 py-1.5 pl-8 pr-2 text-xs outline-none placeholder:text-white/30 focus:border-white/25" />
+      </div>
+      <p className={`${mono} px-0.5 text-[9.5px] uppercase tracking-[0.18em] text-white/35`}>{list.length} {kind.toLowerCase()}</p>
+      <ul className="space-y-0.5">
+        {list.map((n) => (
+          <li key={n.id}>
+            <button type="button" onClick={() => select(n.id)}
+              className={`w-full rounded-md px-2 py-1.5 text-left transition-colors hover:bg-white/5 ${n.id === selectedId ? "bg-white/[0.07]" : ""}`}>
+              <span className="flex items-center gap-2 text-[12px] text-white/80">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: n.id === selectedId ? accent : colorOf.get(n.type) }} />
+                <span className="min-w-0 flex-1 truncate">{n.title}</span>
+                <span className={`${mono} text-[9.5px] text-white/30`}>{n.degree}</span>
+              </span>
+              {n.excerpt && <span className="mt-0.5 block truncate pl-3.5 text-[10.5px] text-white/35">{n.excerpt}</span>}
+            </button>
+          </li>
+        ))}
+        {list.length === 0 && <li className="px-2 py-3 text-[11px] text-white/40">No {kind.toLowerCase()} match “{q}”.</li>}
+      </ul>
+    </div>
+  );
 }
