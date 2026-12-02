@@ -135,7 +135,8 @@ export function Nav() {
       .catch(() => setHermesUp(false));
   }, []);
 
-  // Ctrl+K / Cmd+K opens the quick-jump box from anywhere
+  // Ctrl+K / Cmd+K opens the quick-jump box from anywhere; other parts of the
+  // shell (top bar, Brain HUD) open it with the "aos:quickjump" window event.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -143,8 +144,13 @@ export function Nav() {
         setPaletteOpen((v) => !v);
       }
     };
+    const onOpen = () => setPaletteOpen(true);
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("aos:quickjump", onOpen);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("aos:quickjump", onOpen);
+    };
   }, []);
 
   const togglePin = (href: string) =>
@@ -169,18 +175,23 @@ export function Nav() {
           onClick={() => setOpen(false)}
           title={collapsed ? label : undefined}
           className={cn(
-            "relative flex items-center gap-2.5 rounded transition-colors duration-150",
-            collapsed ? "justify-center px-1.5 py-2" : "px-3 py-1.5 pr-8",
+            "relative flex items-center gap-2.5 rounded-md transition-colors duration-150",
+            collapsed ? "justify-center px-1.5 py-2" : "px-2.5 py-[5px] pr-8",
             active
-              ? "text-[hsl(var(--fg-primary))] font-medium bg-[hsl(var(--bg-page))]"
-              : "text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-secondary))] hover:bg-[hsl(var(--bg-page)/0.6)]",
+              ? "text-[hsl(var(--fg-primary))] font-medium bg-[hsl(var(--accent-base)/0.10)]"
+              : "text-[hsl(var(--fg-secondary))] hover:text-[hsl(var(--fg-primary))] hover:bg-[hsl(var(--bg-elevated))]",
           )}
         >
           {active && (
-            <span className="absolute left-0 top-1/2 -translate-y-1/2 h-4 w-0.5 rounded-full bg-[hsl(var(--accent-base))]" />
+            <span className="absolute -left-2 top-1/2 -translate-y-1/2 h-4 w-[3px] rounded-r-full bg-[hsl(var(--accent-base))]" />
           )}
-          <Icon className="h-3.5 w-3.5 shrink-0" />
-          {!collapsed && <span className="text-sm">{label}</span>}
+          <Icon
+            className={cn(
+              "h-4 w-4 shrink-0",
+              active ? "text-[hsl(var(--accent-base))]" : "text-[hsl(var(--fg-dim))]",
+            )}
+          />
+          {!collapsed && <span className="text-[13px]">{label}</span>}
         </Link>
         {!collapsed && (
           <button
@@ -213,7 +224,7 @@ export function Nav() {
       <button
         onClick={foldable ? () => toggleFold(name) : undefined}
         className={cn(
-          "dense flex w-full items-center justify-between px-3 pt-3 pb-1 font-mono text-[10px] uppercase tracking-[0.16em] text-[hsl(var(--fg-dim))]",
+          "dense flex w-full items-center justify-between px-2.5 pt-4 pb-1 font-mono text-[10px] uppercase tracking-[0.16em] text-[hsl(var(--fg-dim))]",
           foldable ? "hover:text-[hsl(var(--fg-secondary))]" : "cursor-default",
         )}
       >
@@ -262,7 +273,7 @@ export function Nav() {
       <aside
         className={cn(
           "border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] dense",
-          "md:flex md:flex-col md:border-r md:relative md:transition-all md:duration-200",
+          "md:flex md:flex-col md:border-r md:sticky md:top-0 md:h-screen md:self-start md:shrink-0 md:transition-all md:duration-200",
           sidebarWidth,
           open
             ? "fixed top-0 left-0 z-50 flex h-screen w-64 flex-col border-r"
@@ -270,15 +281,23 @@ export function Nav() {
         )}
       >
         {/* Logo / brand + collapse toggle (desktop) */}
-        <div className="hidden md:flex items-center justify-between p-4 pb-3">
+        <div className={cn("hidden md:flex items-center justify-between pb-3 pt-4", collapsed ? "px-2" : "pl-4 pr-3")}>
           <Link
             href="/"
-            className={cn(
-              "font-mono text-xs font-medium tracking-[0.18em] text-[hsl(var(--fg-secondary))] uppercase",
-              collapsed && "mx-auto",
-            )}
+            className={cn("flex items-center gap-2.5", collapsed && "mx-auto")}
+            title="Agentic OS"
           >
-            {collapsed ? "C" : "Console"}
+            <BrandMark />
+            {!collapsed && (
+              <span className="flex flex-col leading-tight">
+                <span className="text-[13px] font-semibold tracking-tight text-[hsl(var(--fg-primary))]">
+                  Agentic OS
+                </span>
+                <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-[hsl(var(--fg-dim))]">
+                  Console
+                </span>
+              </span>
+            )}
           </Link>
           {!collapsed && (
             <button
@@ -316,8 +335,8 @@ export function Nav() {
           </div>
         )}
 
-        {/* Quick jump trigger */}
-        <div className="px-2">
+        {/* Quick jump trigger (desktop has it in the top bar; collapsed keeps the icon) */}
+        <div className={cn("px-2", !collapsed && "md:hidden")}>
           <button
             onClick={() => {
               setOpen(false);
@@ -325,7 +344,7 @@ export function Nav() {
             }}
             title={collapsed ? "Quick jump (Ctrl+K)" : undefined}
             className={cn(
-              "dense flex w-full items-center gap-2 rounded border border-[hsl(var(--border-default))] text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-secondary))] hover:border-[hsl(var(--fg-dim))] transition-colors",
+              "dense flex w-full items-center gap-2 rounded-md border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-elevated))] text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-secondary))] hover:border-[hsl(var(--fg-dim))] transition-colors",
               collapsed ? "justify-center px-1.5 py-2" : "px-2.5 py-1.5",
             )}
           >
@@ -358,13 +377,18 @@ export function Nav() {
           ))}
         </nav>
 
-        {/* Bottom: theme toggle + Hermes status */}
-        <div className={cn("border-t border-[hsl(var(--border-default))] py-3 mt-2 space-y-2", collapsed ? "px-2" : "px-3")}>
-          <ThemeToggle className="w-full justify-center" />
-          <div className={cn("flex items-center gap-2", collapsed ? "justify-center px-0" : "px-1")}>
+        {/* Bottom: Hermes status + theme toggle, always in view */}
+        <div className={cn("border-t border-[hsl(var(--border-default))] py-3", collapsed ? "px-2 space-y-2" : "px-3")}>
+          <div
+            className={cn(
+              "flex items-center gap-2",
+              collapsed ? "flex-col" : "rounded-md bg-[hsl(var(--bg-elevated))] px-2.5 py-2",
+            )}
+            title={collapsed ? (hermesUp ? `Hermes online${model ? ` · ${model}` : ""}` : "Hermes offline") : undefined}
+          >
             <span
               className={cn(
-                "h-1.5 w-1.5 rounded-full shrink-0",
+                "h-2 w-2 rounded-full shrink-0",
                 hermesUp === null
                   ? "bg-[hsl(var(--fg-dim))]"
                   : hermesUp
@@ -373,16 +397,17 @@ export function Nav() {
               )}
             />
             {!collapsed && (
-              <span className="font-mono text-[10px] text-[hsl(var(--fg-dim))] truncate">
-                {hermesUp === null ? "checking…" : hermesUp ? "hermes" : "hermes offline"}
+              <span className="flex min-w-0 flex-1 flex-col leading-tight">
+                <span className="text-[11px] font-medium text-[hsl(var(--fg-secondary))]">
+                  {hermesUp === null ? "Checking Hermes…" : hermesUp ? "Hermes online" : "Hermes offline"}
+                </span>
+                {model && (
+                  <span className="font-mono text-[10px] text-[hsl(var(--fg-dim))] truncate">{model}</span>
+                )}
               </span>
             )}
+            <ThemeToggle compact className={collapsed ? "" : "shrink-0"} />
           </div>
-          {!collapsed && model && (
-            <div className="ml-3.5 font-mono text-[10px] text-[hsl(var(--fg-dim))] truncate px-1">
-              {model}
-            </div>
-          )}
         </div>
       </aside>
 
@@ -390,6 +415,18 @@ export function Nav() {
         <QuickJump pins={pins} onClose={() => setPaletteOpen(false)} />
       )}
     </>
+  );
+}
+
+/** Small orb mark that echoes the Brain view's core node. */
+function BrandMark() {
+  return (
+    <span
+      aria-hidden
+      className="relative grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-[hsl(var(--accent-base))] shadow-[0_0_0_1px_hsl(var(--accent-base)/0.3),0_4px_14px_-4px_hsl(var(--accent-base)/0.6)]"
+    >
+      <Orbit className="h-4 w-4 text-white" />
+    </span>
   );
 }
 

@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowUp, Check, ChevronRight, Globe, Loader2, Mic, PanelLeftClose, PanelLeftOpen,
-  PanelRightClose, PanelRightOpen, Plus, Square, Trash2, Wrench,
+  ArrowUp, CalendarCheck, Check, ChevronRight, Globe, Inbox, Loader2, Mic, Orbit, PanelLeftClose, PanelLeftOpen,
+  PanelRightClose, PanelRightOpen, Plus, Search, Square, Trash2, Wrench,
 } from "lucide-react";
 import { Markdown } from "./markdown";
 import { BrowserPanel, useBrowser } from "./browser-panel";
@@ -309,10 +309,10 @@ export function ChatApp({ token, agent }: { token: string; agent: string }) {
       {/* Threads */}
       {(showThreads || mobileList) && (
         <aside aria-label="Chats" onClick={(e) => { if ((e.target as HTMLElement).closest("button")) setMobileList(false); }}
-          className={`${mobileList ? "fixed inset-0 z-40 flex bg-[hsl(var(--background))]" : "hidden"} w-full shrink-0 flex-col border-r border-[hsl(var(--border-default))] md:static md:z-auto md:w-60 ${showThreads ? "md:flex" : "md:hidden"}`}>
+          className={`${mobileList ? "fixed inset-0 z-40 flex bg-[hsl(var(--background))]" : "hidden"} w-full shrink-0 flex-col border-r border-[hsl(var(--border-default))] md:static md:z-auto md:w-60 md:bg-[hsl(var(--bg-surface))] ${showThreads ? "md:flex" : "md:hidden"}`}>
           <div className="flex items-center gap-1 p-2">
             <button type="button" onClick={() => void openThread(null)} disabled={running}
-              className="flex flex-1 items-center gap-2 rounded-md border border-[hsl(var(--border-default))] px-2.5 py-1.5 text-xs hover:bg-[hsl(var(--border-default))]/40 disabled:opacity-50">
+              className="flex flex-1 items-center gap-2 rounded-md bg-[hsl(var(--accent-base))] px-2.5 py-1.5 text-xs font-medium text-white shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50">
               <Plus className="h-3.5 w-3.5" /> New chat
             </button>
             <button type="button" onClick={() => { setShowThreads(false); setMobileList(false); }} title="Hide chats" aria-label="Hide chats"
@@ -321,14 +321,14 @@ export function ChatApp({ token, agent }: { token: string; agent: string }) {
           <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
             {threads.length === 0 && <p className="px-2 py-3 text-xs text-[hsl(var(--fg-dim))]">Your chats show up here.</p>}
             {threads.map((t) => (
-              <div key={t.id} className={`group flex items-center rounded-md ${t.id === threadId ? "bg-[hsl(var(--border-default))]/50" : "hover:bg-[hsl(var(--border-default))]/25"}`}>
+              <div key={t.id} className={`group flex items-center rounded-md ${t.id === threadId ? "bg-[hsl(var(--accent-base)/0.10)] text-[hsl(var(--fg-primary))]" : "text-[hsl(var(--fg-secondary))] hover:bg-[hsl(var(--bg-elevated))]"}`}>
                 <button type="button" onClick={() => void openThread(t.id)} disabled={running} title={t.title}
                   className="min-w-0 flex-1 px-2.5 py-1.5 text-left disabled:cursor-not-allowed">
                   <span className="block truncate text-xs">{t.title}</span>
                   <span className="block font-mono text-[10px] text-[hsl(var(--fg-dim))]">{ago(t.updated)}</span>
                 </button>
                 <button type="button" onClick={() => void removeThread(t.id)} disabled={running} title="Delete chat" aria-label={`Delete ${t.title}`}
-                  className="mr-1 rounded p-1 text-[hsl(var(--fg-dim))] opacity-0 hover:text-red-400 group-hover:opacity-100 focus:opacity-100"><Trash2 className="h-3.5 w-3.5" /></button>
+                  className="mr-1 rounded p-1 text-[hsl(var(--fg-dim))] opacity-0 hover:text-[hsl(var(--status-err))] group-hover:opacity-100 focus:opacity-100"><Trash2 className="h-3.5 w-3.5" /></button>
               </div>
             ))}
           </nav>
@@ -362,13 +362,13 @@ export function ChatApp({ token, agent }: { token: string; agent: string }) {
                   ? <UserBubble key={i} text={t.content} />
                   : <AssistantBlock key={i} turn={t} live={running && i === turns.length - 1} agent={agent} onLink={openLink} />,
               )}
-              {error && <p className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">{error}</p>}
+              {error && <p className="rounded-md border border-[hsl(var(--status-err)/0.3)] bg-[hsl(var(--status-err-dim))] px-3 py-2 text-xs text-[hsl(var(--status-err))]">{error}</p>}
             </div>
           </div>
 
           {/* Composer */}
           <form onSubmit={(e) => { e.preventDefault(); void send(input); }} className="shrink-0 px-4 pb-4">
-            <div className={`mx-auto flex max-w-3xl items-end gap-1.5 rounded-xl border bg-[hsl(var(--background))] p-2 shadow-sm transition-colors ${listening ? "border-red-400/60" : "border-[hsl(var(--border-default))] focus-within:border-cyan-500/50"}`}>
+            <div className={`mx-auto flex max-w-3xl items-end gap-1.5 rounded-2xl border bg-[hsl(var(--bg-surface))] p-2 shadow-sm transition-colors ${listening ? "border-red-400/60" : "border-[hsl(var(--border-default))] focus-within:border-[hsl(var(--accent-base)/0.6)] focus-within:shadow-[0_0_0_3px_hsl(var(--accent-base)/0.12)]"}`}>
               <textarea
                 ref={box}
                 value={input}
@@ -391,7 +391,7 @@ export function ChatApp({ token, agent }: { token: string; agent: string }) {
                 </button>
               ) : (
                 <button type="submit" disabled={!input.trim()} title="Send (Enter)" aria-label="Send"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-cyan-500 text-black disabled:bg-[hsl(var(--border-default))] disabled:text-[hsl(var(--fg-dim))]">
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[hsl(var(--accent-base))] text-white transition-opacity hover:opacity-90 disabled:bg-[hsl(var(--border-default))] disabled:text-[hsl(var(--fg-dim))]">
                   <ArrowUp className="h-4 w-4" />
                 </button>
               )}
@@ -406,7 +406,7 @@ export function ChatApp({ token, agent }: { token: string; agent: string }) {
         {browser.open && (
           <>
             <div role="separator" aria-orientation="vertical" aria-label="Resize browser panel" onPointerDown={startDrag}
-              className="hidden w-1 shrink-0 cursor-col-resize bg-[hsl(var(--border-default))] hover:bg-cyan-500/50 md:block" />
+              className="hidden w-1 shrink-0 cursor-col-resize bg-[hsl(var(--border-default))] hover:bg-[hsl(var(--accent-base)/0.5)] md:block" />
             <div className="fixed inset-0 z-40 md:static md:z-auto md:min-w-0" style={{ flexBasis: `${panelW}%` }}>
               <BrowserPanel b={browser} />
             </div>
@@ -420,22 +420,30 @@ export function ChatApp({ token, agent }: { token: string; agent: string }) {
 // ---- pieces ------------------------------------------------------------------
 
 function Empty({ agent, onPick }: { agent: string; onPick: (s: string) => void }) {
-  const picks = [
-    "What's on my plate today?",
-    "Pull up localhost:3000 and tell me what you see",
-    "Research my top competitor and cite your sources",
+  const picks: { icon: typeof Globe; title: string; prompt: string }[] = [
+    { icon: CalendarCheck, title: "Plan my day", prompt: "What's on my plate today?" },
+    { icon: Globe, title: "Check a page", prompt: "Pull up localhost:3000 and tell me what you see" },
+    { icon: Search, title: "Research", prompt: "Research my top competitor and cite your sources" },
+    { icon: Inbox, title: "Triage inbox", prompt: "Go through my inbox and tell me what needs a reply" },
   ];
   return (
-    <div className="py-16 text-center">
-      <p className="text-lg font-semibold">Talk to {agent}</p>
-      <p className="mx-auto mt-1 max-w-md text-sm text-[hsl(var(--fg-dim))]">
+    <div className="py-14 text-center">
+      <AgentMark size="lg" />
+      <p className="mt-4 text-xl font-semibold tracking-tight">What are we working on?</p>
+      <p className="mx-auto mt-1.5 max-w-md text-sm text-[hsl(var(--fg-dim))]">
         Every tool {agent} uses shows up as a step you can open. Pages it visits open in the browser panel.
       </p>
-      <div className="mt-6 flex flex-wrap justify-center gap-2">
-        {picks.map((p) => (
-          <button key={p} type="button" onClick={() => onPick(p)}
-            className="rounded-full border border-[hsl(var(--border-default))] px-3 py-1.5 text-xs text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-secondary))]">
-            {p}
+      <div className="mx-auto mt-8 grid max-w-xl gap-2 text-left sm:grid-cols-2">
+        {picks.map(({ icon: Icon, title, prompt }) => (
+          <button key={prompt} type="button" onClick={() => onPick(prompt)}
+            className="group flex items-start gap-3 rounded-xl text-left border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] p-3 transition-colors hover:border-[hsl(var(--accent-base)/0.4)] hover:bg-[hsl(var(--accent-base)/0.04)]">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[hsl(var(--bg-elevated))] text-[hsl(var(--fg-dim))] transition-colors group-hover:text-[hsl(var(--accent-base))]">
+              <Icon className="h-4 w-4" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-sm font-medium text-[hsl(var(--fg-primary))]">{title}</span>
+              <span className="block text-xs text-[hsl(var(--fg-dim))]">{prompt}</span>
+            </span>
           </button>
         ))}
       </div>
@@ -443,10 +451,20 @@ function Empty({ agent, onPick }: { agent: string; onPick: (s: string) => void }
   );
 }
 
+/** The assistant's mark: the same orb as the sidebar brand. */
+function AgentMark({ size = "sm" }: { size?: "sm" | "lg" }) {
+  const lg = size === "lg";
+  return (
+    <span aria-hidden className={`${lg ? "mx-auto h-12 w-12 rounded-2xl" : "h-6 w-6 rounded-lg"} grid shrink-0 place-items-center bg-[hsl(var(--accent-base))] shadow-[0_4px_14px_-4px_hsl(var(--accent-base)/0.6)]`}>
+      <Orbit className={lg ? "h-6 w-6 text-white" : "h-3.5 w-3.5 text-white"} />
+    </span>
+  );
+}
+
 function UserBubble({ text }: { text: string }) {
   return (
     <div className="flex justify-end">
-      <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-[hsl(var(--border-default))]/60 px-3.5 py-2 text-sm">{text}</div>
+      <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-[hsl(var(--accent-base)/0.10)] px-3.5 py-2 text-sm text-[hsl(var(--fg-primary))]">{text}</div>
     </div>
   );
 }
@@ -458,6 +476,10 @@ function AssistantBlock({ turn, live, agent, onLink }: { turn: AssistantTurn; li
   const empty = turn.parts.length === 0;
   return (
     <div className="flex flex-col gap-2">
+      <div className="flex items-center gap-2">
+        <AgentMark />
+        <span className="text-xs font-medium text-[hsl(var(--fg-secondary))]">{agent}</span>
+      </div>
       {turn.parts.map((p: ChatPart, i) =>
         p.kind === "text"
           ? <Markdown key={i} text={p.text} onLink={onLink} />
@@ -466,10 +488,10 @@ function AssistantBlock({ turn, live, agent, onLink }: { turn: AssistantTurn; li
       {streaming && empty && (
         <p className="flex items-center gap-2 text-xs text-[hsl(var(--fg-dim))]"><Loader2 className="h-3.5 w-3.5 animate-spin" /> {agent} is thinking…</p>
       )}
-      {streaming && !empty && <span aria-hidden className="h-3 w-1.5 animate-pulse bg-cyan-400/80" />}
+      {streaming && !empty && <span aria-hidden className="h-3 w-1.5 animate-pulse bg-[hsl(var(--accent-base))]" />}
       {cutOff && <p className="text-xs text-[hsl(var(--fg-dim))]">This turn was cut off before it finished.</p>}
       {turn.status === "stopped" && <p className="text-xs text-[hsl(var(--fg-dim))]">Stopped.</p>}
-      {turn.status === "error" && <p className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">{turn.error ?? "Something went wrong."}</p>}
+      {turn.status === "error" && <p className="rounded-md border border-[hsl(var(--status-err)/0.3)] bg-[hsl(var(--status-err-dim))] px-3 py-2 text-xs text-[hsl(var(--status-err))]">{turn.error ?? "Something went wrong."}</p>}
     </div>
   );
 }
@@ -481,18 +503,18 @@ function StepRow({ step, onLink }: { step: ChatStep; onLink: (u: string) => void
   const secs = step.ended ? ((step.ended - step.started) / 1000).toFixed(1) : null;
   const summary = oneLine(step.input);
   return (
-    <div className="rounded-lg border border-[hsl(var(--border-default))] bg-[hsl(var(--border-default))]/10 text-xs">
+    <div className="rounded-lg border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] text-xs">
       <div className="flex items-center gap-2 px-2.5 py-1.5">
         <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex min-w-0 flex-1 items-center gap-2 text-left">
           <ChevronRight className={`h-3 w-3 shrink-0 text-[hsl(var(--fg-dim))] transition-transform ${open ? "rotate-90" : ""}`} />
-          {running ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-amber-300" /> : <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
+          {running ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[hsl(var(--status-warn))]" /> : <Check className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--status-ok))]" />}
           <Wrench className="h-3 w-3 shrink-0 text-[hsl(var(--fg-dim))]" />
           <span className="shrink-0 font-mono font-medium">{step.tool}</span>
           {summary && <span className="min-w-0 truncate font-mono text-[hsl(var(--fg-dim))]">{summary}</span>}
         </button>
         {url && (
           <button type="button" onClick={() => onLink(url)} title={`Open ${url} in the browser panel`} aria-label="Open in browser panel"
-            className="shrink-0 rounded p-0.5 text-[hsl(var(--fg-dim))] hover:text-cyan-400"><Globe className="h-3.5 w-3.5" /></button>
+            className="shrink-0 rounded p-0.5 text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--accent-base))]"><Globe className="h-3.5 w-3.5" /></button>
         )}
         <span className="shrink-0 font-mono text-[10px] text-[hsl(var(--fg-dim))]">{running ? "running" : secs ? `${secs}s` : "done"}</span>
       </div>

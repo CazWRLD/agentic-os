@@ -27,8 +27,8 @@ const THEMES = [
   { name: "cyan", accent: "#38bdf8", glow: "rgba(56,189,248,0.35)" },
 ];
 const LINKS = [
-  ["Today", "/today"], ["Skills", "/skills"], ["Wiki", "/wiki"], ["Teardowns", "/teardowns"],
-  ["Tools", "/tools"], ["Journal", "/journal"], ["Sources", "/sources"], ["Settings", "/settings"],
+  ["Chat", "/chat"], ["Today", "/today"], ["Inbox", "/inbox"], ["Memory", "/memory"],
+  ["Skills", "/skills"], ["Wiki", "/wiki"], ["Media", "/media"], ["Settings", "/settings"],
 ] as const;
 type BuildPhase = "scaffold" | "code" | "test" | "launch";
 type Build = {
@@ -467,6 +467,10 @@ export function BrainView({
               {LINKS.map(([label, href]) => (
                 <Link key={href} href={href} className="text-white/45 hover:text-white" >{label}</Link>
               ))}
+              <button type="button" onClick={() => window.dispatchEvent(new Event("aos:quickjump"))}
+                title="Every page (Ctrl K)" className="text-white/45 hover:text-white">
+                All pages <span className="text-white/25">Ctrl K</span>
+              </button>
             </nav>
           </div>
           <form onSubmit={runSearch}>
@@ -793,7 +797,9 @@ function Ring({ accent, glow, name, active }: { accent: string; glow: string; na
         {ticks.map((i) => {
           const a = (i / 60) * Math.PI * 2;
           const r1 = 94, r2 = i % 5 === 0 ? 84 : 89;
-          return <line key={i} x1={100 + r1 * Math.cos(a)} y1={100 + r1 * Math.sin(a)} x2={100 + r2 * Math.cos(a)} y2={100 + r2 * Math.sin(a)} stroke={accent} strokeOpacity={0.7} strokeWidth={1.2} />;
+          // Rounded so server and browser print the same numbers (avoids a hydration mismatch).
+          const p = (n: number) => Math.round(n * 100) / 100;
+          return <line key={i} x1={p(100 + r1 * Math.cos(a))} y1={p(100 + r1 * Math.sin(a))} x2={p(100 + r2 * Math.cos(a))} y2={p(100 + r2 * Math.sin(a))} stroke={accent} strokeOpacity={0.7} strokeWidth={1.2} />;
         })}
       </svg>
       <svg viewBox="0 0 200 200" className="absolute inset-0 h-full w-full" style={{ animation: `spin ${active ? 5 : 14}s linear infinite reverse` }}>

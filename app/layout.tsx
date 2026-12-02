@@ -46,7 +46,7 @@ export default function RootLayout({
           <div className="flex min-h-screen flex-col md:flex-row">
             <Nav />
             <main className="flex-1 overflow-x-hidden flex flex-col">
-              <TopBar />
+              <TopBar agent={getConfig().agent_name || "Celeste"} />
               <div className="flex-1">{children}</div>
             </main>
           </div>
