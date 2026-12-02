@@ -37,8 +37,8 @@ export const TASKS: Task[] = [
   },
   {
     id: "research", label: "Research & web", hint: "Look things up, competitors, teardowns",
-    words: ["research", "competitor", "search", "web", "teardown", "reverse engineer", "scrape", "intel", "market", "wiki", "arxiv", "paper", "browse"],
-    actions: [{ label: "Open Teardowns", href: "/teardowns" }],
+    words: ["research", "competitor", "search", "web", "teardown", "reverse engineer", "scrape", "intel", "market", "wiki", "arxiv", "paper", "browse", "learn", "study", "read", "internet", "quiz", "tutorial", "course"],
+    actions: [{ label: "Open the Learning Station", href: "/chat?learn=1" }, { label: "Open Teardowns", href: "/teardowns" }],
   },
   {
     id: "sales", label: "Sales & customers", hint: "Pipeline, prospects, deals and feedback",

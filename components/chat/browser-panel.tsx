@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Bot, ExternalLink, Globe, Maximize2, Monitor, Plus, RotateCw, ShieldAlert, Smartphone, Tablet, X } from "lucide-react";
+import { isVideoUrl } from "./use-learning";
+import { Bot, BookOpen, ExternalLink, Globe, Maximize2, Monitor, Plus, RotateCw, ShieldAlert, Smartphone, Tablet, X } from "lucide-react";
 
 /**
  * Browser panel beside the chat: tabs of pages you or the assistant opened.
@@ -35,6 +36,10 @@ export function normalizeUrl(raw: string): string | null {
   let s = raw.trim();
   if (!s) return null;
   if (/^\d{2,5}$/.test(s)) s = `localhost:${s}`;
+  // Words, not an address: look the topic up (Wikipedia jumps straight to the article on a match).
+  else if (!/^https?:\/\//i.test(s) && (/\s/.test(s) || !/[.:]/.test(s)) && !/^localhost\b/i.test(s)) {
+    return `https://en.wikipedia.org/w/index.php?search=${encodeURIComponent(s)}`;
+  }
   if (!/^https?:\/\//i.test(s)) s = `${/^(localhost|127\.|\[::1\])/.test(s) ? "http" : "https"}://${s}`;
   try {
     const u = new URL(s);
@@ -106,7 +111,15 @@ export function useBrowser(token: string) {
 
 export type Browser = ReturnType<typeof useBrowser>;
 
-export function BrowserPanel({ b }: { b: Browser }) {
+/** What the Learning Station adds to the panel: the Reader view and its hooks. */
+export type PanelLearn = {
+  reader: boolean;
+  setReader: (on: boolean) => void;
+  /** Renders the Reader view for the active tab. */
+  renderReader: (tab: BrowserTab) => React.ReactNode;
+};
+
+export function BrowserPanel({ b, learn }: { b: Browser; learn?: PanelLearn }) {
   const tab = b.tabs.find((t) => t.id === b.active) ?? null;
   const [address, setAddress] = useState("");
   const [device, setDevice] = useState<Device>("fit");
@@ -160,7 +173,7 @@ export function BrowserPanel({ b }: { b: Browser }) {
       {/* Address bar + sizes */}
       <div className="flex items-center gap-1.5 border-b border-[hsl(var(--border-default))] px-2 py-1.5">
         <form onSubmit={go} className="flex min-w-0 flex-1 items-center rounded-md border border-[hsl(var(--border-default))] px-2 py-1">
-          <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Address, or a port like 3000"
+          <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder={learn ? "Address, or a topic to look up" : "Address, a topic, or a port like 3000"}
             aria-label="Address" className="min-w-0 flex-1 bg-transparent font-mono text-xs outline-none" />
         </form>
         {tab && (
@@ -169,7 +182,19 @@ export function BrowserPanel({ b }: { b: Browser }) {
             <a href={tab.url} target="_blank" rel="noreferrer" title="Open in a new window" aria-label="Open in a new window" className="rounded p-1.5 hover:bg-[hsl(var(--border-default))]/40"><ExternalLink className="h-3.5 w-3.5" /></a>
           </>
         )}
-        <div className="flex rounded-md border border-[hsl(var(--border-default))] p-0.5">
+        {learn && (
+          <div className="flex rounded-md border border-[hsl(var(--border-default))] p-0.5 text-[11px]" role="group" aria-label="View">
+            <button type="button" onClick={() => learn.setReader(true)} aria-pressed={learn.reader} title="Reader: the page's text, where you can highlight and ask about any part"
+              className={`flex items-center gap-1 rounded px-1.5 py-0.5 ${learn.reader ? "bg-[hsl(var(--border-default))]/60" : "text-[hsl(var(--fg-dim))]"}`}>
+              <BookOpen className="h-3.5 w-3.5" /> Reader
+            </button>
+            <button type="button" onClick={() => learn.setReader(false)} aria-pressed={!learn.reader} title="Live page: the site as it looks"
+              className={`flex items-center gap-1 rounded px-1.5 py-0.5 ${!learn.reader ? "bg-[hsl(var(--border-default))]/60" : "text-[hsl(var(--fg-dim))]"}`}>
+              <Globe className="h-3.5 w-3.5" /> Live
+            </button>
+          </div>
+        )}
+        {!(learn?.reader) && <div className="flex rounded-md border border-[hsl(var(--border-default))] p-0.5">
           {(Object.keys(DEVICES) as Device[]).map((key) => {
             const { label, Icon } = DEVICES[key];
             return (
@@ -179,16 +204,20 @@ export function BrowserPanel({ b }: { b: Browser }) {
               </button>
             );
           })}
-        </div>
+        </div>}
       </div>
 
       {/* Page */}
       <div ref={stage} className="relative flex min-h-0 flex-1 items-start justify-center overflow-hidden bg-black/20">
         {!tab ? (
           <div className="m-auto max-w-xs p-6 text-center text-xs text-[hsl(var(--fg-dim))]">
-            <Globe className="mx-auto mb-2 h-6 w-6 opacity-60" />
-            Pages the assistant visits open here as tabs. Click any link in the chat, or type an address above.
+            {learn ? <BookOpen className="mx-auto mb-2 h-6 w-6 opacity-60" /> : <Globe className="mx-auto mb-2 h-6 w-6 opacity-60" />}
+            {learn
+              ? "Type a topic or an address above, or ask in the chat where to start. Pages open here, and the assistant reads along with you."
+              : "Pages the assistant visits open here as tabs. Click any link in the chat, or type an address above."}
           </div>
+        ) : learn && (learn.reader || tab.embeddable === false || isVideoUrl(tab.url)) ? (
+          learn.renderReader(tab)
         ) : tab.embeddable === null ? (
           <p className="m-auto text-xs text-[hsl(var(--fg-dim))]">Checking {tab.url}…</p>
         ) : tab.embeddable === false ? (

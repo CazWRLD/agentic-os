@@ -3,8 +3,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp, CalendarCheck, Check, CheckCircle2, ChevronRight, CircleDashed, CircleSlash, Film, Globe, ImagePlus, Inbox, Loader2, Mic, Orbit, ListChecks, PanelLeftClose, PanelLeftOpen,
-  PanelRightClose, PanelRightOpen, Plus, Search, Sparkles, Square, Trash2, Volume2, VolumeX, Wrench, X,
+  PanelRightClose, PanelRightOpen, Plus, Search, Sparkles, Square, Trash2, Volume2, VolumeX, Wrench, X, GraduationCap, BookOpen,
 } from "lucide-react";
+import { useSearchParams } from "next/navigation";
+import { useLearning, hostOf } from "./use-learning";
+import { LearnBar, LearnEmpty, LiveThoughts, ReaderView, SaveNoteButton } from "./learn-station";
+import { useWatch } from "./use-watch";
 import { findSkills, type FindableSkill } from "@/lib/skill-finder";
 import { isHousekeeping, isPlanStep, planFrom, planProgress, stepDetail, stepDoing, stepLabel, type PlanItem } from "@/lib/chat-steps";
 import { Markdown } from "./markdown";
@@ -47,10 +51,16 @@ type Attachment = { key: string; name: string; kind: "image" | "video"; preview:
 const ATTACH_NOTE = "(Open the attached files from the paths above with your tools, vision for images, before you answer.)";
 const ATTACH_RE = /^\[Attached (image|video) #([\w-]+): (.+)\]$/;
 const SLASH_COMMANDS = [{ cmd: "/new", what: "Start a fresh chat" }];
+/** Learning Station messages note the page that was open: "[Reading: https://…]". */
+const READING_RE = /^\[Reading: (https?:\/\/\S+)\]$/;
 
 export function ChatApp({ token, agent, skills = [] }: { token: string; agent: string; skills?: FindableSkill[] }) {
   const auth = useMemo(() => ({ authorization: `Bearer ${token}` }), [token]);
   const browser = useBrowser(token);
+  const activeUrl = browser.tabs.find((t) => t.id === browser.active)?.url ?? null;
+  // Learning Station: the assistant reads the page you have open, and notes go to Memory.
+  const learning = useLearning(token, activeUrl);
+  const params = useSearchParams();
   // Replies are read aloud in the assistant's voice; speakAt marks the reply this page is reading.
   const voice = useReplyVoice(token);
   const beginVoice = voice.begin;
@@ -80,6 +90,17 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   const box = useRef<HTMLTextAreaElement | null>(null);
   const rec = useRef<Rec | null>(null);
   const split = useRef<HTMLDivElement | null>(null);
+
+  // Learning Station: watch along (a video's transcript, or a screen you share) and share thoughts.
+  const watch = useWatch(token, {
+    videoUrl: () => (learning.page?.video ? learning.page.url : null),
+    videoAt: () => learning.videoAt.current,
+    title: () => learning.page?.data?.title ?? null,
+    speak: (t) => { if (!abort.current && !voice.speaking) voice.readAloud(t); },
+    busy: () => !!abort.current || voice.speaking,
+  });
+  const stopWatch = watch.stop;
+  useEffect(() => { if (!learning.on) stopWatch(); }, [learning.on, stopWatch]);
 
   // ---- threads -------------------------------------------------------------
 
@@ -203,9 +224,12 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     const ready = files.filter((a) => a.status === "ready");
     if (!typed && !ready.length) return;
     // Files go along as their path on this machine, so Hermes can open them with its own tools.
-    const text = ready.length
+    const base = ready.length
       ? [typed || (ready.length > 1 ? "What's in these?" : "What's in this?"), ...ready.map((a) => `[Attached ${a.kind} #${a.id}: ${a.path}]`), ATTACH_NOTE].join("\n")
       : typed;
+    // In the Learning Station the page you have open goes along, so the assistant reads what you read.
+    const learn = learning.on ? { url: activeUrl ?? undefined, at: learning.videoAt.current ?? undefined } : undefined;
+    const text = learn?.url ? `${base}\n[Reading: ${learn.url}]` : base;
     setAttachments([]);
     setDropHint(false);
 
@@ -224,7 +248,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       const r = await fetch("/api/chat", {
         method: "POST",
         headers: { ...auth, "content-type": "application/json" },
-        body: JSON.stringify({ text, thread_id: threadId ?? undefined }),
+        body: JSON.stringify({ text, thread_id: threadId ?? undefined, learn }),
         signal: ctl.signal,
       });
       if (!r.ok || !r.body) {
@@ -281,10 +305,50 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       setRunning(false);
       void loadThreads();
     }
-  }, [auth, running, threadId, apply, browser, loadThreads, openThread, beginVoice]);
+  }, [auth, running, threadId, apply, browser, loadThreads, openThread, beginVoice, learning, activeUrl]);
 
   const sendRef = useRef(send);
   sendRef.current = send;
+
+  // ---- Learning Station ------------------------------------------------------
+
+  const setLearnOn = learning.setOn;
+  const setBrowserOpen = browser.setOpen;
+  const openTab = browser.openUrl;
+  const enterLearn = useCallback((url?: string | null) => {
+    setLearnOn(true);
+    setBrowserOpen(true);
+    setPanelW((w) => Math.max(w, 55));
+    if (url) openTab(url, "you");
+  }, [setLearnOn, setBrowserOpen, openTab]);
+
+  // Opened from the sidebar or Ctrl K: /chat?learn=1 (optionally &url=…).
+  const learnParam = params.get("learn");
+  const learnHandled = useRef(false);
+  useEffect(() => {
+    if (!learnParam) { learnHandled.current = false; return; }
+    if (learnHandled.current) return;
+    learnHandled.current = true;
+    const here = new URL(window.location.href);
+    const url = here.searchParams.get("url");
+    here.searchParams.delete("learn");
+    here.searchParams.delete("url");
+    window.history.replaceState(null, "", here);
+    enterLearn(url);
+  }, [learnParam, enterLearn]);
+
+  // Remembered from last time: the station keeps the browser panel open.
+  useEffect(() => { if (learning.on) setBrowserOpen(true); }, [learning.on, setBrowserOpen]);
+
+  /** A passage from the Reader: send it with a prompt, or put it in the box to ask your own question. */
+  const askAbout = useCallback((quote: string, prompt?: string) => {
+    const q = quote.split("\n").map((l) => `> ${l}`).join("\n");
+    if (prompt) { void sendRef.current(`${q}\n\n${prompt}`); return; }
+    setInput(`${q}\n\n`);
+    setTimeout(() => { const el = box.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 0);
+  }, []);
+
+  const noteTitle = learning.page?.data?.title.replace(/\s+[-|–—]\s+[^-|–—]+$/, "") ?? (activeUrl ? hostOf(activeUrl) : "Learning");
 
   const stop = useCallback(() => abort.current?.abort(), []);
 
@@ -501,6 +565,13 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               {voice.enabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
               <span className="hidden text-[11px] sm:inline">{voice.enabled ? "Voice on" : "Voice off"}</span>
             </button>
+            <button type="button" onClick={() => (learning.on ? learning.setOn(false) : enterLearn())} aria-pressed={learning.on}
+              title={learning.on ? "Leave the Learning Station" : `Learning Station: browse and learn with ${agent}`}
+              aria-label={learning.on ? "Leave the Learning Station" : "Open the Learning Station"}
+              className={`flex items-center gap-1 rounded-md px-1.5 py-1 hover:bg-[hsl(var(--border-default))]/40 ${learning.on ? "bg-[hsl(var(--accent-base)/0.12)] text-[hsl(var(--accent-base))]" : "text-[hsl(var(--fg-dim))]"}`}>
+              <GraduationCap className="h-4 w-4" />
+              <span className="hidden text-[11px] sm:inline">Learn</span>
+            </button>
             <button type="button" onClick={() => browser.setOpen(!browser.open)} title={browser.open ? "Hide browser panel" : "Show browser panel"}
               aria-label={browser.open ? "Hide browser panel" : "Show browser panel"} aria-pressed={browser.open}
               className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40">
@@ -508,14 +579,21 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               {browser.tabs.length > 0 && <span className="font-mono text-[10px]">{browser.tabs.length}</span>}
             </button>
           </header>
+          {learning.on && (
+            <LearnBar learning={learning} watch={watch} agent={agent} running={running} onPrompt={(p) => void send(p)}
+              onOpen={(u) => browser.openUrl(u, "you")} onExit={() => learning.setOn(false)} />
+          )}
 
           <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
             <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 py-6">
-              {turns.length === 0 && <Empty agent={agent} onPick={(s) => void send(s)} />}
+              {turns.length === 0 && (learning.on
+                ? <LearnEmpty agent={agent} onPick={(s) => void send(s)} onTopic={(t) => { learning.setTopic(t); browser.openUrl(t, "you"); }} />
+                : <Empty agent={agent} onPick={(s) => void send(s)} onLearn={() => enterLearn()} />)}
               {turns.map((t, i) =>
                 t.role === "user"
-                  ? <UserBubble key={i} text={t.content} token={token} />
-                  : <AssistantBlock key={i} turn={t} live={running && i === turns.length - 1} agent={agent} onLink={openLink} onSpeak={voice.readAloud} />,
+                  ? <UserBubble key={i} text={t.content} token={token} onLink={openLink} />
+                  : <AssistantBlock key={i} turn={t} live={running && i === turns.length - 1} agent={agent} onLink={openLink} onSpeak={voice.readAloud}
+                      onSave={learning.on ? (text) => learning.save(`Notes: ${noteTitle}`, text) : undefined} />,
               )}
               {error && <p className="rounded-md border border-[hsl(var(--status-err)/0.3)] bg-[hsl(var(--status-err-dim))] px-3 py-2 text-xs text-[hsl(var(--status-err))]">{error}</p>}
             </div>
@@ -535,6 +613,10 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               </button>
             )}
 
+            {learning.on && (
+              <LiveThoughts watch={watch} agent={agent} onSeek={(t) => learning.seekRef.current?.(t)}
+                onAsk={(t) => { setInput(`About your thought: "${t}"\n\n`); setTimeout(() => box.current?.focus(), 0); }} />
+            )}
             {running && <NowBar turn={turns[turns.length - 1]} agent={agent} onStop={() => { stop(); voice.stop(); }} />}
             {!running && voice.speaking && (
               <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2.5 rounded-xl border border-[hsl(var(--accent-base)/0.35)] bg-[hsl(var(--bg-page))] px-3 py-2 text-xs shadow-lg" aria-live="polite">
@@ -642,7 +724,11 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
             <div role="separator" aria-orientation="vertical" aria-label="Resize browser panel" onPointerDown={startDrag}
               className="hidden w-1 shrink-0 cursor-col-resize bg-[hsl(var(--border-default))] hover:bg-[hsl(var(--accent-base)/0.5)] md:block" />
             <div className="fixed inset-0 z-40 md:static md:z-auto md:min-w-0" style={{ flexBasis: `${panelW}%` }}>
-              <BrowserPanel b={browser} />
+              <BrowserPanel b={browser} learn={learning.on ? {
+                reader: learning.reader,
+                setReader: learning.setReader,
+                renderReader: (tab) => <ReaderView learning={learning} tab={tab} onLink={(u) => browser.navigate(tab.id, u)} onAsk={askAbout} />,
+              } : undefined} />
             </div>
           </>
         )}
@@ -653,7 +739,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
 
 // ---- pieces ------------------------------------------------------------------
 
-function Empty({ agent, onPick }: { agent: string; onPick: (s: string) => void }) {
+function Empty({ agent, onPick, onLearn }: { agent: string; onPick: (s: string) => void; onLearn: () => void }) {
   const picks: { icon: typeof Globe; title: string; prompt: string }[] = [
     { icon: CalendarCheck, title: "Plan my day", prompt: "What's on my plate today?" },
     { icon: Globe, title: "Check a page", prompt: "Pull up localhost:3000 and tell me what you see" },
@@ -681,6 +767,14 @@ function Empty({ agent, onPick }: { agent: string; onPick: (s: string) => void }
           </button>
         ))}
       </div>
+      <button type="button" onClick={onLearn}
+        className="group mx-auto mt-2 flex w-full max-w-xl items-center gap-3 rounded-xl border border-[hsl(var(--accent-base)/0.3)] bg-[hsl(var(--accent-base)/0.05)] p-3 text-left transition-colors hover:bg-[hsl(var(--accent-base)/0.10)]">
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[hsl(var(--accent-base)/0.15)] text-[hsl(var(--accent-base))]"><GraduationCap className="h-4 w-4" /></span>
+        <span className="min-w-0">
+          <span className="block text-sm font-medium text-[hsl(var(--fg-primary))]">Learning Station</span>
+          <span className="block text-xs text-[hsl(var(--fg-dim))]">Browse the web side by side with {agent}. Ask about any page, get quizzed, keep notes.</span>
+        </span>
+      </button>
     </div>
   );
 }
@@ -695,13 +789,22 @@ function AgentMark({ size = "sm" }: { size?: "sm" | "lg" }) {
   );
 }
 
-function UserBubble({ text, token }: { text: string; token: string }) {
+function UserBubble({ text, token, onLink }: { text: string; token: string; onLink: (u: string) => void }) {
   // Attached files travel as "[Attached image #id: path]" lines; show them as thumbnails instead.
   const lines = text.split("\n");
   const files = lines.map((l) => ATTACH_RE.exec(l)).filter((m): m is RegExpExecArray => !!m);
-  const body = files.length ? lines.filter((l) => !ATTACH_RE.test(l) && l !== ATTACH_NOTE).join("\n").trim() : text;
+  // Learning Station: "[Reading: url]" becomes a chip, and "> " lines are a highlighted passage.
+  const reading = lines.map((l) => READING_RE.exec(l)?.[1]).find(Boolean);
+  const rest = lines.filter((l) => !ATTACH_RE.test(l) && l !== ATTACH_NOTE && !READING_RE.test(l));
+  const quote = rest.filter((l) => l.startsWith("> ") || l === ">").map((l) => l.slice(2)).join("\n").trim();
+  const body = (quote ? rest.filter((l) => !(l.startsWith("> ") || l === ">")) : rest).join("\n").trim();
   return (
     <div className="flex flex-col items-end gap-1.5">
+      {quote && (
+        <blockquote className="max-w-[85%] whitespace-pre-wrap rounded-xl border-l-2 border-[hsl(var(--accent-base)/0.6)] bg-[hsl(var(--bg-elevated))] px-3 py-1.5 text-xs italic text-[hsl(var(--fg-secondary))]">
+          <span className="line-clamp-6">{quote}</span>
+        </blockquote>
+      )}
       {files.length > 0 && (
         <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
           {files.map(([, kind, id, path]) => (
@@ -716,11 +819,21 @@ function UserBubble({ text, token }: { text: string; token: string }) {
         </div>
       )}
       {body && <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-[hsl(var(--accent-base)/0.10)] px-3.5 py-2 text-sm text-[hsl(var(--fg-primary))]">{body}</div>}
+      {reading && (
+        <button type="button" onClick={() => onLink(reading)} title={`Reading ${reading}. Click to open it.`}
+          className="dense flex max-w-[85%] items-center gap-1 rounded-full px-2 py-0.5 text-[10px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
+          <BookOpen className="h-3 w-3 shrink-0" /><span className="truncate">while reading {hostOf(reading)}</span>
+        </button>
+      )}
     </div>
   );
 }
 
-function AssistantBlock({ turn, live, agent, onLink, onSpeak }: { turn: AssistantTurn; live: boolean; agent: string; onLink: (u: string) => void; onSpeak?: (text: string) => void }) {
+function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave }: {
+  turn: AssistantTurn; live: boolean; agent: string; onLink: (u: string) => void; onSpeak?: (text: string) => void;
+  /** Learning Station: keep this reply as a note in Memory. */
+  onSave?: (text: string) => Promise<void>;
+}) {
   // A saved turn still marked streaming that this page isn't reading was cut off (Console restart, closed tab).
   const streaming = turn.status === "streaming" && live;
   const cutOff = turn.status === "streaming" && !live;
@@ -755,11 +868,18 @@ function AssistantBlock({ turn, live, agent, onLink, onSpeak }: { turn: Assistan
         </p>
       )}
       {streaming && lastIsText && <span aria-hidden className="h-3 w-1.5 animate-pulse bg-[hsl(var(--accent-base))]" />}
-      {!streaming && onSpeak && lastIsText && (
-        <button type="button" onClick={() => onSpeak(turn.parts.flatMap((p) => (p.kind === "text" ? [p.text] : [])).join("\n\n"))}
-          className="dense flex w-fit items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
-          <Volume2 className="h-3 w-3" /> Read aloud
-        </button>
+      {!streaming && lastIsText && (onSpeak || onSave) && (
+        <div className="flex items-center gap-1">
+          {onSpeak && (
+            <button type="button" onClick={() => onSpeak(turn.parts.flatMap((p) => (p.kind === "text" ? [p.text] : [])).join("\n\n"))}
+              className="dense flex w-fit items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
+              <Volume2 className="h-3 w-3" /> Read aloud
+            </button>
+          )}
+          {onSave && (
+            <SaveNoteButton text={turn.parts.flatMap((p) => (p.kind === "text" ? [p.text] : [])).join("\n\n")} title="" onSave={(_, t) => onSave(t)} />
+          )}
+        </div>
       )}
       {cutOff && <p className="text-xs text-[hsl(var(--fg-dim))]">This turn was cut off before it finished.</p>}
       {turn.status === "stopped" && <p className="text-xs text-[hsl(var(--fg-dim))]">Stopped.</p>}

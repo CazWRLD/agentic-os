@@ -31,6 +31,7 @@ import {
   CornerDownLeft,
   Clapperboard,
   Zap,
+  GraduationCap,
 } from "lucide-react";
 import { findSkills, findTasks, runSkillPrompt } from "@/lib/skill-finder";
 import { cn } from "@/lib/cn";
@@ -45,6 +46,7 @@ const groups: { name: string; items: NavItem[] }[] = [
       { href: "/", label: "Brain", icon: Orbit, keywords: "home ask command" },
       { href: "/today", label: "Today", icon: LayoutDashboard, keywords: "dashboard standup" },
       { href: "/chat", label: "Chat", icon: MessageSquare, keywords: "talk celeste hermes" },
+      { href: "/chat?learn=1", label: "Learn", icon: GraduationCap, keywords: "learning station study browse web read quiz notes together internet" },
       { href: "/inbox", label: "Inbox", icon: Mail, keywords: "email gmail" },
     ],
   },
