@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { validateToken } from "@/lib/auth";
 import { hermes } from "@/lib/hermes";
 import { getConfig } from "@/lib/config";
+import { forPrompt, pageText } from "@/lib/page-text";
 import {
   historyFor, newThreadId, readThread, saveThread, titleFrom,
   type ChatPart, type ChatStep, type ChatThread, type ChatTurn,
@@ -25,9 +26,10 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(req: NextRequest) {
   if (!validateToken(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  const body = (await req.json().catch(() => ({}))) as { text?: string; thread_id?: string };
+  const body = (await req.json().catch(() => ({}))) as { text?: string; thread_id?: string; learn?: { url?: string } };
   const text = body.text?.trim();
   if (!text) return NextResponse.json({ error: "empty" }, { status: 400 });
+  const learning = body.learn ? await learningContext(body.learn.url) : "";
 
   let thread: ChatThread | null = body.thread_id ? readThread(body.thread_id) : null;
   if (body.thread_id && !thread) return NextResponse.json({ error: "thread not found" }, { status: 404 });
@@ -87,7 +89,8 @@ export async function POST(req: NextRequest) {
             "So whenever a request has two or more separate parts, or will take more than a couple of tool calls, your FIRST tool call is todo_list " +
             "with one plain-language item per part (under ten words each, no jargon). Work through the items one at a time: set an item " +
             "in_progress before you start it and completed as soon as it is done, so the checklist ticks off as you go. " +
-            "Skip the plan only for a quick question or a single action.",
+            "Skip the plan only for a quick question or a single action." +
+            learning,
         });
         runId = run.run_id;
         send({ type: "start", run_id: runId });
@@ -146,4 +149,30 @@ export async function POST(req: NextRequest) {
   return new Response(stream, {
     headers: { "content-type": "application/x-ndjson", "cache-control": "no-cache", "x-content-type-options": "nosniff" },
   });
+}
+
+/**
+ * Learning Station: the user and the assistant browse and learn together.
+ * The page open in the browser panel goes along as context, so the assistant
+ * reads what the user is reading.
+ */
+async function learningContext(url?: string): Promise<string> {
+  let s =
+    "\n\nLEARNING STATION is on: the user is browsing the web beside this chat to learn something, with you as their study partner. " +
+    "Teach like a sharp tutor: plain words first, then the detail; tie new ideas to what they already said; use short examples. " +
+    "When they ask you to quiz them, ask ONE question at a time (multiple choice or short answer), wait for their answer, say whether it's right and why, then ask the next; " +
+    "keep score and finish after about five questions with what to review. " +
+    "When a good next page would help, give its full https link: links open as tabs in the browser beside the chat. " +
+    "The user saves notes to their Memory from the station, so when they ask for notes, write clean markdown notes they can keep. " +
+    "Lines that start with \"> \" in their message are text they highlighted on the page.";
+  if (!url) return `${s}\nNo page is open yet: help them pick where to start and give links.`;
+  try {
+    const p = await pageText(url);
+    s += `\n\nThe page open beside the chat right now: "${p.title}" (${p.url}). ` +
+      "Its text is below, so you don't need to fetch it again; use your browser tools only to go deeper or follow links. " +
+      `"This page" means this one.\n<page>\n${forPrompt(p)}\n</page>`;
+  } catch (e) {
+    s += `\n\nThe page open beside the chat right now is ${url}, but the Console couldn't read it (${(e as Error).message}). Open it with your browser tools if you need its text.`;
+  }
+  return s;
 }
