@@ -53,6 +53,7 @@ APP_DIR = Path.home() / ".hermes" / "agentic-os"
 LOG_DIR = APP_DIR / "logs"
 ICON = APP_DIR / "agentic-os.ico"
 SPLASH = Path(__file__).resolve().parent / "app" / "starting.html"
+ORB = Path(__file__).resolve().parent / "orb.py"  # the floating orb's window controller
 JOBS_DIR = APP_DIR / "requests"          # the Console drops Update/Restart Celeste requests here
 JOB_FILE = APP_DIR / "hermes-job.json"   # progress of the current or last job, read by Settings
 HEARTBEAT = APP_DIR / "tray-heartbeat.json"
@@ -277,12 +278,13 @@ user32.FindWindowW.restype = wt.HWND
 user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 
 
-def find_app_window() -> int | None:
-    """The Console's app window: a Chromium window whose title ends in 'Agentic OS' (browser tabs add the browser name)."""
+def find_app_window(include_hidden: bool = False) -> int | None:
+    """The Console's app window: a Chromium window whose title ends in 'Agentic OS' (browser tabs add the browser name).
+    include_hidden also finds it while it is folded into the orb (scripts/orb.py takes it off the taskbar)."""
     found: list[int] = []
 
     def cb(hwnd, _):
-        if not user32.IsWindowVisible(hwnd):
+        if not include_hidden and not user32.IsWindowVisible(hwnd):
             return True
         cls = ctypes.create_unicode_buffer(64)
         user32.GetClassNameW(hwnd, cls, 64)
@@ -503,6 +505,7 @@ class App:
         self.job_active = False
         self.job: dict = {}
         self.last_hermes_check = 0.0
+        self.orb_proc: subprocess.Popen | None = None
 
     # ---- persistence and status
 
@@ -557,6 +560,8 @@ class App:
         if hwnd:
             focus_window(hwnd)
             return
+        if find_app_window(include_hidden=True) and self.orb_cmd({"cmd": "restore"}):
+            return  # folded into the orb: unfold it rather than open a second window
         if self.console_healthy():
             sc.open_app_window(self.url)
         else:
@@ -565,6 +570,48 @@ class App:
     def open_splash(self) -> None:
         q = f"?url={self.url}&status={file_url(self.status_file)}&logs={file_url(LOG_DIR)}"
         sc.open_app_window(file_url(SPLASH) + q)
+
+    # ---- the floating orb (scripts/orb.py)
+
+    def orb_prefs(self) -> dict:
+        try:
+            return json.loads((APP_DIR / "orb.json").read_text(encoding="utf8"))
+        except Exception:
+            return {}
+
+    def ensure_orb(self) -> None:
+        """Keep the orb's controller running beside the app (it is single-instance per port)."""
+        if not ORB.exists() or (self.orb_proc and self.orb_proc.poll() is None):
+            return
+        pyw = Path(sys.executable).with_name("pythonw.exe")
+        try:
+            self.orb_proc = subprocess.Popen([str(pyw if pyw.exists() else sys.executable), str(ORB), "--port", str(self.port)],
+                                             cwd=str(REPO), creationflags=NO_WINDOW)
+            log.info("orb controller started (pid %s)", self.orb_proc.pid)
+        except Exception:
+            log.exception("could not start the orb")
+
+    def stop_orb(self) -> None:
+        hwnd = user32.FindWindowW(f"AgenticOSOrb-{self.port}", None)
+        if hwnd:
+            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)  # lets it put the OS window back first
+        if self.orb_proc and self.orb_proc.poll() is None:
+            try:
+                self.orb_proc.wait(4)
+            except subprocess.TimeoutExpired:
+                self.orb_proc.kill()
+
+    def orb_cmd(self, body: dict) -> bool:
+        """Send the orb controller a command (same shape the /orb page uses)."""
+        try:
+            port = json.loads((APP_DIR / f"orb-{self.port}.json").read_text(encoding="utf8"))["port"]
+            token = (APP_DIR / "token").read_text(encoding="utf8").strip()
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/cmd", data=json.dumps(body).encode(), method="POST",
+                                         headers={"content-type": "application/json", "x-aos-token": token})
+            with urllib.request.urlopen(req, timeout=4):
+                return True
+        except Exception:
+            return False
 
     # ---- console
 
@@ -1388,6 +1435,7 @@ class App:
             self.refresh_tray()
 
     def tick(self, n: int) -> None:
+        self.ensure_orb()
         if time.time() < self.paused_until or self.swapping:
             return
         # Console: a healthy server on the port counts, ours or not (manual restarts are adopted).
@@ -1446,7 +1494,8 @@ class App:
                 else:
                     self.start_gateway()
             self.ensure_console()
-            if not self.background and self.status["console"] == "running" and not find_app_window():
+            self.ensure_orb()
+            if not self.background and self.status["console"] == "running" and not find_app_window(include_hidden=True):
                 sc.open_app_window(self.url)
             self.check_model()
         except Exception:
@@ -1499,12 +1548,18 @@ class App:
         elif cmd == "pause":
             self.paused_until = 0 if time.time() < self.paused_until else time.time() + 3600
             self.set_status("Auto-restart paused for an hour." if self.paused_until else "Auto-restart back on.")
+        elif cmd == "orb":
+            on = not self.orb_prefs().get("enabled", True)
+            if not self.orb_cmd({"cmd": "prefs", "prefs": {"enabled": on}}):
+                self.ensure_orb()
+            self.set_status("The orb is on: minimize Agentic OS to fold it in." if on else "The orb is off.")
         elif cmd == "autostart":
             set_autostart(not autostart_enabled())
             self.set_status("Starts with Windows." if autostart_enabled() else "Won't start with Windows.")
 
     def shutdown(self, everything: bool) -> None:
         log.info("quitting (everything=%s)", everything)
+        self.stop_orb()
         self.stop_console()
         if everything:
             sc.free_port("gateway", self.gw_port)
@@ -1525,6 +1580,7 @@ class App:
             ("Restart Console", "restart_console", 0),
             ("Restart Celeste (Hermes)", "restart_gateway" if self.gateway_on and not self.job_active else None, 0),
             ("Update Celeste (Hermes)", "update_hermes" if self.gateway_on and not self.job_active else None, 0),
+            ("Celeste orb (Ctrl+Alt+C folds the OS in)", "orb", MF_CHECKED if self.orb_prefs().get("enabled", True) else 0),
             ("Pause auto-restart for an hour", "pause", MF_CHECKED if paused else 0),
             ("Start with Windows", "autostart", MF_CHECKED if autostart_enabled() else 0),
             ("Open logs", "logs", 0),

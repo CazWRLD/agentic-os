@@ -8,6 +8,8 @@ import { ThemeProvider } from "@/components/theme-provider";
 import { VoiceDock } from "@/components/voice/voice-dock";
 import { TaskNotifier } from "@/components/task-notifier";
 import { Autocorrect } from "@/components/autocorrect/autocorrect";
+import { ChromeGate } from "@/components/chrome-gate";
+import { OrbBridge } from "@/components/orb/orb-bridge";
 import { getOrCreateToken } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
 import { profileSkills } from "@/lib/hermes-profile";
@@ -26,7 +28,9 @@ const mono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Console — Agentic OS",
+  // The desktop app and the orb find the OS window by this title ending in "Agentic OS";
+  // a side-by-side preview sets AOS_WINDOW_TITLE so it is never mistaken for the live one.
+  title: process.env.AOS_WINDOW_TITLE || "Console — Agentic OS",
   description: "Your AI C-suite. On your machine. Yours to keep.",
   applicationName: "Agentic OS",
   appleWebApp: { capable: true, title: "Agentic OS", statusBarStyle: "black-translucent" },
@@ -47,17 +51,18 @@ export default function RootLayout({
     >
       <body className="min-h-screen antialiased font-sans">
         <ThemeProvider>
-          <div className="flex min-h-screen flex-col md:flex-row">
-            <Nav token={getOrCreateToken()} agent={getConfig().agent_name || "Celeste"} skills={profileSkills().map(({ name, suite, description }) => ({ name, suite, description: description.slice(0, 140) }))} />
-            <main className="flex-1 overflow-x-hidden flex flex-col">
-              <TopBar agent={getConfig().agent_name || "Celeste"} />
-              <SystemBanner />
-              <div className="flex-1">{children}</div>
-            </main>
-          </div>
-          <VoiceDock token={getOrCreateToken()} agent={getConfig().agent_name || "Celeste"} />
-          <TaskNotifier token={getOrCreateToken()} agent={getConfig().agent_name || "Celeste"} />
-          <Autocorrect agent={getConfig().agent_name || "Celeste"} />
+          <ChromeGate
+            nav={<Nav token={getOrCreateToken()} agent={getConfig().agent_name || "Celeste"} skills={profileSkills().map(({ name, suite, description }) => ({ name, suite, description: description.slice(0, 140) }))} />}
+            top={<><TopBar agent={getConfig().agent_name || "Celeste"} token={getOrCreateToken()} /><SystemBanner /></>}
+            docks={<>
+              <VoiceDock token={getOrCreateToken()} agent={getConfig().agent_name || "Celeste"} />
+              <TaskNotifier token={getOrCreateToken()} agent={getConfig().agent_name || "Celeste"} />
+              <Autocorrect agent={getConfig().agent_name || "Celeste"} />
+              <OrbBridge />
+            </>}
+          >
+            {children}
+          </ChromeGate>
         </ThemeProvider>
       </body>
     </html>

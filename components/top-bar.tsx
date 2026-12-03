@@ -3,6 +3,7 @@ import { usePathname } from "next/navigation";
 import Link from "next/link";
 import { ChevronRight, MessageSquare, Search } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { FoldToOrb } from "@/components/orb/orb-bridge";
 
 const SEGMENT_LABELS: Record<string, string> = {
   skills: "Skills",
@@ -27,7 +28,7 @@ function humanize(seg: string): string {
   return decodeURIComponent(seg).replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-export function TopBar({ agent = "Celeste" }: { agent?: string }) {
+export function TopBar({ agent = "Celeste", token }: { agent?: string; token?: string }) {
   const path = usePathname();
   const segments = path.split("/").filter(Boolean);
   const trail = segments.length === 0 ? ["Brain"] : segments.map(humanize);
@@ -82,6 +83,7 @@ export function TopBar({ agent = "Celeste" }: { agent?: string }) {
             Ask {agent}
           </Link>
         )}
+        {token && <FoldToOrb token={token} agent={agent} />}
         <span className="ml-1 font-mono text-[10px] text-[hsl(var(--fg-dim))]">
           {new Date().toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}
         </span>

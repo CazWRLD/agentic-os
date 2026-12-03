@@ -20,7 +20,7 @@ Apply these rules in:
 
 ## Don't
 
-- Chat UI lives only in the voice dock (`components/voice/voice-dock.tsx`) and the Chat page (`app/chat`, `components/chat/`). Both are windows onto Hermes: the Console never calls a model or runs tools itself. Don't add chat UI anywhere else.
+- Chat UI lives only in the voice dock (`components/voice/voice-dock.tsx`), the Chat page (`app/chat`, `components/chat/`) and the floating orb (`app/orb`, `components/orb/`, window driven by `scripts/orb.py`). All are windows onto Hermes: the Console never calls a model or runs tools itself. Don't add chat UI anywhere else.
 - Don't introduce paid search APIs (Tavily / Perplexity / Bing) — use the `ddgr` → `gogcli` → browser cascade in `lib/search.ts`
 - Don't add paid-tier feature flags — Kodax features live in a separate private repo
 - Don't push to git remote unless the user asks

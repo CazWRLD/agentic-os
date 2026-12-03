@@ -100,7 +100,7 @@ Don't add new Hermes mutation paths in the Next.js app. Add a bridge skill inste
 
 ## Don't do
 
-- Chat lives in two places only: the voice dock (`components/voice/voice-dock.tsx`, one turn via `/api/brain/ask`, saved into the same chat thread as the Chat page through `lib/current-chat.ts`) and the Chat page (`app/chat`, `components/chat/`). The Chat page streams Hermes runs through `/api/chat` (`/v1/runs` events), shows each tool call as a step, and keeps its threads in `~/.hermes/agentic-os/chats/`. It is a window onto Hermes, not a second agent: no model calls, tool execution or memory of its own in the Console. Don't add chat UI anywhere else.
+- Chat lives in three places only: the floating orb (`app/orb`, `components/orb/`, the quick ask box in the desktop app's always-on-top orb, same `/api/brain/ask` turn and chat thread as the voice dock; its window is driven by `scripts/orb.py`), the voice dock (`components/voice/voice-dock.tsx`, one turn via `/api/brain/ask`, saved into the same chat thread as the Chat page through `lib/current-chat.ts`) and the Chat page (`app/chat`, `components/chat/`). The Chat page streams Hermes runs through `/api/chat` (`/v1/runs` events), shows each tool call as a step, and keeps its threads in `~/.hermes/agentic-os/chats/`. It is a window onto Hermes, not a second agent: no model calls, tool execution or memory of its own in the Console. Don't add chat UI anywhere else.
 - Don't add paid-tier feature flags or upsell prompts in the OSS code. Kodax features live in a separate private repo.
 - Don't run `git push` from any tool unless the user explicitly asks.
 - Don't introduce paid search APIs (Tavily, Perplexity, Bing). The ddgr/gogcli/browser cascade is a deliberate differentiator.

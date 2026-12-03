@@ -6,6 +6,7 @@ import { ChevronDown, Crosshair, Square, Volume2, VolumeX, X } from "lucide-reac
 import type { Brain, BrainNode, BrainType } from "@/lib/brain";
 import { speakableFromHtml, useVoice } from "@/components/voice/use-voice";
 import { SessionCards } from "@/components/brain/session-cards";
+import { Ring, modelLabel, themeForModel } from "@/components/orb/ring";
 import { setBrainPanel } from "@/lib/brain-panel";
 import { BRAIN_PREFS_EVENT, BRAIN_THEMES, loadBrainPrefs } from "@/lib/brain-prefs";
 
@@ -53,14 +54,6 @@ function resolveFocus(f: string, nodes: BrainNode[]): string | null {
     ?? nodes.find((n) => n.title.toLowerCase() === base.replace(/[-_]/g, " "))?.id ?? null;
 }
 
-/** Each brain gets its own skin: index into THEMES by model family. */
-function themeForModel(model: string): number {
-  const m = model.toLowerCase();
-  if (m.includes("fable")) return 1;
-  if (m.includes("grok") || m.includes("gemini")) return 2;
-  if (m.includes("sonnet") || m.includes("haiku") || m.includes("gpt")) return 3;
-  return 0;
-}
 
 const idOf = (e: string | SimNode) => (typeof e === "string" ? e : e.id);
 const mono = "font-[family-name:var(--font-mono)]";
@@ -466,14 +459,7 @@ export function BrainView({
     : liveState !== "idle" ? liveState.toUpperCase()
     : td.status === "running" ? "WORKING" : build.status === "running" ? "BUILDING" : coding ? "CODING" : caption ? "REPORTING" : "IDLE";
   const rawModel = live.model ?? brain.model ?? "no model";
-  // Ollama tags look like "qwen3.5:9b-64k" or "huihui_ai/qwen3.5-abliterated:9b-64k"; cloud ids don't carry a ":size".
-  const localBrain = /^[\w./-]+:[\w.]+(-64k)?$/i.test(rawModel);
-  const uncensored = /abliterat|uncensor/i.test(rawModel);
-  const modelLabel = localBrain
-    ? `${rawModel.replace(/-64k$/i, "").replace(/^[\w-]+\//, "").replace(/-abliterated/i, "").replace(":", " ").toUpperCase()} · LOCAL${uncensored ? " · UNCENSORED" : ""}`
-    : /^abliterated-model/i.test(rawModel)
-      ? `${{ "abliterated-model-large-flash": "DEEPSEEK V4.1 FLASH", "abliterated-model-large-v2": "GLM-5.3" }[rawModel.toLowerCase()] ?? "ABLITERATED"} · UNCENSORED`
-      : rawModel.replace(/^[a-z-]+\//, "").replace(/^claude-/, "").replace(/-(\d)-(\d)$/, " $1.$2").toUpperCase();
+  const modelText = modelLabel(rawModel);
 
   const panel = "rounded-lg border border-white/[0.06] bg-[#0b0f14]/85 backdrop-blur-md";
   const label = `${mono} text-[10px] uppercase tracking-[0.18em] text-white/35`;
@@ -651,7 +637,7 @@ export function BrainView({
         <Ring accent={accent} glow={THEMES[theme].glow} name={brain.agent} active={ringState !== "IDLE"} />
         <div className="flex gap-1.5">
           <span className={`${mono} rounded-full border px-2 py-0.5 text-[9px] font-bold`} style={{ borderColor: accent, color: accent }}>● {ringState}</span>
-          <span className={`${mono} rounded-full border border-white/15 px-2 py-0.5 text-[9px] text-white/60`}>● {modelLabel}</span>
+          <span className={`${mono} rounded-full border border-white/15 px-2 py-0.5 text-[9px] text-white/60`}>● {modelText}</span>
           <button onClick={voice.toggle} title={voice.enabled ? `Mute ${brain.agent}` : `Let ${brain.agent} speak`}
             className={`${mono} inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[9px]`}
             style={voice.enabled ? { borderColor: accent, color: accent } : { borderColor: "rgba(255,255,255,0.15)", color: "rgba(255,255,255,0.4)" }}>
@@ -709,36 +695,6 @@ export function BrainView({
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-/** The assistant's HUD ring. Pure SVG + CSS animation; letters come from the configured agent name. */
-function Ring({ accent, glow, name, active }: { accent: string; glow: string; name: string; active: boolean }) {
-  // Strip dots/spaces first so a name saved as "C.E.L.E.S.T.E." doesn't render as "C...E...".
-  const letters = name.toUpperCase().replace(/[^A-Z0-9]/g, "").split("").join(".") + ".";
-  const ticks = Array.from({ length: 60 }, (_, i) => i);
-  return (
-    <div className="relative h-[136px] w-[136px]" style={{ filter: `drop-shadow(0 0 14px ${glow})` }}>
-      <svg viewBox="0 0 200 200" className="absolute inset-0 h-full w-full" style={{ animation: `spin ${active ? 8 : 24}s linear infinite` }}>
-        {ticks.map((i) => {
-          const a = (i / 60) * Math.PI * 2;
-          const r1 = 94, r2 = i % 5 === 0 ? 84 : 89;
-          // Rounded so server and browser print the same numbers (avoids a hydration mismatch).
-          const p = (n: number) => Math.round(n * 100) / 100;
-          return <line key={i} x1={p(100 + r1 * Math.cos(a))} y1={p(100 + r1 * Math.sin(a))} x2={p(100 + r2 * Math.cos(a))} y2={p(100 + r2 * Math.sin(a))} stroke={accent} strokeOpacity={0.7} strokeWidth={1.2} />;
-        })}
-      </svg>
-      <svg viewBox="0 0 200 200" className="absolute inset-0 h-full w-full" style={{ animation: `spin ${active ? 5 : 14}s linear infinite reverse` }}>
-        <circle cx="100" cy="100" r="76" fill="none" stroke={accent} strokeOpacity={0.25} strokeWidth="6" />
-        <circle cx="100" cy="100" r="76" fill="none" stroke="#f5b82e" strokeWidth="6" strokeDasharray="90 388" strokeLinecap="round" />
-        <circle cx="100" cy="100" r="76" fill="none" stroke={accent} strokeWidth="6" strokeDasharray="60 418" strokeDashoffset="-200" strokeLinecap="round" />
-      </svg>
-      <div className="absolute inset-[30%] flex items-center justify-center rounded-full"
-        style={{ background: `radial-gradient(circle, ${accent}55 0%, ${accent}22 55%, transparent 72%)`, border: `1.5px solid ${accent}`, animation: active ? "pulse 1.6s ease-in-out infinite" : undefined }}>
-        <span className="font-[family-name:var(--font-mono)] text-[9px] font-bold tracking-[0.2em]" style={{ color: "#d1fae5" }}>{letters}</span>
-      </div>
-      <style>{`@keyframes spin { to { transform: rotate(360deg) } } @keyframes pulse { 50% { opacity: .65 } }`}</style>
     </div>
   );
 }
