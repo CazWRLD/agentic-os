@@ -15,7 +15,7 @@ import { askNotify, runWatch, useRuns } from "@/lib/run-watch";
 /** A turn this page follows. `detached` means we stopped watching on purpose; the turn keeps going. */
 type Ctl = AbortController & { detached?: boolean };
 import { findSkills, type FindableSkill } from "@/lib/skill-finder";
-import { isHousekeeping, isPlanStep, planFrom, planProgress, stepDetail, stepDoing, stepLabel, type PlanItem } from "@/lib/chat-steps";
+import { isHousekeeping, isPlanStep, planFrom, planProgress, stepsByPlanItem, stepsSummary, stepFailed, stepDetail, stepDoing, stepLabel, type PlanItem } from "@/lib/chat-steps";
 import { Markdown } from "./markdown";
 import { BrowserPanel, useBrowser } from "./browser-panel";
 import { useReplyVoice } from "./use-reply-voice";
@@ -1076,7 +1076,11 @@ function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave }: {
   const allSteps = turn.parts.flatMap((p) => (p.kind === "step" ? [p.step] : []));
   const plan = planFrom(allSteps);
   // The plan card stands in for todo_list calls, and Hermes loading its own tool list is noise.
-  const groups = groupParts(turn.parts.filter((p) => p.kind !== "step" || !(isPlanStep(p.step) || isHousekeeping(p.step))));
+  // Tool calls made for a plan item fold under that item in the plan card.
+  const owner = plan ? stepsByPlanItem(allSteps) : new Map<ChatStep, string>();
+  const work = new Map<string, ChatStep[]>();
+  owner.forEach((id, s) => work.set(id, [...(work.get(id) ?? []), s]));
+  const groups = groupParts(turn.parts.filter((p) => p.kind !== "step" || !(isPlanStep(p.step) || isHousekeeping(p.step) || owner.has(p.step))));
   const runningStep = streaming ? [...allSteps].reverse().find((s) => s.status === "running") : undefined;
   const lastIsText = turn.parts[turn.parts.length - 1]?.kind === "text";
   return (
@@ -1085,15 +1089,13 @@ function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave }: {
         <AgentMark />
         <span className="text-xs font-medium text-[hsl(var(--fg-secondary))]">{agent}</span>
       </div>
-      {plan && <PlanCard plan={plan} live={streaming} />}
+      {plan && <PlanCard plan={plan} live={streaming} work={work} onLink={onLink} />}
       {groups.map((g) =>
         g.kind === "text"
           ? <Markdown key={g.at} text={g.text} onLink={onLink} />
           : (
             // A run of back-to-back tool calls reads as one list instead of a stack of cards.
-            <div key={g.at} className="dense divide-y divide-[hsl(var(--border-default))] overflow-hidden rounded-lg border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))]">
-              {g.steps.map((s, j) => <StepRow key={j} step={live ? s : { ...s, status: "done" }} onLink={onLink} />)}
-            </div>
+            <StepGroup key={g.at} steps={g.steps} live={live} streaming={streaming} onLink={onLink} />
           ),
       )}
       {streaming && !lastIsText && !runningStep && (
@@ -1123,18 +1125,51 @@ function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave }: {
   );
 }
 
+/**
+ * Tool calls outside the plan. While the turn runs they show as they happen;
+ * once it's done, a run of more than two folds into one line that opens on click.
+ */
+function StepGroup({ steps, live, streaming, onLink }: { steps: ChatStep[]; live: boolean; streaming: boolean; onLink: (u: string) => void }) {
+  const [open, setOpen] = useState<boolean | null>(null);
+  const shown = open ?? (streaming || steps.length <= 2);
+  const failed = steps.filter((s) => stepFailed(s)).length;
+  const fold = steps.length > 2;
+  return (
+    <div className="dense overflow-hidden rounded-lg border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))]">
+      {fold && (
+        <button type="button" onClick={() => setOpen(!shown)} aria-expanded={shown}
+          className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs hover:bg-[hsl(var(--border-default))]/25">
+          <ChevronRight className={`h-3 w-3 shrink-0 text-[hsl(var(--fg-dim))] transition-transform ${shown ? "rotate-90" : ""}`} />
+          {streaming ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[hsl(var(--accent-base))]" /> : <Wrench className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--fg-dim))]" />}
+          <span className="font-medium">{streaming ? "Working" : "Worked through the steps"}</span>
+          {failed > 0 && <span className="font-mono text-[10px] text-[hsl(var(--status-err))]">{failed} failed</span>}
+          <span className="ml-auto font-mono text-[10px] text-[hsl(var(--fg-dim))]">{stepsSummary(steps)}</span>
+        </button>
+      )}
+      {shown && (
+        <div className={`divide-y divide-[hsl(var(--border-default))] ${fold ? "border-t border-[hsl(var(--border-default))]" : ""}`}>
+          {steps.map((s, j) => <StepRow key={j} step={live ? s : { ...s, status: "done" }} onLink={onLink} />)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function StepRow({ step, onLink }: { step: ChatStep; onLink: (u: string) => void }) {
   const [open, setOpen] = useState(false);
   const running = step.status === "running";
   const url = URL_RE.exec(step.input ?? "")?.[0] ?? URL_RE.exec(step.output ?? "")?.[0];
   const secs = step.ended ? ((step.ended - step.started) / 1000).toFixed(1) : null;
   const summary = stepDetail(step);
+  const failed = stepFailed(step);
   return (
     <div className="text-xs">
       <div className="flex items-center gap-2 px-2.5 py-1.5">
         <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex min-w-0 flex-1 items-center gap-2 text-left">
           <ChevronRight className={`h-3 w-3 shrink-0 text-[hsl(var(--fg-dim))] transition-transform ${open ? "rotate-90" : ""}`} />
-          {running ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[hsl(var(--accent-base))]" /> : <Check className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--status-ok))]" />}
+          {running ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[hsl(var(--accent-base))]" />
+            : failed ? <X className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--status-err))]" />
+            : <Check className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--status-ok))]" />}
           <span className={`shrink-0 font-medium ${running ? "text-[hsl(var(--fg-primary))]" : ""}`}>{running ? `${stepDoing(step)}…` : stepLabel(step)}</span>
           {summary && <span className="min-w-0 truncate font-mono text-[11px] text-[hsl(var(--fg-dim))]">{summary}</span>}
         </button>
@@ -1142,7 +1177,7 @@ function StepRow({ step, onLink }: { step: ChatStep; onLink: (u: string) => void
           <button type="button" onClick={() => onLink(url)} title={`Open ${url} in the browser panel`} aria-label="Open in browser panel"
             className="shrink-0 rounded p-0.5 text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--accent-base))]"><Globe className="h-3.5 w-3.5" /></button>
         )}
-        <span className="shrink-0 font-mono text-[10px] text-[hsl(var(--fg-dim))]">{running ? "running" : secs ? `${secs}s` : "done"}</span>
+        <span className={`shrink-0 font-mono text-[10px] ${failed ? "text-[hsl(var(--status-err))]" : "text-[hsl(var(--fg-dim))]"}`}>{running ? "running" : failed ? `failed${secs ? ` · ${secs}s` : ""}` : secs ? `${secs}s` : "done"}</span>
       </div>
       {open && (
         <div className="space-y-2 border-t border-[hsl(var(--border-default))] px-2.5 py-2">
@@ -1246,24 +1281,41 @@ function NowBar({ turn, agent, onStop, onBackground }: { turn?: Turn; agent: str
 }
 
 /** The assistant's own task list, ticking off live (from its todo_list tool). */
-function PlanCard({ plan, live }: { plan: PlanItem[]; live: boolean }) {
+function PlanCard({ plan, live, work, onLink }: { plan: PlanItem[]; live: boolean; work: Map<string, ChatStep[]>; onLink: (u: string) => void }) {
   const { done, total } = planProgress(plan);
+  // Each item's tool calls stay folded; the item being worked on shows its calls while the turn runs.
+  const [opened, setOpened] = useState<Record<string, boolean>>({});
+  const withSteps = plan.filter((p) => (work.get(p.id) ?? []).length > 0);
+  const isOpen = (p: PlanItem) => opened[p.id] ?? (live && p.status === "in_progress");
+  const anyOpen = withSteps.some(isOpen);
   const finished = total > 0 && done === total;
   return (
     <div className="rounded-xl border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] p-3">
-      <div className="mb-2 flex items-center gap-2 text-xs">
+      <div className="dense mb-2 flex items-center gap-2 text-xs">
         <ListChecks className="h-3.5 w-3.5 text-[hsl(var(--accent-base))]" />
         <span className="font-medium">{finished ? "Plan done" : live ? "Working through the plan" : "Plan"}</span>
-        <span className="ml-auto font-mono text-[10px] text-[hsl(var(--fg-dim))]">{done} of {total} done</span>
+        {withSteps.length > 0 && (
+          <button type="button" onClick={() => setOpened(Object.fromEntries(withSteps.map((p) => [p.id, !anyOpen])))}
+            className="dense ml-auto rounded-md px-1.5 py-0.5 text-[11px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
+            {anyOpen ? "Hide steps" : "Show all steps"}
+          </button>
+        )}
+        <span className={`${withSteps.length ? "" : "ml-auto "}font-mono text-[10px] text-[hsl(var(--fg-dim))]`}>{done} of {total} done</span>
       </div>
       <div className="mb-2.5 h-1 overflow-hidden rounded-full bg-[hsl(var(--border-default))]">
         <div className="h-full rounded-full bg-[hsl(var(--accent-base))] transition-all duration-500" style={{ width: `${total ? (done / total) * 100 : 0}%` }} />
       </div>
-      <ol className="space-y-1.5">
+      <ol className="dense space-y-1.5">
         {plan.map((p) => {
           const doing = p.status === "in_progress";
+          const steps = work.get(p.id) ?? [];
+          const open = isOpen(p);
+          const failed = steps.filter((s) => stepFailed(s)).length;
+          const busy = live && steps.some((s) => s.status === "running");
           return (
-            <li key={p.id} className={`flex items-start gap-2.5 rounded-md px-1.5 py-1 text-[13px] leading-snug transition-colors ${doing && live ? "bg-[hsl(var(--accent-base)/0.10)]" : ""}`}>
+            <li key={p.id}>
+            <div onClick={steps.length ? () => setOpened((o) => ({ ...o, [p.id]: !open })) : undefined}
+              className={`flex items-start gap-2.5 rounded-md px-1.5 py-1 text-[13px] leading-snug transition-colors ${doing && live ? "bg-[hsl(var(--accent-base)/0.10)]" : ""} ${steps.length ? "cursor-pointer hover:bg-[hsl(var(--border-default))]/25" : ""}`}>
               <span className="mt-0.5 shrink-0">
                 {p.status === "completed" ? <CheckCircle2 className="h-4 w-4 text-[hsl(var(--fg-dim))]" />
                   : doing && live ? <Loader2 className="h-4 w-4 animate-spin text-[hsl(var(--accent-base))]" />
@@ -1277,6 +1329,22 @@ function PlanCard({ plan, live }: { plan: PlanItem[]; live: boolean }) {
               }>
                 {p.content}
               </span>
+              {steps.length > 0 && (
+                <button type="button" onClick={(e) => { e.stopPropagation(); setOpened((o) => ({ ...o, [p.id]: !open })); }} aria-expanded={open}
+                  title={open ? "Hide the steps for this item" : "Show the steps for this item"}
+                  className="ml-auto flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[10px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
+                  {busy && <Loader2 className="h-3 w-3 animate-spin text-[hsl(var(--accent-base))]" />}
+                  {failed > 0 && <span className="text-[hsl(var(--status-err))]">{failed} failed ·</span>}
+                  {stepsSummary(steps)}
+                  <ChevronRight className={`h-3 w-3 transition-transform ${open ? "rotate-90" : ""}`} />
+                </button>
+              )}
+            </div>
+            {open && steps.length > 0 && (
+              <div className="dense ml-8 mt-1 mb-1.5 divide-y divide-[hsl(var(--border-default))] overflow-hidden rounded-lg border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-page))]">
+                {steps.map((s, j) => <StepRow key={j} step={live ? s : { ...s, status: "done" }} onLink={onLink} />)}
+              </div>
+            )}
             </li>
           );
         })}
