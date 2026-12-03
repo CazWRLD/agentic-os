@@ -11,7 +11,7 @@
  * works on a task in one chat while you talk to it in another.
  */
 
-import { hermes } from "./hermes";
+import { hermes, type ApprovalChoice } from "./hermes";
 import {
   historyFor, newThreadId, readThread, saveThread, titleFrom,
   type ChatPart, type ChatStep, type ChatThread, type ChatTurn,
@@ -28,7 +28,14 @@ export type RunEvent =
   | { type: "step_done"; index: number; output?: string }
   | { type: "done"; usage?: { input_tokens: number; output_tokens: number } }
   | { type: "stopped" }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  | { type: "approval"; request_id?: string; command?: string; description?: string; choices: string[]; expires: number }
+  | { type: "approval_done"; request_id?: string; choice?: string };
+
+/** Hermes denies an unanswered approval after this long (tools/approval: 300 s). */
+const APPROVAL_WINDOW_MS = 300_000;
+
+export type PendingApproval = Extract<RunEvent, { type: "approval" }>;
 
 type Status = "running" | "done" | "stopped" | "error";
 
@@ -46,6 +53,8 @@ type Live = {
   turn: Extract<ChatTurn, { role: "assistant" }>;
   steps: ChatStep[];
   stopRequested: boolean;
+  /** A command waiting for the user's yes/no, if any. */
+  approval?: PendingApproval;
   /** The chat was deleted: stop, and don't save it back. */
   discarded?: boolean;
 };
@@ -168,6 +177,16 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
           steps[i].ended = Date.now();
           emit(live, { type: "step_done", index: i, output: ev.preview });
         }
+      } else if (ev.event === "approval.request") {
+        const a: PendingApproval = {
+          type: "approval", request_id: ev.request_id, command: ev.command, description: ev.description,
+          choices: ev.choices?.length ? ev.choices : ["once", "deny"], expires: Date.now() + APPROVAL_WINDOW_MS,
+        };
+        live.approval = a;
+        emit(live, a);
+      } else if (ev.event === "approval.responded") {
+        live.approval = undefined;
+        emit(live, { type: "approval_done", request_id: ev.request_id, choice: ev.choice });
       } else if (ev.event === "run.completed") {
         // Some runs send the whole answer only here.
         const said = parts.filter((p) => p.kind === "text").map((p) => (p as { text: string }).text).join("");
@@ -204,6 +223,7 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
     }
   } finally {
     for (const s of steps) if (s.status === "running") { s.status = "done"; s.ended = Date.now(); }
+    if (live.approval) { live.approval = undefined; emit(live, { type: "approval_done" }); }
     t.updated = Date.now();
     if (!live.discarded) try { saveThread(t); } catch { /* the reply still reached the page */ }
     live.status = turn.status === "streaming" ? "done" : (turn.status as Status);
@@ -265,6 +285,28 @@ export async function stopTurn(threadId: string): Promise<boolean> {
   return true;
 }
 
+/**
+ * Answer the pending approval of a chat's run. A tool call that hits an
+ * approval blocks until this is called (or Hermes times out and denies it).
+ */
+export async function answerApproval(threadId: string, choice: ApprovalChoice, requestId?: string): Promise<{ ok: boolean; error?: string }> {
+  const live = activeRun(threadId);
+  if (!live?.runId) return { ok: false, error: "This chat has no running turn." };
+  if (!live.approval) return { ok: false, error: "Nothing is waiting for approval." };
+  const rid = requestId ?? live.approval.request_id;
+  try {
+    await hermes().approveRun(live.runId, choice, rid);
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+  // Hermes also emits approval.responded on the stream; clear now so the card goes away at once.
+  if (live.approval && (!rid || live.approval.request_id === rid)) {
+    live.approval = undefined;
+    emit(live, { type: "approval_done", request_id: rid, choice });
+  }
+  return { ok: true };
+}
+
 /** Move a running turn to the background (the page stopped watching it on purpose). */
 export function setBackground(threadId: string, on: boolean) {
   const live = runs.get(threadId);
@@ -288,7 +330,7 @@ export function summaries(): RunSummary[] {
       status: r.status,
       started: r.started,
       ended: r.ended,
-      doing: r.status !== "running" ? undefined : current ? current.content : step ? stepDoing(step) : text ? "Writing the reply" : "Thinking",
+      doing: r.status !== "running" ? undefined : r.approval ? "Waiting for your approval" : current ? current.content : step ? stepDoing(step) : text ? "Writing the reply" : "Thinking",
       plan: total ? { done, total } : undefined,
       preview: text ? text.replace(/[#*_`>|]/g, "").replace(/\s+/g, " ").slice(0, 220) : undefined,
       error: r.turn.error,

@@ -139,7 +139,26 @@ export type RunEvent =
       run_id: string;
       timestamp: number;
       error: string;
+    }
+  | {
+      /** A flagged command is waiting for a yes/no (Hermes gives up after ~5 min). */
+      event: "approval.request";
+      run_id: string;
+      timestamp: number;
+      request_id?: string;
+      command?: string;
+      description?: string;
+      choices?: string[];
+    }
+  | {
+      event: "approval.responded";
+      run_id: string;
+      timestamp: number;
+      choice?: string;
+      request_id?: string;
     };
+
+export type ApprovalChoice = "once" | "session" | "always" | "deny";
 
 // --------------------------------------------------------------------------
 // HTTP Client
@@ -412,6 +431,23 @@ class HermesClient {
       method: "POST",
       headers: this.headers(),
     });
+  }
+
+  /** Answer a run's pending approval (POST /v1/runs/{id}/approval). */
+  async approveRun(runId: string, choice: ApprovalChoice, requestId?: string): Promise<{ resolved: number }> {
+    const body: Record<string, string> = { choice };
+    if (requestId) body.request_id = requestId;
+    const r = await fetch(`${this.baseUrl}/v1/runs/${runId}/approval`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!r.ok) {
+      const t = await r.text().catch(() => "");
+      throw new Error(`Approval failed: ${r.status} ${t.slice(0, 300)}`.trim());
+    }
+    return (await r.json()) as { resolved: number };
   }
 
   // ------------------------------------------------------------------------

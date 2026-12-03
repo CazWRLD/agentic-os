@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp, AudioLines, CalendarCheck, Check, CheckCircle2, ChevronRight, CircleDashed, CircleSlash, Film, Globe, ImagePlus, Inbox, Loader2, Mic, Orbit, ListChecks, PanelLeftClose, PanelLeftOpen,
-  PanelRightClose, PanelRightOpen, Plus, Search, Sparkles, Square, Trash2, Volume2, VolumeX, Wrench, X, GraduationCap, BookOpen, Layers,
+  PanelRightClose, PanelRightOpen, Plus, Search, Sparkles, Square, Trash2, Volume2, VolumeX, Wrench, X, GraduationCap, BookOpen, Layers, ShieldAlert,
 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useLearning, hostOf } from "./use-learning";
@@ -45,7 +45,12 @@ type Event =
   | { type: "step_done"; index: number; output?: string }
   | { type: "done"; usage?: { input_tokens: number; output_tokens: number } }
   | { type: "stopped" }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  | Approval
+  | { type: "approval_done"; request_id?: string; choice?: string };
+
+/** A command the assistant is waiting to run, until you answer (or Hermes gives up). */
+type Approval = { type: "approval"; request_id?: string; command?: string; description?: string; choices: string[]; expires: number };
 
 // Tool calls that visit a page: their URL opens as an assistant tab in the browser panel.
 const BROWSING_TOOL = /browser|navigate|visit|open_?url|goto|web_?extract|fetch|scrape|crawl|screenshot/i;
@@ -96,6 +101,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   const threadIdRef = useRef<string | null>(null);
   threadIdRef.current = threadId;
   const [notice, setNotice] = useState<string | null>(null);
+  const [approval, setApproval] = useState<Approval | null>(null);
   const runs = useRuns(token);
   const scroller = useRef<HTMLDivElement | null>(null);
   const stick = useRef(true);
@@ -326,6 +332,11 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               const url = BROWSING_TOOL.test(ev.tool) ? URL_RE.exec(ev.input ?? "")?.[0] : undefined;
               if (url) browser.openUrl(url, "agent");
             }
+          } else if (ev.type === "approval") {
+            setApproval(ev);
+            approvalAlert(ev, agent);
+          } else if (ev.type === "approval_done") {
+            setApproval((a) => (!a || !ev.request_id || a.request_id === ev.request_id ? null : a));
           } else if (ev.type !== "start") {
             apply(ev);
             if (ev.type === "text") said += ev.text;
@@ -353,7 +364,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
         apply({ type: "error", message: msg });
       }
     } finally {
-      if (abort.current === ctl) { abort.current = null; setRunning(false); }
+      if (abort.current === ctl) { abort.current = null; setRunning(false); setApproval(null); }
       void loadThreads();
       void runs.refresh();
     }
@@ -369,6 +380,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     ctl.detached = true;
     abort.current = null;
     setRunning(false);
+    setApproval(null);
     speakAt.current = null;
     ctl.abort();
   }, []);
@@ -491,6 +503,22 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       .catch(() => {})
       .finally(() => setTimeout(() => { if (abort.current === ctl) ctl.abort(); }, 4000));
   }, [auth]);
+
+  /** Answer the pending approval: the blocked tool call carries on (or is refused). */
+  const answer = useCallback(async (choice: string) => {
+    const a = approval;
+    const id = viewThread.current;
+    if (!a || !id) return;
+    setApproval(null);
+    try {
+      const r = await fetch("/api/chat/approve", {
+        method: "POST", headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({ thread_id: id, choice, request_id: a.request_id }),
+      });
+      const d = (await r.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!r.ok || !d.ok) { setApproval(a); setError(d.error ?? `Couldn't send your answer (${r.status}).`); }
+    } catch (e) { setApproval(a); setError((e as Error).message); }
+  }, [approval, auth]);
 
   // ---- scroll: follow the stream unless you scrolled up --------------------
 
@@ -804,6 +832,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
                 <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss" className="dense rounded p-0.5 text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-primary))]"><X className="h-3 w-3" /></button>
               </div>
             )}
+            {running && approval && <ApprovalCard approval={approval} agent={agent} onAnswer={(c) => void answer(c)} />}
             {running && <NowBar turn={turns[turns.length - 1]} agent={agent} onStop={() => { stop(); voice.stop(); }} onBackground={moveToBackground} />}
             {!running && voice.speaking && (
               <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2.5 rounded-xl border border-[hsl(var(--accent-base)/0.35)] bg-[hsl(var(--bg-page))] px-3 py-2 text-xs shadow-lg" aria-live="polite">
@@ -1113,6 +1142,57 @@ function StepRow({ step, onLink }: { step: ChatStep; onLink: (u: string) => void
           <Io label="Result" text={running ? undefined : step.output} placeholder={running ? "Still running…" : "No result preview."} />
         </div>
       )}
+    </div>
+  );
+}
+
+const APPROVAL_LABEL: Record<string, string> = { once: "Allow once", session: "Allow for this chat", always: "Always allow", deny: "Deny" };
+
+/** Get your attention when a command needs a yes: notification if the tab is hidden, plus a soft chime. */
+function approvalAlert(a: Approval, agent: string) {
+  try {
+    if (document.hidden && "Notification" in window && Notification.permission === "granted") {
+      new Notification(`${agent} needs your OK`, { body: a.description || a.command?.slice(0, 140) || "A command is waiting for approval.", tag: `approval-${a.request_id ?? ""}` });
+    }
+  } catch { /* not supported */ }
+  try {
+    const ctx = new AudioContext();
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.frequency.value = 880; g.gain.value = 0.05;
+    o.connect(g).connect(ctx.destination);
+    o.start(); o.stop(ctx.currentTime + 0.18);
+    o.onended = () => void ctx.close();
+  } catch { /* no audio */ }
+}
+
+/** A command waiting for your answer. Hermes refuses it on its own when the countdown runs out. */
+function ApprovalCard({ approval, agent, onAnswer }: { approval: Approval; agent: string; onAnswer: (choice: string) => void }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
+  const left = Math.max(0, Math.round((approval.expires - now) / 1000));
+  const choices = approval.choices.filter((c) => c in APPROVAL_LABEL && c !== "always");
+  return (
+    <div role="alertdialog" aria-label="Approval needed" className="mx-auto mb-2 max-w-3xl rounded-xl border border-amber-400/60 bg-[hsl(var(--bg-page))] px-3 py-2.5 text-xs shadow-lg">
+      <div className="mb-1.5 flex items-center gap-2">
+        <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+        <span className="font-medium text-[hsl(var(--fg-primary))]">{agent} wants to run a command that needs your OK</span>
+        <span className="ml-auto font-mono text-[10px] text-[hsl(var(--fg-dim))]">{left > 0 ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left` : "timing out"}</span>
+      </div>
+      {approval.description && <p className="mb-1.5 text-[hsl(var(--fg-secondary))]">{approval.description}</p>}
+      {approval.command && (
+        <pre className="mb-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md bg-[hsl(var(--bg-surface))] p-2 font-mono text-[11px] text-[hsl(var(--fg-primary))]">{approval.command}</pre>
+      )}
+      <div className="flex flex-wrap gap-1.5">
+        {choices.map((c) => (
+          <button key={c} type="button" onClick={() => onAnswer(c)}
+            className={`rounded-md px-2.5 py-1 text-[11px] font-medium ${c === "deny"
+              ? "border border-[hsl(var(--border-default))] text-[hsl(var(--fg-secondary))] hover:bg-[hsl(var(--border-default))]/40"
+              : "bg-amber-400/90 text-black hover:bg-amber-400"}`}>
+            {APPROVAL_LABEL[c]}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
