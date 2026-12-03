@@ -54,7 +54,15 @@ export function SystemBanner() {
       const h = (await r.json()) as Health;
       const id = h.build?.build_id ?? null;
       if (buildRef.current && id && id !== buildRef.current) {
-        next = { key: `build:${id}`, tone: "info", title: "Agentic OS restarted on a newer build.", action: "reload" };
+        // A page left on the old build runs old code against the new server (a new
+        // feature, like approval cards, silently never shows). Reload on our own
+        // when nothing is in flight; otherwise offer it and check again soon.
+        if (!document.documentElement.dataset.aosBusy) {
+          window.location.reload();
+          return;
+        }
+        next = { key: `build:${id}`, tone: "info", title: "Agentic OS restarted on a newer build. It reloads when you're done here.", action: "reload" };
+        delay = 10_000;
       } else {
         if (!buildRef.current) buildRef.current = id;
         if (h.celeste_job?.state === "running") {

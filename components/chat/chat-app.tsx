@@ -120,6 +120,15 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   const stopWatch = watch.stop;
   useEffect(() => { if (!learning.on) stopWatch(); }, [learning.on, stopWatch]);
 
+  // Tell the system banner not to reload the page onto a new Console build
+  // while a turn runs, an approval waits, talk/voice is on, or a draft is typed.
+  const busyNow = running || !!approval || !!input.trim() || voice.speaking;
+  useEffect(() => {
+    const el = document.documentElement;
+    if (busyNow) el.dataset.aosBusy = "1"; else delete el.dataset.aosBusy;
+    return () => { delete el.dataset.aosBusy; };
+  }, [busyNow]);
+
   // ---- threads -------------------------------------------------------------
 
   const loadThreads = useCallback(async () => {
