@@ -469,7 +469,7 @@ class Updater(App):
             self.detail("Pausing Celeste for the switch")
             self.stop_hermes(for_update=True)
         v.point_to(dest)
-        v.save(current=str(dest), previous=str(prev), switched=time.time())
+        v.save(current=str(dest), previous=str(prev), switched=time.time(), failed=None)
         log.info("hermes-agent -> %s (previous %s)", dest, prev)
 
         self.phase("verify")
