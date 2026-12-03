@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { validateToken } from "@/lib/auth";
 import { hermes } from "@/lib/hermes";
-import { currentJob, jobRunning, requestJob, trayAlive, type CelesteAction } from "@/lib/celeste-ops";
+import { currentJob, jobRunning, lastUpdateCheck, requestJob, trayAlive, type CelesteAction } from "@/lib/celeste-ops";
 
 export const dynamic = "force-dynamic";
 
@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 export async function GET(req: NextRequest) {
   if (!validateToken(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const status = await hermes().status();
-  return NextResponse.json({ running: status.running, tray: trayAlive(), job: currentJob() });
+  return NextResponse.json({ running: status.running, tray: trayAlive(), job: currentJob(), update: lastUpdateCheck() });
 }
 
 export async function POST(req: NextRequest) {

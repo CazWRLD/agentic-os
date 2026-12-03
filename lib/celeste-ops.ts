@@ -36,7 +36,22 @@ export type CelesteJob = {
   available?: boolean | null;
   backup?: string;
   log?: string;
+  behind?: number | null;
+  latest?: string | null;
+  whats_new?: string[];
+  via?: "updater";
 };
+
+/** The last "is a Celeste update out?" answer (the tray checks twice a day, and on Check for update). */
+export type UpdateCheck = { at: number; current: string; available: boolean | null; behind: number | null; latest: string | null };
+
+export function lastUpdateCheck(): UpdateCheck | null {
+  try {
+    return JSON.parse(readFileSync(join(DIR, "hermes-update-check.json"), "utf8")) as UpdateCheck;
+  } catch {
+    return null;
+  }
+}
 
 function readJson<T>(name: string): T | null {
   try {
@@ -56,8 +71,12 @@ export function currentJob(): CelesteJob | null {
   const job = readJson<CelesteJob>("hermes-job.json");
   if (!job) return null;
   // A tray app that died mid-job leaves "running" behind: don't show that forever.
-  if (job.state === "running" && !trayAlive()) {
+  // The updater closes the tray on purpose and reports on its own.
+  if (job.state === "running" && job.via !== "updater" && !trayAlive()) {
     return { ...job, state: "failed", message: "The Agentic OS app stopped while this was running.", fix: "Open Agentic OS from the Start menu and try again." };
+  }
+  if (job.state === "running" && job.via === "updater" && Date.now() / 1000 - job.started > 2 * 3600) {
+    return { ...job, state: "failed", message: "The updater stopped without finishing.", fix: "Check hermes-update.log, then try Update again." };
   }
   return job;
 }

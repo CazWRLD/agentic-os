@@ -56,6 +56,9 @@ SPLASH = Path(__file__).resolve().parent / "app" / "starting.html"
 JOBS_DIR = APP_DIR / "requests"          # the Console drops Update/Restart Celeste requests here
 JOB_FILE = APP_DIR / "hermes-job.json"   # progress of the current or last job, read by Settings
 HEARTBEAT = APP_DIR / "tray-heartbeat.json"
+UPDATE_CHECK = APP_DIR / "hermes-update-check.json"  # last "is a Celeste update out?" answer
+UPDATER_MUTEX = r"Local\AgenticOS-Updater"  # held by scripts/updater.py while it runs
+HERMES_CHECK_EVERY_S = 12 * 3600
 # An external Hermes update script drops this file while it owns Hermes: {"pid": n, "until": epoch, "why": "..."}.
 # While it is valid the tray never starts or restarts the gateway (a relaunch mid-update fights the updater).
 UPDATE_HOLD = APP_DIR / "update-hold.json"
@@ -488,6 +491,7 @@ class App:
         self.stopping = threading.Event()
         self.job_active = False
         self.job: dict = {}
+        self.last_hermes_check = 0.0
 
     # ---- persistence and status
 
@@ -882,8 +886,26 @@ class App:
     def start_job(self, action: str, jid: str) -> bool:
         if action not in ("check", "restart", "update") or self.job_active or not self.gateway_on:
             return False
+        if action == "update":
+            return self.launch_updater(jid)
         self.job_active = True
         threading.Thread(target=self.run_job, args=(action, jid), daemon=True).start()
+        return True
+
+    def launch_updater(self, jid: str) -> bool:
+        """Updates run Steam-style: a small updater window closes Agentic OS, updates, and reopens it."""
+        exe = Path(sys.executable)
+        pyw = exe.with_name("pythonw.exe") if exe.with_name("pythonw.exe").exists() else exe
+        here = Path(__file__).resolve().parent
+        try:
+            subprocess.Popen([str(pyw), str(here / "updater.py"), "--port", str(self.port), "--job", jid],
+                             cwd=str(here), creationflags=DETACHED, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            log.error("could not start the updater: %s", e)
+            self.toast("updater", "Celeste", f"Couldn't start the updater: {e}", NIIF_ERROR, once=False)
+            return False
+        log.info("updater started for job %s", jid)
         return True
 
     def job_save(self) -> None:
@@ -973,6 +995,8 @@ class App:
                     logf.write(line)
                     out_lines.append(line)
                     clean = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", line).strip()
+                    if clean:
+                        self.on_output(clean)
                     if clean and time.time() - last_save > 1:
                         self.job["detail"] = clean[:200]
                         self.job_save()
@@ -983,6 +1007,9 @@ class App:
             code = 124 if timed_out.is_set() else p.returncode
             logf.write(f"-> exit {code}\n")
         return code, "".join(out_lines)
+
+    def on_output(self, line: str) -> None:
+        """Each output line of a logged command (the updater window follows progress here)."""
 
     def hermes_version(self) -> str:
         code, out = self.run_logged([str(self.hermes_exe()), "--version"], 90)
@@ -1123,21 +1150,54 @@ class App:
 
     # -- jobs
 
-    def job_check(self) -> None:
-        self.step("Asking Hermes whether a newer version exists")
+    def check_hermes_update(self) -> dict:
+        """Ask Hermes whether a newer version exists (changes nothing). Saved for Settings and the tray."""
         current = self.hermes_version()
         code, out = self.run_logged([str(self.hermes_exe()), "update", "--check"], 180)
         text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out)
-        self.job["current"] = current
-        if re.search(r"up to date|already (on|at) the latest|no update", text, re.I):
-            self.job["available"] = False
-            self.finish("done", f"Celeste is up to date ({current}).")
+        r: dict = {"at": time.time(), "current": current, "available": None, "behind": None, "latest": None,
+                   "text": text[-2000:], "code": code}
+        if re.search(r"up to date|already (on|at) the latest|no update|no newer release", text, re.I):
+            r["available"] = False
         elif code == 0 and re.search(r"available|behind|new version|commits?", text, re.I):
-            self.job["available"] = True
-            behind = re.search(r"(\d[\d,]*)\s+commits?\s+behind", text, re.I)
-            self.job["behind"] = int(behind.group(1).replace(",", "")) if behind else None
+            r["available"] = True
+            behind = re.search(r"(\d[\d,]*)\s+(?:new\s+)?commits?\s+behind", text, re.I)
+            r["behind"] = int(behind.group(1).replace(",", "")) if behind else None
+            line = next((l for l in text.splitlines() if re.search(r"available|release", l, re.I)), "")
+            latest = re.search(r"\bv(\d+\.\d+\.\d+)\b", line)
+            r["latest"] = f"v{latest.group(1)}" if latest and f"v{latest.group(1)}" != current else None
+        try:
+            UPDATE_CHECK.write_text(json.dumps({k: v for k, v in r.items() if k != "text"}), encoding="utf-8")
+        except OSError:
+            pass
+        self.last_hermes_check = time.time()
+        return r
+
+    def auto_check_hermes(self) -> None:
+        """Twice a day, quietly: tell the user once per new version that a Celeste update is ready."""
+        try:
+            r = self.check_hermes_update()
+        except Exception:
+            log.exception("update check failed")
+            return
+        if r["available"]:
+            key = f"hermes-update:{r['latest'] or r['behind']}"
+            self.toast(key, "Celeste update available",
+                       (f"{r['latest']} is out. " if r["latest"] else "") +
+                       "Settings > Update Celeste installs it. Agentic OS closes for a few minutes and reopens.")
+
+    def job_check(self) -> None:
+        self.step("Asking Hermes whether a newer version exists")
+        r = self.check_hermes_update()
+        current = r["current"]
+        text = r["text"]
+        self.job.update(current=current, available=r["available"], behind=r["behind"], latest=r["latest"])
+        if r["available"] is False:
+            self.finish("done", f"Celeste is up to date ({current}).")
+        elif r["available"]:
             self.finish("done", f"An update is available for Celeste (now on {current})." +
-                        (f" {int(self.job['behind']):,} changes since this version." if behind else "") +
+                        (f" {r['latest']} is ready." if r["latest"] else "") +
+                        (f" {r['behind']:,} changes since this version." if r["behind"] else "") +
                         " Use Update to install it.")
         else:
             self.job["available"] = None
@@ -1301,6 +1361,10 @@ class App:
             self.check_model()
         if n % 12 == 0:
             self.check_update()
+        if (self.gateway_on and not self.job_active and n > 30
+                and time.time() - self.last_hermes_check > HERMES_CHECK_EVERY_S):
+            self.last_hermes_check = time.time()
+            threading.Thread(target=self.auto_check_hermes, daemon=True).start()
 
     def supervise(self) -> None:
         try:
@@ -1441,6 +1505,17 @@ def set_autostart(on: bool) -> None:
 
 # --------------------------------------------------------------------------- entry
 
+def updater_running() -> bool:
+    k32 = ctypes.windll.kernel32
+    k32.OpenMutexW.argtypes = [wt.DWORD, wt.BOOL, wt.LPCWSTR]
+    k32.OpenMutexW.restype = wt.HANDLE
+    h = k32.OpenMutexW(0x00100000, False, UPDATER_MUTEX)  # SYNCHRONIZE
+    if h:
+        k32.CloseHandle(h)
+        return True
+    return False
+
+
 def tray_class(port: int) -> str:
     return f"AgenticOSTray-{port}"
 
@@ -1514,6 +1589,14 @@ def main(argv: list[str] | None = None) -> int:
             sc.free_port("console", port)
             if "--all" in args:
                 sc.free_port("gateway", 8642)
+        return 0
+
+    # While the updater runs, Agentic OS stays closed: show the updater instead of starting.
+    if updater_running():
+        hwnd = user32.FindWindowW(None, "Agentic OS Updater")
+        if hwnd:
+            focus_window(hwnd)
+        log.info("updater is running; not starting")
         return 0
 
     # Single instance per port: a second launch hands over to the running one.
