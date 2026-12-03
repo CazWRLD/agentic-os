@@ -339,8 +339,21 @@ class Builder:
             time.sleep(10)
         else:
             raise BuildFailed("Building the new version's web and terminal apps failed (see hermes-update.log).")
-        self.run([py, "scripts/write_install_stamp.py", "-o", "install-stamp.json", "--update-mechanism", "self",
-                  "--source", "git", "--branch", "main"], 120, cwd=dest)
+        # The install stamp tells Hermes which version this is. It needs the release's base version
+        # (from the release tag, or the running install's stamp). Without one Hermes reads Git instead,
+        # so a stamp that can't be written isn't a reason to throw the build away.
+        base = (plan.get("release_version") or "").lstrip("v")
+        if not base:
+            try:
+                base = json.loads((src / "install-stamp.json").read_text(encoding="utf-8")).get("baseVersion") or ""
+            except (OSError, ValueError):
+                base = ""
+        stamp = [py, "scripts/write_install_stamp.py", "-o", "install-stamp.json", "--update-mechanism", "self",
+                 "--source", "git", "--branch", "main", "--commit", new_head]
+        code, _ = self.ctx.run_logged([str(a) for a in stamp + (["--base-version", base] if base else [])], 120,
+                                      cwd=dest)
+        if code != 0:
+            (dest / "install-stamp.json").unlink(missing_ok=True)
 
         self.ctx.phase("test")
         problems = self.smoke_test(dest, test_home)

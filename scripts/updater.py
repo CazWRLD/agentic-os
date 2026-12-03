@@ -307,6 +307,7 @@ class Updater(App):
             self.detail("Asking Hermes about new releases")
             chk = self.check_hermes_update()
             plan = b.plan(chk.get("release_sha"))
+            plan["release_version"] = chk.get("latest") if chk.get("release_sha") else None
             self.job.update(latest=chk.get("latest"), kept=plan["branches"])
             if not plan["release"] and not plan["missing"]:
                 self.progress.save()
