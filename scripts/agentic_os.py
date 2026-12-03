@@ -952,9 +952,9 @@ class App:
             logf.flush()
             try:
                 p = subprocess.Popen(args, cwd=cwd or (self.hermes_home() / "hermes-agent"), stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, errors="replace",
-                                     creationflags=NO_WINDOW, env=dict(os.environ, PYTHONIOENCODING="utf-8",
-                                                                       NO_COLOR="1"))
+                                     stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
+                                     errors="replace", creationflags=NO_WINDOW,
+                                     env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", NO_COLOR="1"))
             except OSError as e:
                 logf.write(f"-> could not start: {e}\n")
                 return 127, str(e)
@@ -986,8 +986,42 @@ class App:
 
     def hermes_version(self) -> str:
         code, out = self.run_logged([str(self.hermes_exe()), "--version"], 90)
-        first = next((l.strip() for l in out.splitlines() if re.search(r"\d+\.\d+", l)), "")
-        return first[:120] or "unknown"
+        m = re.search(r"\bv?(\d+\.\d+\.\d+)\b", out)
+        return f"v{m.group(1)}" if m else "unknown"
+
+    def remove_new_untracked(self, ha: Path, keep: set[str]) -> None:
+        """Delete untracked files a failed update left behind, keeping the ones that were there before."""
+        try:
+            now = git_in(ha, "ls-files", "--others", "--exclude-standard").splitlines()
+        except (OSError, subprocess.SubprocessError):
+            return
+        dirs: set[Path] = set()
+        for rel in now:
+            if rel in keep:
+                continue
+            p = ha / rel
+            try:
+                p.unlink()
+                dirs.add(p.parent)
+            except OSError:
+                pass
+        for d in sorted(dirs, key=lambda x: len(x.parts), reverse=True):
+            while d != ha and d.is_dir():
+                leftovers = [c for c in d.iterdir() if c.name != "__pycache__"]
+                if leftovers:
+                    break
+                shutil.rmtree(d, ignore_errors=True)  # only __pycache__ left: a stale package shell
+                d = d.parent
+        # Package folders the new version added whose files are gone hold only __pycache__,
+        # which git can't see. Python treats them as namespace packages that break imports.
+        skip = {".git", "venv", ".venv", "node_modules", "web", "website"}
+        for root, subdirs, files in os.walk(ha):
+            rp = Path(root)
+            subdirs[:] = [s for s in subdirs if s not in skip and s != "__pycache__"]
+            if len(rp.relative_to(ha).parts) > 3:
+                subdirs[:] = []
+            if rp != ha and not files and not subdirs and (rp / "__pycache__").is_dir():
+                shutil.rmtree(rp, ignore_errors=True)
 
     def procs_matching(self, *needles: str) -> list[int]:
         ps = "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }"
@@ -1100,8 +1134,11 @@ class App:
             self.finish("done", f"Celeste is up to date ({current}).")
         elif code == 0 and re.search(r"available|behind|new version|commits?", text, re.I):
             self.job["available"] = True
-            line = next((l.strip() for l in text.splitlines() if re.search(r"available|behind", l, re.I)), "")
-            self.finish("done", f"An update is available. {line}".strip())
+            behind = re.search(r"(\d[\d,]*)\s+commits?\s+behind", text, re.I)
+            self.job["behind"] = int(behind.group(1).replace(",", "")) if behind else None
+            self.finish("done", f"An update is available for Celeste (now on {current})." +
+                        (f" {int(self.job['behind']):,} changes since this version." if behind else "") +
+                        " Use Update to install it.")
         else:
             self.job["available"] = None
             last = [l.strip() for l in text.splitlines() if l.strip()]
@@ -1125,8 +1162,11 @@ class App:
         try:
             old_head = git_in(ha, "rev-parse", "HEAD").strip()
             patch = git_in(ha, "diff", "--binary", "HEAD")
+            # Untracked files that belong to the old install: anything else after a failed
+            # update is a half-written new file and can shadow old modules (utils/ vs utils.py).
+            old_untracked = set(git_in(ha, "ls-files", "--others", "--exclude-standard").splitlines())
         except (OSError, subprocess.SubprocessError):
-            old_head, patch = "", ""
+            old_head, patch, old_untracked = "", "", set()
         backup = self.hermes_home() / "backups" / f"agentic-os-pre-update-{time.strftime('%Y%m%d-%H%M%S')}"
         backup.mkdir(parents=True, exist_ok=True)
         (backup / "old-head.txt").write_text(old_head, encoding="utf-8")
@@ -1146,7 +1186,7 @@ class App:
 
         self.step("Downloading and installing the update (several minutes)")
         code, out = self.run_logged([str(self.hermes_exe()), "update", "--yes", "--no-backup", "--no-gateway-restart"],
-                                    30 * 60)
+                                    60 * 60)  # a big jump rewrites ~25k files on Windows; give it room
         why = explain_update_failure(out, code)
 
         if code == 0:
@@ -1163,16 +1203,24 @@ class App:
         # Roll back to exactly what ran before.
         self.step("Putting the previous version back")
         self.stop_hermes(for_update=True)
+        patch_note = ""
         if old_head:
-            self.run_logged(["git", "reset", "--hard", old_head], 300, cwd=ha)
+            # A killed update leaves git's lock behind, and then every git command fails.
+            (ha / ".git" / "index.lock").unlink(missing_ok=True)
+            self.run_logged(["git", "reset", "--hard", old_head], 900, cwd=ha)
+            self.remove_new_untracked(ha, old_untracked)
             if patch.strip():
-                (backup / "local-changes.patch").write_text(patch, encoding="utf-8")
-                self.run_logged(["git", "apply", "--whitespace=nowarn", str(backup / "local-changes.patch")], 120,
-                                cwd=ha)
+                pf = str(backup / "local-changes.patch")
+                rc, _ = self.run_logged(["git", "apply", "--whitespace=nowarn", pf], 120, cwd=ha)
+                if rc != 0:
+                    rc, _ = self.run_logged(["git", "apply", "--3way", "--whitespace=nowarn", pf], 120, cwd=ha)
+                if rc != 0:
+                    self.run_logged(["git", "reset", "--hard", old_head], 900, cwd=ha)
+                    patch_note = f" Your own edits to Hermes didn't go back on cleanly; they're saved in {pf}."
         self.step("Starting Celeste on the previous version")
         if self.bring_up_hermes():
             self.finish("rolled_back", f"The update didn't work, so Celeste is back on {old_version}. {why}",
-                        "Nothing was lost. Try again later; details are in hermes-update.log.")
+                        "Nothing was lost. Try again later; details are in hermes-update.log." + patch_note)
         else:
             self.finish("failed", f"The update didn't work and Celeste won't start on the previous version either. {why}",
                         f"Your data is safe in {snap}. Run `hermes update` in a terminal to see the full error.")
