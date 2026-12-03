@@ -17,6 +17,7 @@ import {
   type ChatPart, type ChatStep, type ChatThread, type ChatTurn,
 } from "./chats";
 import { isHousekeeping, isPlanStep, planFrom, stepDoing } from "./chat-steps";
+import { projectInstructions, readProject } from "./projects";
 
 /** What a page receives, as NDJSON lines (see app/api/chat/route.ts). */
 export type RunEvent =
@@ -34,6 +35,8 @@ type Status = "running" | "done" | "stopped" | "error";
 type Live = {
   threadId: string;
   title: string;
+  /** The project the chat belongs to, if any. */
+  project?: string;
   /** Started as a background task (from "Run in background" or moved there). */
   background: boolean;
   runId: string | null;
@@ -53,6 +56,8 @@ type Live = {
 export type RunSummary = {
   thread_id: string;
   title: string;
+  project?: string;
+  project_name?: string;
   background: boolean;
   status: Status;
   started: number;
@@ -94,13 +99,20 @@ export function startTurn(opts: {
   threadId?: string;
   instructions: string;
   background?: boolean;
+  /** For a new chat: the project it belongs to. An existing chat keeps its own. */
+  project?: string;
 }): { ok: true; live: Live } | { ok: false; status: number; error: string } {
   prune();
   let thread: ChatThread | null = opts.threadId ? readThread(opts.threadId) : null;
   if (opts.threadId && !thread) return { ok: false, status: 404, error: "thread not found" };
   if (thread && activeRun(thread.id)) return { ok: false, status: 409, error: "This chat is still working on your last message. Stop it, or start a new chat." };
   const now = Date.now();
-  if (!thread) thread = { id: newThreadId(), title: titleFrom(opts.text), created: now, updated: now, turns: [] };
+  if (!thread) {
+    if (opts.project && !readProject(opts.project)) return { ok: false, status: 404, error: "project not found" };
+    thread = { id: newThreadId(), title: titleFrom(opts.text), created: now, updated: now, turns: [], ...(opts.project ? { project: opts.project } : {}) };
+  }
+  // A project's chat carries that project's brief, folder and memory (read fresh each turn), and nothing from the others.
+  const instructions = opts.instructions + (thread.project ? projectInstructions(thread.project) : "");
 
   const history = historyFor(thread);
   thread.turns.push({ role: "user", content: opts.text, at: now });
@@ -111,11 +123,11 @@ export function startTurn(opts: {
   saveThread(thread);
 
   const live: Live = {
-    threadId: thread.id, title: thread.title, background: !!opts.background, runId: null, status: "running",
+    threadId: thread.id, title: thread.title, project: thread.project, background: !!opts.background, runId: null, status: "running",
     started: now, events: [], listeners: new Set(), turn, steps: [], stopRequested: false,
   };
   runs.set(thread.id, live);
-  void drive(live, thread, opts.text, history, opts.instructions);
+  void drive(live, thread, opts.text, history, instructions);
   return { ok: true, live };
 }
 
@@ -142,48 +154,65 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
   };
 
   emit(live, { type: "thread", id: t.id, title: t.title });
+  // With several projects starting at once, Hermes can refuse a run that has done
+  // nothing yet (its concurrency cap, or a dependency install another run started).
+  // Such a run gets one more try a few seconds later; a run that did any work never does.
+  const untouched = (attempt: number) =>
+    attempt === 0 && !parts.length && !live.stopRequested && !live.discarded && Date.now() - live.started < 120_000;
   try {
-    const run = await hermes().startRun({ input: text, conversationHistory: history, instructions });
-    live.runId = run.run_id;
-    emit(live, { type: "start", run_id: run.run_id });
-    if (live.stopRequested) void hermes().stopRun(run.run_id).catch(() => {});
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const run = await hermes().startRun({ input: text, conversationHistory: history, instructions });
+        live.runId = run.run_id;
+        emit(live, { type: "start", run_id: run.run_id });
+        if (live.stopRequested) void hermes().stopRun(run.run_id).catch(() => {});
 
-    for await (const ev of hermes().runEvents(run.run_id)) {
-      if (ev.event === "message.delta") {
-        appendText(ev.delta);
-        emit(live, { type: "text", text: ev.delta });
-      } else if (ev.event === "tool.started") {
-        const step: ChatStep = { tool: ev.tool ?? ev.tool_name ?? "tool", input: ev.preview, status: "running", started: Date.now() };
-        steps.push(step);
-        parts.push({ kind: "step", step });
-        emit(live, { type: "step", index: steps.length - 1, tool: step.tool, input: step.input });
-      } else if (ev.event === "tool.completed") {
-        // Hermes doesn't tag completions with an id: close the oldest open call of that tool.
-        const name = ev.tool ?? ev.tool_name ?? "tool";
-        const i = steps.findIndex((s) => s.status === "running" && s.tool === name);
-        if (i >= 0) {
-          steps[i].status = "done";
-          steps[i].output = ev.preview;
-          steps[i].ended = Date.now();
-          emit(live, { type: "step_done", index: i, output: ev.preview });
+        for await (const ev of hermes().runEvents(run.run_id)) {
+          if (ev.event === "message.delta") {
+            appendText(ev.delta);
+            emit(live, { type: "text", text: ev.delta });
+          } else if (ev.event === "tool.started") {
+            const step: ChatStep = { tool: ev.tool ?? ev.tool_name ?? "tool", input: ev.preview, status: "running", started: Date.now() };
+            steps.push(step);
+            parts.push({ kind: "step", step });
+            emit(live, { type: "step", index: steps.length - 1, tool: step.tool, input: step.input });
+          } else if (ev.event === "tool.completed") {
+            // Hermes doesn't tag completions with an id: close the oldest open call of that tool.
+            const name = ev.tool ?? ev.tool_name ?? "tool";
+            const i = steps.findIndex((s) => s.status === "running" && s.tool === name);
+            if (i >= 0) {
+              steps[i].status = "done";
+              steps[i].output = ev.preview;
+              steps[i].ended = Date.now();
+              emit(live, { type: "step_done", index: i, output: ev.preview });
+            }
+          } else if (ev.event === "run.completed") {
+            // Some runs send the whole answer only here.
+            const said = parts.filter((p) => p.kind === "text").map((p) => (p as { text: string }).text).join("");
+            if (!said.trim() && ev.output) { appendText(ev.output); emit(live, { type: "text", text: ev.output }); }
+            turn.status = "done";
+            turn.usage = ev.usage ? { input_tokens: ev.usage.input_tokens, output_tokens: ev.usage.output_tokens } : undefined;
+          } else if (ev.event === "run.failed") {
+            if (live.stopRequested) { turn.status = "stopped"; continue; }
+            turn.status = "error";
+            turn.error = ev.error;
+          }
+          saveSoon();
         }
-      } else if (ev.event === "run.completed") {
-        // Some runs send the whole answer only here.
-        const said = parts.filter((p) => p.kind === "text").map((p) => (p as { text: string }).text).join("");
-        if (!said.trim() && ev.output) { appendText(ev.output); emit(live, { type: "text", text: ev.output }); }
-        turn.status = "done";
-        turn.usage = ev.usage ? { input_tokens: ev.usage.input_tokens, output_tokens: ev.usage.output_tokens } : undefined;
-      } else if (ev.event === "run.failed") {
-        if (live.stopRequested) { turn.status = "stopped"; continue; }
-        turn.status = "error";
-        turn.error = ev.error;
+        if (turn.status === "error" && untouched(attempt)) {
+          turn.status = "streaming";
+          turn.error = undefined;
+          await new Promise((r) => setTimeout(r, 8000));
+          continue;
+        }
+        if (turn.status === "streaming") turn.status = live.stopRequested ? "stopped" : "done";
+      } catch (e) {
+        if (untouched(attempt)) { await new Promise((r) => setTimeout(r, 8000)); continue; }
+        turn.status = live.stopRequested ? "stopped" : "error";
+        if (turn.status === "error") turn.error = (e as Error).message;
       }
-      saveSoon();
+      break;
     }
-    if (turn.status === "streaming") turn.status = live.stopRequested ? "stopped" : "done";
-  } catch (e) {
-    turn.status = live.stopRequested ? "stopped" : "error";
-    if (turn.status === "error") turn.error = (e as Error).message;
   } finally {
     for (const s of steps) if (s.status === "running") { s.status = "done"; s.ended = Date.now(); }
     t.updated = Date.now();
@@ -266,6 +295,8 @@ export function summaries(): RunSummary[] {
     return {
       thread_id: r.threadId,
       title: r.title,
+      project: r.project,
+      project_name: r.project ? readProject(r.project)?.name : undefined,
       background: r.background,
       status: r.status,
       started: r.started,

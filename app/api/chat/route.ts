@@ -8,7 +8,10 @@ import { startTurn, streamRun } from "@/lib/chat-runs";
 export const dynamic = "force-dynamic";
 
 /**
- * POST /api/chat  { text, thread_id?, background?, learn? }
+ * POST /api/chat  { text, thread_id?, background?, learn?, project? }
+ *
+ * `project` starts a new chat inside that project (lib/projects.ts): its turns
+ * carry the project's brief, working folder and memory.
  *
  * Starts one turn as a Hermes run that the server owns (lib/chat-runs.ts) and
  * streams what happens, as NDJSON:
@@ -25,7 +28,7 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(req: NextRequest) {
   if (!validateToken(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  const body = (await req.json().catch(() => ({}))) as { text?: string; thread_id?: string; background?: boolean; learn?: { url?: string; at?: number } };
+  const body = (await req.json().catch(() => ({}))) as { text?: string; thread_id?: string; background?: boolean; learn?: { url?: string; at?: number }; project?: string; from?: "projects" };
   const text = body.text?.trim();
   if (!text) return NextResponse.json({ error: "empty" }, { status: 400 });
   const learning = body.learn ? await learningContext(body.learn.url, typeof body.learn.at === "number" ? body.learn.at : undefined) : "";
@@ -35,11 +38,16 @@ export async function POST(req: NextRequest) {
     text,
     threadId: body.thread_id,
     background: body.background,
+    project: typeof body.project === "string" ? body.project : undefined,
     instructions:
-      `You are ${agent}, talking with the user in the Chat page of the Agentic OS Console. ` +
-      "Markdown renders here: use headings, lists, tables and fenced code where they help. " +
-      "The page has a browser panel beside the chat. Any http(s) link you write can be opened there, " +
-      "and pages you visit with your browser tools show up there as tabs. " +
+      (body.from === "projects"
+        ? `You are ${agent}, talking with the user in one pane of the Projects page of the Agentic OS Console, where they watch two or three projects side by side. ` +
+          "Markdown renders here: use headings, lists, tables and fenced code where they help. The pane is narrow, so keep replies tight and tables small. " +
+          "Links you write open in a new browser tab. "
+        : `You are ${agent}, talking with the user in the Chat page of the Agentic OS Console. ` +
+          "Markdown renders here: use headings, lists, tables and fenced code where they help. " +
+          "The page has a browser panel beside the chat. Any http(s) link you write can be opened there, " +
+          "and pages you visit with your browser tools show up there as tabs. ") +
       "The user watches your work live and sees your todo_list as a checklist, the way a coding agent shows its plan. " +
       "So whenever a request has two or more separate parts, or will take more than a couple of tool calls, your FIRST tool call is todo_list " +
       "with one plain-language item per part (under ten words each, no jargon). Work through the items one at a time: set an item " +

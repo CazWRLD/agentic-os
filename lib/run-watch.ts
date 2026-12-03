@@ -7,12 +7,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
  *
  * The Chat page sets `runWatch.thread` while you're watching a turn live, so
  * the task notifier doesn't ping you about the reply you're already reading.
+ * The Projects page puts the chats open in its panes in `runWatch.panes`.
  */
-export const runWatch: { thread: string | null } = { thread: null };
+export const runWatch: { thread: string | null; panes: Set<string> } = { thread: null, panes: new Set() };
+
+/** True when a page is showing this chat live (the Chat page, or a pane on the Projects page). */
+export const isWatched = (threadId: string) => runWatch.thread === threadId || runWatch.panes.has(threadId);
 
 export type RunSummary = {
   thread_id: string;
   title: string;
+  project?: string;
+  project_name?: string;
   background: boolean;
   status: "running" | "done" | "stopped" | "error";
   started: number;

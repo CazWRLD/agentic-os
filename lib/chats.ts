@@ -37,8 +37,12 @@ export type ChatTurn =
       usage?: { input_tokens: number; output_tokens: number };
     };
 
-export type ChatThread = { id: string; title: string; created: number; updated: number; turns: ChatTurn[] };
-export type ChatSummary = { id: string; title: string; updated: number; turns: number };
+export type ChatThread = {
+  id: string; title: string; created: number; updated: number; turns: ChatTurn[];
+  /** The project this chat belongs to (lib/projects.ts). None: a general chat. */
+  project?: string;
+};
+export type ChatSummary = { id: string; title: string; updated: number; turns: number; project?: string };
 
 const DIR = process.env.AGENTIC_OS_CHATS_DIR ?? join(homedir(), ".hermes", "agentic-os", "chats");
 const ID = /^[a-z0-9]{6,32}$/;
@@ -80,13 +84,19 @@ export function deleteThread(id: string): boolean {
   return true;
 }
 
-export function listThreads(limit = 100): ChatSummary[] {
+/**
+ * Chats newest first. `project`: only that project's chats; null: only general
+ * chats (no project); undefined: all of them.
+ */
+export function listThreads(limit = 100, project?: string | null): ChatSummary[] {
   if (!existsSync(DIR)) return [];
   const out: ChatSummary[] = [];
   for (const f of readdirSync(DIR)) {
     if (!f.endsWith(".json")) continue;
     const t = readThread(f.slice(0, -5));
-    if (t) out.push({ id: t.id, title: t.title, updated: t.updated, turns: t.turns.length });
+    if (!t) continue;
+    if (project === null ? !!t.project : project !== undefined && t.project !== project) continue;
+    out.push({ id: t.id, title: t.title, updated: t.updated, turns: t.turns.length, project: t.project });
   }
   return out.sort((a, b) => b.updated - a.updated).slice(0, limit);
 }

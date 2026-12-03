@@ -118,7 +118,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
 
   const loadThreads = useCallback(async () => {
     try {
-      const r = await fetch("/api/chat/threads", { headers: auth });
+      const r = await fetch("/api/chat/threads?project=none", { headers: auth });
       if (r.ok) setThreads(((await r.json()) as { threads: ChatSummary[] }).threads);
     } catch { /* list stays as is */ }
   }, [auth]);
@@ -666,7 +666,12 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               className="rounded-md p-1.5 text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40"><PanelLeftClose className="h-4 w-4" /></button>
           </div>
           <TasksPanel runs={runs.runs} agent={agent} current={running ? threadId : null}
-            onOpen={(id) => void openThread(id)}
+            onOpen={(id) => {
+              // A project's chat opens in its project, with its own folder and memory.
+              const p = runs.runs.find((r) => r.thread_id === id)?.project;
+              if (p) window.location.assign(`/projects?project=${encodeURIComponent(p)}&thread=${encodeURIComponent(id)}`);
+              else void openThread(id);
+            }}
             onStop={(id) => void fetch("/api/chat/stop", { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ thread_id: id }) }).then(() => runs.refresh())} />
           <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
             {threads.length === 0 && <p className="px-2 py-3 text-xs text-[hsl(var(--fg-dim))]">Your chats show up here.</p>}
@@ -974,7 +979,7 @@ function Empty({ agent, onPick, onLearn }: { agent: string; onPick: (s: string) 
 }
 
 /** The assistant's mark: the same orb as the sidebar brand. */
-function AgentMark({ size = "sm" }: { size?: "sm" | "lg" }) {
+export function AgentMark({ size = "sm" }: { size?: "sm" | "lg" }) {
   const lg = size === "lg";
   return (
     <span aria-hidden className={`${lg ? "mx-auto h-12 w-12 rounded-2xl" : "h-6 w-6 rounded-lg"} grid shrink-0 place-items-center bg-gradient-to-br from-[hsl(var(--accent-base))] to-[hsl(var(--accent-glow))] shadow-[0_4px_14px_-4px_hsl(var(--accent-base)/0.6)]`}>
@@ -983,7 +988,7 @@ function AgentMark({ size = "sm" }: { size?: "sm" | "lg" }) {
   );
 }
 
-function UserBubble({ text, token, onLink }: { text: string; token: string; onLink: (u: string) => void }) {
+export function UserBubble({ text, token, onLink }: { text: string; token: string; onLink: (u: string) => void }) {
   // Attached files travel as "[Attached image #id: path]" lines; show them as thumbnails instead.
   const lines = text.split("\n");
   const files = lines.map((l) => ATTACH_RE.exec(l)).filter((m): m is RegExpExecArray => !!m);
@@ -1023,7 +1028,7 @@ function UserBubble({ text, token, onLink }: { text: string; token: string; onLi
   );
 }
 
-function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave }: {
+export function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave }: {
   turn: AssistantTurn; live: boolean; agent: string; onLink: (u: string) => void; onSpeak?: (text: string) => void;
   /** Learning Station: keep this reply as a note in Memory. */
   onSave?: (text: string) => Promise<void>;
@@ -1290,7 +1295,7 @@ function oneLine(s?: string): string {
   return (s ?? "").replace(/\s+/g, " ").trim().slice(0, 120);
 }
 
-function ago(ms: number): string {
+export function ago(ms: number): string {
   const s = Math.max(0, (Date.now() - ms) / 1000);
   if (s < 60) return "just now";
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
