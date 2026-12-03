@@ -11,6 +11,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
+import { readProject } from "./projects";
+
+const projectLabel = (id: string) => { const p = readProject(id); return p ? `the project “${p.name}”` : "a project"; };
 
 export type ChatStep = {
   tool: string;
@@ -35,6 +38,8 @@ export type ChatTurn =
       status: "streaming" | "done" | "stopped" | "error";
       error?: string;
       usage?: { input_tokens: number; output_tokens: number };
+      /** A report relayed from a project's chat (the lead chat collects these). */
+      from?: { project: string; thread: string; title: string };
     };
 
 export type ChatThread = {
@@ -109,10 +114,42 @@ export function historyFor(t: ChatThread, maxTurns = 20): Array<{ role: "user" |
         ? { role: "user" as const, content: turn.content }
         : {
             role: "assistant" as const,
-            content: turn.parts.filter((p): p is { kind: "text"; text: string } => p.kind === "text").map((p) => p.text).join(""),
+            content: (turn.from ? `[Report from ${projectLabel(turn.from.project)}, chat “${turn.from.title}”] ` : "") + turn.parts.filter((p): p is { kind: "text"; text: string } => p.kind === "text").map((p) => p.text).join(""),
           },
     )
     .filter((m) => m.content.trim())
     .slice(-maxTurns)
     .map((m) => ({ ...m, content: m.content.slice(0, 8000) }));
+}
+
+/**
+ * The lead chat: one general chat where reports from every project land, each
+ * labelled with the project chat it came from. Created the first time a project
+ * reports; its id is kept in lead.json next to the chats.
+ */
+const LEAD = join(DIR, "lead.json");
+
+export function leadThreadId(create = false): string | null {
+  try {
+    const { id } = JSON.parse(readFileSync(LEAD, "utf8")) as { id: string };
+    if (id && readThread(id)) return id;
+  } catch { /* none yet */ }
+  if (!create) return null;
+  const now = Date.now();
+  const t: ChatThread = { id: newThreadId(), title: "Lead: project reports", created: now, updated: now, turns: [] };
+  saveThread(t);
+  writeFileSync(LEAD, JSON.stringify({ id: t.id }), { mode: 0o600 });
+  return t.id;
+}
+
+/** Add a project's report to the lead chat. Skipped while the lead chat has a turn of its own running. */
+export function relayToLead(report: { project: string; thread: string; title: string; text: string; ok: boolean }, busy: (id: string) => boolean): void {
+  const id = leadThreadId(true);
+  const t = id ? readThread(id) : null;
+  if (!t || busy(t.id)) return;
+  const now = Date.now();
+  t.turns.push({ role: "assistant", at: now, status: report.ok ? "done" : "error", parts: report.text ? [{ kind: "text", text: report.text }] : [],
+    ...(report.ok ? {} : { error: "This task didn't finish." }), from: { project: report.project, thread: report.thread, title: report.title } });
+  t.updated = now;
+  saveThread(t);
 }

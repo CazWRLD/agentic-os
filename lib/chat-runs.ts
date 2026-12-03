@@ -13,7 +13,7 @@
 
 import { hermes } from "./hermes";
 import {
-  historyFor, newThreadId, readThread, saveThread, titleFrom,
+  historyFor, newThreadId, readThread, relayToLead, saveThread, titleFrom,
   type ChatPart, type ChatStep, type ChatThread, type ChatTurn,
 } from "./chats";
 import { isHousekeeping, isPlanStep, planFrom, stepDoing } from "./chat-steps";
@@ -247,7 +247,24 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
       ? { type: "done", usage: turn.usage }
       : turn.status === "stopped" ? { type: "stopped" } : { type: "error", message: turn.error ?? "Something went wrong." });
     live.listeners.clear();
+    // A project's task reports back to the lead chat, labelled with where it came from.
+    if (live.project && !live.discarded && turn.status !== "stopped") {
+      try {
+        relayToLead({ project: live.project, thread: t.id, title: t.title, text: reportOf(turn), ok: turn.status === "done" }, (id) => !!activeRun(id));
+      } catch { /* the project chat still has the reply */ }
+    }
   }
+}
+
+/** The gist of a finished reply for the lead chat: its last paragraphs, about 700 characters. */
+function reportOf(turn: Extract<ChatTurn, { role: "assistant" }>): string {
+  const text = turn.parts.filter((p) => p.kind === "text").map((p) => (p as { text: string }).text).join("").trim();
+  if (!text) return "";
+  if (text.length <= 900) return text;
+  const paras = text.split(/\n\s*\n/);
+  let out = "";
+  for (let i = paras.length - 1; i >= 0 && out.length < 700; i--) out = paras[i] + (out ? `\n\n${out}` : "");
+  return out.length > 1200 ? `…${out.slice(-1200)}` : `…\n\n${out}`;
 }
 
 /** Watch a run: replays everything so far from `from`, then live events. Returns unsubscribe. */

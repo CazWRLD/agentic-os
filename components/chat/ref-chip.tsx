@@ -82,7 +82,7 @@ function ago(ms: number): string {
   return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-export function RefChip({ href, children }: { href: string; children: React.ReactNode }) {
+export function RefChip({ href, children, plain }: { href: string; children: React.ReactNode; /** Small text instead of a chip (a reply's "from" label). */ plain?: boolean }) {
   const [kind, id] = href.split(":") as ["project" | "chat", string];
   const { projects, runs } = useRefs();
   const [open, setOpen] = useState(false);
@@ -133,10 +133,12 @@ export function RefChip({ href, children }: { href: string; children: React.Reac
     <>
       <a ref={anchor} href={target}
         onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide}
-        className="whitespace-nowrap rounded-md bg-[hsl(var(--bg-elevated))] px-1.5 py-[1px] font-medium text-[hsl(var(--fg-primary))] no-underline ring-1 ring-[hsl(var(--border-default))] transition-shadow [box-decoration-break:clone] hover:ring-[hsl(var(--accent-base)/0.6)] focus-visible:outline-none focus-visible:ring-[hsl(var(--accent-base))]"
+        className={plain
+          ? "inline-flex min-w-0 max-w-full items-center gap-1.5 text-[11px] font-medium text-[hsl(var(--fg-secondary))] no-underline hover:text-[hsl(var(--fg-primary))] hover:underline"
+          : "whitespace-nowrap rounded-md bg-[hsl(var(--bg-elevated))] px-1.5 py-[1px] font-medium text-[hsl(var(--fg-primary))] no-underline ring-1 ring-[hsl(var(--border-default))] transition-shadow [box-decoration-break:clone] hover:ring-[hsl(var(--accent-base)/0.6)] focus-visible:outline-none focus-visible:ring-[hsl(var(--accent-base))]"}
         aria-describedby={open ? `ref-${id}` : undefined}>
-        <span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full align-middle" style={{ background: dot(hue), boxShadow: lead ? `0 0 0 2px ${dot(hue)}55` : undefined }} />
-        {children}
+        <span className={plain ? "inline-block h-1.5 w-1.5 shrink-0 rounded-full" : "mr-1.5 inline-block h-1.5 w-1.5 rounded-full align-middle"} style={{ background: dot(hue), boxShadow: lead ? `0 0 0 2px ${dot(hue)}55` : undefined }} />
+        {plain ? <span className="truncate">{children}</span> : children}
         {lead && <Loader2 className="ml-1 inline h-3 w-3 animate-spin align-[-0.15em] text-[hsl(var(--accent-base))]" aria-label="working" />}
       </a>
       {open && pos && (
@@ -181,5 +183,19 @@ export function RefChip({ href, children }: { href: string; children: React.Reac
         </div>
       )}
     </>
+  );
+}
+
+/** The label over a report a project chat sent to the lead chat: ⤷ Project · chat title, with the live card on hover. */
+export function FromLabel({ from }: { from: { project: string; thread: string; title: string } }) {
+  const { projects } = useRefs();
+  const name = projects.find((p) => p.id === from.project)?.name;
+  return (
+    <div className="-mb-1 flex min-w-0 items-center gap-1 text-[hsl(var(--fg-dim))]">
+      <svg aria-hidden viewBox="0 0 16 12" className="h-3 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
+        <path d="M2 11 C2 5 4 3 10 3" /><path d="M8 1 L10.5 3 L8 5" />
+      </svg>
+      <RefChip href={`chat:${from.thread}`} plain>{name ? `${name} · ${from.title}` : from.title}</RefChip>
+    </div>
   );
 }

@@ -46,6 +46,7 @@ export function ProjectsApp({ token, agent }: { token: string; agent: string }) 
   const runs = useRuns(token);
   const [projects, setProjects] = useState<ProjectRow[] | null>(null);
   const [home, setHome] = useState("");
+  const [lead, setLead] = useState<string | null>(null);
   const [panes, setPanes] = useState<Pane[]>([]);
   const [focus, setFocus] = useState(0);
   const [showList, setShowList] = useState(true);
@@ -58,8 +59,9 @@ export function ProjectsApp({ token, agent }: { token: string; agent: string }) 
     try {
       const r = await fetch("/api/projects", { headers: auth, cache: "no-store" });
       if (!r.ok) return;
-      const d = (await r.json()) as { projects: ProjectRow[]; home: string };
+      const d = (await r.json()) as { projects: ProjectRow[]; home: string; lead: string | null };
       setProjects(d.projects);
+      setLead(d.lead);
       setHome(d.home);
     } catch { /* keep what we have */ }
   }, [auth]);
@@ -239,8 +241,9 @@ export function ProjectsApp({ token, agent }: { token: string; agent: string }) 
               );
             })}
           </nav>
-          <a href="/chat" className="m-2 flex items-center gap-2 rounded-md px-2 py-1.5 text-xs text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--bg-elevated))] hover:text-[hsl(var(--fg-primary))]">
-            <MessageSquare className="h-3.5 w-3.5" /> General chat (no project)
+          <a href={lead ? `/chat?thread=${encodeURIComponent(lead)}` : "/chat"} title="Every project reports here when it finishes a task, labelled with where it came from"
+            className="m-2 flex items-center gap-2 rounded-md px-2 py-1.5 text-xs text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--bg-elevated))] hover:text-[hsl(var(--fg-primary))]">
+            <MessageSquare className="h-3.5 w-3.5" /> {lead ? "Lead chat: project reports" : "General chat (no project)"}
           </a>
         </aside>
       )}

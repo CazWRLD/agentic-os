@@ -17,7 +17,7 @@ type Ctl = AbortController & { detached?: boolean };
 import { findSkills, type FindableSkill } from "@/lib/skill-finder";
 import { isHousekeeping, isPlanStep, planFrom, planProgress, stepsByPlanItem, stepsSummary, stepFailed, stepDetail, stepDoing, stepLabel, type PlanItem } from "@/lib/chat-steps";
 import { Markdown } from "./markdown";
-import { linkProjects, setRefToken, useRefs } from "./ref-chip";
+import { FromLabel, linkProjects, setRefToken, useRefs } from "./ref-chip";
 import { BrowserPanel, useBrowser } from "./browser-panel";
 import { useReplyVoice } from "./use-reply-voice";
 import { useTalkMode } from "./use-talk-mode";
@@ -99,6 +99,20 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   threadIdRef.current = threadId;
   const [notice, setNotice] = useState<string | null>(null);
   const runs = useRuns(token);
+  // A project task finishing sends a report to the lead chat: if that's the chat on screen, show it.
+  const projectDone = runs.runs.filter((r) => r.project && r.status !== "running").map((r) => r.thread_id + r.status).join();
+  const firstDone = useRef(true);
+  useEffect(() => {
+    if (firstDone.current) { firstDone.current = false; return; }
+    const id = viewThread.current;
+    if (!id || abort.current) return;
+    void fetch(`/api/chat/threads/${id}`, { headers: auth }).then(async (r) => {
+      if (!r.ok || viewThread.current !== id || abort.current) return;
+      const t = (await r.json()) as ChatThread;
+      setTurns((ts) => (t.turns.length > ts.length ? t.turns : ts));
+    }).catch(() => {});
+    void loadThreads();
+  }, [projectDone]); // eslint-disable-line react-hooks/exhaustive-deps
   const scroller = useRef<HTMLDivElement | null>(null);
   const stick = useRef(true);
   const box = useRef<HTMLTextAreaElement | null>(null);
@@ -1052,6 +1066,7 @@ export function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave }: {
   const lastIsText = turn.parts[turn.parts.length - 1]?.kind === "text";
   return (
     <div className="flex flex-col gap-2">
+      {turn.from && <FromLabel from={turn.from} />}
       <div className="flex items-center gap-2">
         <AgentMark />
         <span className="text-xs font-medium text-[hsl(var(--fg-secondary))]">{agent}</span>
