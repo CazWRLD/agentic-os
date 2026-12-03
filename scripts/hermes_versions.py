@@ -38,6 +38,9 @@ except ImportError:  # pragma: no cover
 
 READY = ".agentic-os-ready"          # written last: a folder without it is an unfinished build
 BUILT = ".agentic-os-built"          # built but not yet prepared and tested
+PREPARED = ".agentic-os-prepared"    # components set up and a real model call answered from this folder
+SETUP_FAILED = re.compile(r"completion failed[^\n]*|running with the previous dependencies[^\n]*|"
+                          r"No module named '?(anthropic|openai)'?", re.I)
 EXTRAS_WANTED = ["all", "voice", "tts-premium", "edge-tts"]
 CARRY = [".hermes", ".hermes-runtime", ".hermes-bootstrap-complete"]  # untracked bits every install needs
 MIN_FREE_GB = 8
@@ -247,7 +250,7 @@ class Builder:
             if (info and p.resolve() != cur and time.time() - info.get("built", 0) < 3 * 86400
                     and info.get("from_head") == plan["head"] and info.get("release") == plan["release"]
                     and info.get("branch_heads") == plan["branch_heads"]):
-                return p, bool(ready)
+                return p, bool(ready) and (p / PREPARED).exists()
         return None
 
     def build(self, plan: dict) -> Path:
@@ -379,13 +382,9 @@ class Builder:
         # switch itself is quick. It only adds an environment for the new folder; the running one is
         # left alone.
         self.ctx.phase("prepare")
-        env = {"HERMES_HOME": os.environ.get("HERMES_HOME", "")} if os.environ.get("HERMES_HOME") else None
-        code, out = self.ctx.run_logged([str(py), "-c", "import cli, run_agent, gateway.run, hermes_cli.main; "
-                                         "print('IMPORTS OK')"], 2400, cwd=dest, env=env)
-        if code != 0 or "IMPORTS OK" not in out:
-            last = [l.strip() for l in out.splitlines() if l.strip()]
-            raise BuildFailed("The new version couldn't set up its components: " +
-                              (last[-1][:200] if last else f"exit {code}") + ". Nothing was changed.")
+        problem = self.prepare(dest)
+        if problem:
+            raise BuildFailed(f"The new version couldn't set up its components ({problem}). Nothing was changed.")
         self.ctx.phase("test")
         problems = self.smoke_test(dest)
         if problems:
@@ -394,6 +393,57 @@ class Builder:
         info = dict(info, version=self.version_of(dest, test_home), tested=time.time())
         (dest / READY).write_text(json.dumps(info, indent=1), encoding="utf-8")
         return dest
+
+    def prepare(self, tree: Path) -> str | None:
+        """Make `tree` ready to run Celeste for real, before anything points at it: its dependency
+        environment set up (with retries: antivirus can hold a just-written file for a while), the
+        model provider's package importable, and one real, tiny model call answered. Returns the
+        problem, or None. Writes PREPARED so a later Go back to this folder skips it."""
+        hermes = tree / "venv" / "Scripts" / "hermes.exe"
+        py = tree / "venv" / "Scripts" / "python.exe"
+        importer = ("import importlib, cli, run_agent, gateway.run, hermes_cli.main\n"
+                    "for m in ('anthropic', 'openai'):\n"
+                    "    importlib.import_module(m)\n"
+                    "print('IMPORTS OK')")
+        def last_line(out: str, code: int) -> str:
+            lines = [l.strip() for l in out.splitlines() if l.strip()]
+            return lines[-1][:200] if lines else f"exit {code}"
+
+        problem = "setup didn't run"
+        for attempt in range(4):
+            self.ctx.detail("Setting up components" + (f" (try {attempt + 1} of 4)" if attempt else ""))
+            # hermes.exe runs from its own per-folder dependency environment, set up by `pm repair`;
+            # a failed setup only shows as "running with the previous dependencies", so look for that.
+            code, out = self.ctx.run_logged([str(hermes), "pm", "repair"], 1800, cwd=tree,
+                                            env={"UV_CONCURRENT_INSTALLS": "1"})
+            code2, out2 = self.ctx.run_logged([str(hermes), "--version"], 900, cwd=tree)
+            setup_failed = SETUP_FAILED.search(out + out2)
+            if code == 0 and code2 == 0 and not setup_failed:
+                code, out = self.ctx.run_logged([str(py), "-c", importer], 900, cwd=tree)
+                if code == 0 and "IMPORTS OK" in out:
+                    problem = None
+                    break
+                problem = last_line(out, code)
+            else:
+                problem = (setup_failed.group(0) if setup_failed else last_line(out + out2, code or code2))
+            if "os error 32" in (out + out2).lower() or "being used by another process" in (out + out2).lower():
+                problem += " (a file was held open, usually by antivirus scanning it)"
+            self.ctx.cancelled()
+            time.sleep(20 * (attempt + 1))
+        if problem:
+            return problem
+        self.ctx.detail("Asking the model one tiny question on this version")
+        profile = getattr(self.ctx, "profile", "default") or "default"
+        args = [str(hermes)] + ([] if profile == "default" else ["-p", profile]) + \
+            ["chat", "-q", "Reply with just the word: pong", "--oneshot", "-Q"]
+        for attempt in range(2):
+            code, out = self.ctx.run_logged(args, 600, cwd=tree)
+            answered = any(re.sub(r"[^a-z]", "", l.lower()) == "pong" for l in out.splitlines())
+            if code == 0 and answered and not SETUP_FAILED.search(out):
+                (tree / PREPARED).write_text(json.dumps({"at": time.time()}), encoding="utf-8")
+                return None
+            time.sleep(10)
+        return "the model didn't answer on it: " + last_line(out, code)
 
     def smoke_test(self, tree: Path) -> list[str]:
         py = tree / "venv" / "Scripts" / "python.exe"

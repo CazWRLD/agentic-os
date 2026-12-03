@@ -25,6 +25,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import tkinter as tk
 from pathlib import Path
 from tkinter import ttk
@@ -70,15 +72,16 @@ SIDE_PHASES: list[tuple[str, str, str | None, float]] = [
     ("code", "Getting the new version", None, 90),
     ("python", "Installing components", r"Resolved \d+ packages|Prepared \d+ packages", 240),
     ("build", "Building the web and terminal apps", r"Building the TUI|Building the web UI", 300),
-    ("prepare", "Setting up the new version's components", None, 420),
+    ("prepare", "Setting up the new version and asking the model a test question", None, 480),
     ("test", "Testing the new version", None, 60),
     ("switch", "Switching Celeste over", None, 30),
-    ("verify", "Checking Celeste answers", None, 45),
+    ("verify", "Checking Celeste answers a real question", None, 90),
 ]
 ROLLBACK_PHASES: list[tuple[str, str, str | None, float]] = [
     ("check", "Finding the previous version", None, 5),
+    ("prepare", "Getting the previous version ready", None, 300),
     ("switch", "Switching Celeste back", None, 30),
-    ("verify", "Checking Celeste answers", None, 45),
+    ("verify", "Checking Celeste answers a real question", None, 90),
 ]
 GIT_PCT = re.compile(r"(?:Updating files|Receiving objects|Resolving deltas|Checking out files):\s+(\d{1,3})%")
 
@@ -303,6 +306,15 @@ class Updater(App):
                 prev = Path(v.state().get("previous") or "")
                 if not prev.name or not prev.is_dir() or prev.resolve() == v.current().resolve():
                     raise BuildFailed("There's no previous version to go back to yet. One is kept after each update.")
+                # A folder that hasn't run from where it sits now (the original, after its move) sets up
+                # its components first: do that while Celeste keeps running, and only switch if a real
+                # model call answers from it.
+                self.phase("prepare")
+                if not (prev / ".agentic-os-prepared").exists():
+                    self.detail("Getting the previous version ready while Celeste keeps running")
+                    problem = b.prepare(prev)
+                    if problem:
+                        raise BuildFailed(f"The previous version couldn't start ({problem}). Nothing was changed.")
                 self.switch(v, prev, release, old_version, going_back=True)
                 return
             self.detail("Asking Hermes about new releases")
@@ -368,12 +380,43 @@ class Updater(App):
             time.sleep(3)
         return False
 
+    def model_answers(self) -> str | None:
+        """One real, tiny chat through the gateway, the same road the Console's Chat takes.
+        Returns the problem, or None when the model answered."""
+        key = profile_env(self.profile, "API_SERVER_KEY")
+        body = json.dumps({"model": "hermes-agent", "stream": False,
+                           "messages": [{"role": "user", "content": "Reply with just the word: pong"}]}).encode()
+        problem = "no answer"
+        for attempt in range(2):
+            req = urllib.request.Request(self.gw_url + "/v1/chat/completions", data=body, method="POST",
+                                         headers={"Content-Type": "application/json",
+                                                  **({"Authorization": f"Bearer {key}"} if key else {})})
+            try:
+                with urllib.request.urlopen(req, timeout=240) as r:
+                    data = json.loads(r.read().decode("utf-8", "replace"))
+                text = (data.get("choices") or [{}])[0].get("message", {}).get("content") or ""
+                if "pong" in text.lower():
+                    return None
+                problem = f"unexpected answer: {text[:80]!r}"
+            except urllib.error.HTTPError as e:
+                problem = f"HTTP {e.code}: {e.read(300).decode('utf-8', 'replace')}"
+            except (OSError, ValueError) as e:
+                problem = str(e)[:160]
+            log.info("model check try %d: %s", attempt + 1, problem)
+            time.sleep(5)
+        return problem
+
     def verify(self, console_was_up: bool) -> list[str]:
         fails = []
         if not self.wait_gateway(60):
             fails.append("Celeste's gateway didn't answer")
         elif not self.api_answers():
             fails.append("Celeste's API didn't answer")
+        else:
+            self.detail("Asking Celeste one tiny question to be sure the model answers")
+            problem = self.model_answers()
+            if problem:
+                fails.append(f"the model didn't answer through Celeste ({problem})")
         if self.hermes_version() == "unknown":
             fails.append("`hermes --version` failed")
         if console_was_up and not self.console_healthy():

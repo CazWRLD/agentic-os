@@ -840,15 +840,24 @@ class App:
             self.gateway_proc = subprocess.Popen(args + ["gateway", "run", "--accept-hooks"], stdout=out,
                                                  stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                                  creationflags=DETACHED)
-        deadline = time.time() + 120
-        while time.time() < deadline:
+        # A Hermes folder's first start can spend minutes setting up its components before it listens.
+        # While the process is alive and working, wait for it (up to 6 minutes) instead of starting a
+        # second one next to it; past that, stop it so the next try starts clean.
+        started = time.time()
+        while time.time() - started < 360:
             if self.gateway_proc.poll() is not None:
                 break
             if sc.listening(self.gw_port):
                 self.gateway_fails = 0
                 self.set_status("Hermes running.", gateway="running")
                 return True
+            if time.time() - started > 120 and int(time.time() - started) % 30 == 0:
+                self.set_status("Hermes is still starting (setting up its components the first time).",
+                                gateway="starting")
             time.sleep(1)
+        if self.gateway_proc.poll() is None:
+            for p in sc.child_tree(self.gateway_proc.pid):
+                sc.terminate(p)
         self.set_status(f"Hermes didn't start. {self.gateway_failure_reason()}", gateway="down")
         return False
 
