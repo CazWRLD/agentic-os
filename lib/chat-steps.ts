@@ -45,6 +45,40 @@ export function planFrom(steps: ChatStep[]): PlanItem[] | null {
   return order.map((id) => byId.get(id)!);
 }
 
+/**
+ * Which plan item each tool call was made for: the item that was in progress
+ * when the call ran (the latest one, if the plan moved on without starting
+ * another). Steps from before the plan existed stay unassigned.
+ */
+export function stepsByPlanItem(steps: ChatStep[]): Map<ChatStep, string> {
+  const out = new Map<ChatStep, string>();
+  let current: string | null = null;
+  for (const s of steps) {
+    if (isPlanStep(s)) {
+      let active: string | null = null;
+      for (const m of (s.output ?? "").matchAll(TODO_ITEM)) if (m[3] === "in_progress") active = unescape(m[1]);
+      if (active) current = active;
+      continue;
+    }
+    if (current && !isHousekeeping(s)) out.set(s, current);
+  }
+  return out;
+}
+
+/** A finished tool call whose result says it failed (non-zero exit, an error, success: false). Results are cut at 500 characters, so this can miss some. */
+export function stepFailed(s: ChatStep): boolean {
+  const o = s.output ?? "";
+  if (s.status !== "done" || !o.startsWith("{")) return false;
+  return /"exit_code":\s*-?[1-9]/.test(o) || /"success":\s*false/.test(o) || /"status":\s*"(error|failed)"/.test(o) || /^\{\s*"error":\s*"/.test(o);
+}
+
+/** "12 steps · 8.4s" for a run of tool calls. */
+export function stepsSummary(steps: ChatStep[]): string {
+  const ms = steps.reduce((t, s) => t + (s.ended ? s.ended - s.started : 0), 0);
+  const n = `${steps.length} ${steps.length === 1 ? "step" : "steps"}`;
+  return ms > 0 ? `${n} · ${ms >= 60000 ? `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s` : `${(ms / 1000).toFixed(1)}s`}` : n;
+}
+
 export function planProgress(plan: PlanItem[]) {
   const done = plan.filter((p) => p.status === "completed").length;
   const active = plan.filter((p) => p.status !== "cancelled").length;
