@@ -8,6 +8,7 @@ import { voiceStatus } from "@/lib/voice";
 import { SpeakButton } from "@/components/voice/speak-button";
 import { BrainViewSettings } from "@/components/settings/brain-view-settings";
 import { CelesteCard } from "@/components/settings/celeste-card";
+import { AutocorrectSettings } from "@/components/settings/autocorrect-settings";
 
 export const dynamic = "force-dynamic";
 
@@ -22,13 +23,14 @@ export default async function SettingsPage() {
       <header className="mb-6">
         <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
         <p className="text-sm text-muted-foreground">
-          Brain view display options, plus the Console&apos;s runtime configuration.
+          Brain view and autocorrect options, plus the Console&apos;s runtime configuration.
         </p>
       </header>
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <CelesteCard token={getOrCreateToken()} agent={cfg.agent_name || "Celeste"} />
         <BrainViewSettings />
+        <AutocorrectSettings />
         <Card>
           <CardHeader>
             <CardTitle className="text-sm font-medium">Runtime config</CardTitle>
