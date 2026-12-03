@@ -1,11 +1,11 @@
 import type { MetadataRoute } from "next";
 
-/** Makes the Console installable as its own app window (Edge / Chrome: "Install Agentic OS"). */
+/** Makes the Console installable as its own app window (Edge / Chrome: "Install Dark Horses"). */
 export default function manifest(): MetadataRoute.Manifest {
   return {
     id: "/",
-    name: "Agentic OS",
-    short_name: "Agentic OS",
+    name: "Dark Horses",
+    short_name: "Dark Horses",
     description: "Your AI C-suite. On your machine. Yours to keep.",
     start_url: "/",
     scope: "/",

@@ -56,7 +56,7 @@ export async function POST(req: NextRequest) {
         const run = await hermes().startRun({
           input,
           instructions:
-            "You are the media analyst in the Media Lab page of the Agentic OS Console. Markdown renders here. " +
+            "You are the media analyst in the Media Lab page of Dark Horses. Markdown renders here. " +
             "Use your tools to actually look at the file; never guess at contents you have not seen. Be concrete and specific.",
         });
         runId = run.run_id;

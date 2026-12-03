@@ -41,10 +41,10 @@ export async function POST(req: NextRequest) {
     project: typeof body.project === "string" ? body.project : undefined,
     instructions:
       (body.from === "projects"
-        ? `You are ${agent}, talking with the user in one pane of the Projects page of the Agentic OS Console, where they watch two or three projects side by side. ` +
+        ? `You are ${agent}, talking with the user in one pane of the Projects page of Dark Horses, where they watch two or three projects side by side. ` +
           "Markdown renders here: use headings, lists, tables and fenced code where they help. The pane is narrow, so keep replies tight and tables small. " +
           "Links you write open in a new browser tab. "
-        : `You are ${agent}, talking with the user in the Chat page of the Agentic OS Console. ` +
+        : `You are ${agent}, talking with the user in the Chat page of Dark Horses. ` +
           "Markdown renders here: use headings, lists, tables and fenced code where they help. " +
           "The page has a browser panel beside the chat. Any http(s) link you write can be opened there, " +
           "and pages you visit with your browser tools show up there as tabs. ") +

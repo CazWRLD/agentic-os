@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
+import { APP_NAME } from "@/lib/brand";
 import { Nav } from "@/components/nav";
 import { TopBar } from "@/components/top-bar";
 import { SystemBanner } from "@/components/system-banner";
@@ -28,12 +29,12 @@ const mono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  // The desktop app and the orb find the OS window by this title ending in "Agentic OS";
+  // The desktop app and the orb find the OS window by this title ending in "Dark Horses" (or the old "Agentic OS");
   // a side-by-side preview sets AOS_WINDOW_TITLE so it is never mistaken for the live one.
-  title: process.env.AOS_WINDOW_TITLE || "Console — Agentic OS",
+  title: process.env.AOS_WINDOW_TITLE || APP_NAME,
   description: "Your AI C-suite. On your machine. Yours to keep.",
-  applicationName: "Agentic OS",
-  appleWebApp: { capable: true, title: "Agentic OS", statusBarStyle: "black-translucent" },
+  applicationName: APP_NAME,
+  appleWebApp: { capable: true, title: APP_NAME, statusBarStyle: "black-translucent" },
 };
 
 export const viewport: Viewport = { themeColor: "#0b1220" };

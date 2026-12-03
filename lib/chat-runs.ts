@@ -338,7 +338,7 @@ export function handOff(turn: Extract<ChatTurn, { role: "assistant" }>, from: st
       if (!project || !task || field("chat") || started >= 3 || !readProject(project)) return block;
       const res = startTurn({
         text: task, project, background: true, reportTo: from,
-        instructions: "You are working on a task handed to you from the user's lead chat in the Agentic OS Console. The user isn't watching this chat, " +
+        instructions: "You are working on a task handed to you from the user's lead chat in Dark Horses. The user isn't watching this chat, " +
           "so finish the task fully on your own, then end with a short summary of what you did and anything you need from them. " +
           "Use your todo_list tool to plan anything with more than a couple of steps. Markdown renders. " +
           `(Handed off from chat ${from}.)`,

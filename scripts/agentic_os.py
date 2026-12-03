@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agentic OS desktop app for Windows: launcher, supervisor and tray icon. Standard library only.
+"""Dark Horses desktop app for Windows: launcher, supervisor and tray icon. Standard library only.
 
   pythonw agentic_os.py               open the app: start what's missing, open the window, stay in the tray
   python  agentic_os.py --background  same, without opening a window (used by Start with Windows)
@@ -51,7 +51,7 @@ import start_celeste as sc  # noqa: E402  (port + process helpers shared with th
 REPO = Path(__file__).resolve().parent.parent
 APP_DIR = Path.home() / ".hermes" / "agentic-os"
 LOG_DIR = APP_DIR / "logs"
-ICON = APP_DIR / "agentic-os.ico"
+ICON = APP_DIR / "dark-horses.ico"
 SPLASH = Path(__file__).resolve().parent / "app" / "starting.html"
 ORB = Path(__file__).resolve().parent / "orb.py"  # the floating orb's window controller
 JOBS_DIR = APP_DIR / "requests"          # the Console drops Update/Restart Celeste requests here
@@ -279,7 +279,7 @@ user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 
 
 def find_app_window(include_hidden: bool = False) -> int | None:
-    """The Console's app window: a Chromium window whose title ends in 'Agentic OS' (browser tabs add the browser name).
+    """The Console's app window: a Chromium window whose title ends in 'Dark Horses' (browser tabs add the browser name).
     include_hidden also finds it while it is folded into the orb (scripts/orb.py takes it off the taskbar)."""
     found: list[int] = []
 
@@ -292,7 +292,7 @@ def find_app_window(include_hidden: bool = False) -> int | None:
             return True
         title = ctypes.create_unicode_buffer(256)
         user32.GetWindowTextW(hwnd, title, 256)
-        if title.value.rstrip().endswith("Agentic OS"):
+        if title.value.rstrip().endswith(("Dark Horses", "Agentic OS")):  # the app's name, and its old one
             found.append(hwnd)
             return False
         return True
@@ -381,12 +381,12 @@ class Tray:
         wc = WNDCLASSEXW(cbSize=ctypes.sizeof(WNDCLASSEXW), lpfnWndProc=self._proc, hInstance=hinst,
                          lpszClassName=class_name)
         user32.RegisterClassExW(ctypes.byref(wc))
-        self.hwnd = user32.CreateWindowExW(0, class_name, "Agentic OS", 0, 0, 0, 0, 0, None, None, hinst, None)
+        self.hwnd = user32.CreateWindowExW(0, class_name, "Dark Horses", 0, 0, 0, 0, 0, None, None, hinst, None)
         self._taskbar_created = user32.RegisterWindowMessageW("TaskbarCreated")
         self.icon_ok = self._load_icon()
         self.icon_warn = user32.LoadIconW(None, ctypes.c_void_p(32515))  # IDI_WARNING
         self._icon = self.icon_ok
-        self._tip = "Agentic OS"
+        self._tip = "Dark Horses"
         self._add()
 
     def _load_icon(self):
@@ -540,7 +540,7 @@ class App:
                     f"Hermes {s['gateway']}" if s["gateway"] not in ("running", "not watched") else "",
                     "model failing" if s["model"] in ("down", "degraded") else ""]
         problems = [p for p in problems if p]
-        tip = "Agentic OS: " + (", ".join(problems) if problems else "running")
+        tip = "Dark Horses: " + (", ".join(problems) if problems else "running")
         if self.update_ready:
             tip += " (update ready)"
         self.tray.update(tip, warn=bool(problems) and s["console"] not in ("starting", "building", "updating"))
@@ -745,7 +745,7 @@ class App:
             for back in [s for s in [previous, *self.fallback_slots()] if s and s != slot]:
                 self.set_status(f"The new build didn't start. Rolling back to {back}.", console="updating")
                 if self.start_console(back):
-                    self.toast(f"rollback:{slot}", "Agentic OS", "The new build didn't start, so the previous one is "
+                    self.toast(f"rollback:{slot}", "Dark Horses", "The new build didn't start, so the previous one is "
                                "back. Details in console.log.", NIIF_WARNING, once=False)
                     return False
             self.set_status("No build would start. See console.log and build.log.", console="down")
@@ -760,7 +760,7 @@ class App:
         slot = self.build(fp)
         if not slot:
             running = self.console_healthy()
-            self.toast(f"buildfail:{fp['fingerprint']}", "Agentic OS couldn't build the latest code",
+            self.toast(f"buildfail:{fp['fingerprint']}", "Dark Horses couldn't build the latest code",
                        "Still on the previous version." if running else "Open the tray menu > Open logs.",
                        NIIF_WARNING)
             if not running:
@@ -777,7 +777,7 @@ class App:
         if self.swap_to(slot):
             self.update_ready = None
             self.notified.discard("ready")
-            self.toast(f"updated:{fp['fingerprint']}", "Agentic OS updated",
+            self.toast(f"updated:{fp['fingerprint']}", "Dark Horses updated",
                        f"Now running {fp.get('commit') or 'the latest code'}{' (with local changes)' if fp.get('dirty') else ''}.")
 
     def ensure_console(self) -> None:
@@ -810,7 +810,7 @@ class App:
             if "console" not in self.gave_up:
                 self.gave_up.add("console")
                 self.set_status("The Console keeps crashing. Stopped restarting it.", console="crashing")
-                self.toast("gaveup:console", "Agentic OS keeps crashing",
+                self.toast("gaveup:console", "Dark Horses keeps crashing",
                            "Stopped restarting it. Tray menu > Open logs, then Restart Console.", NIIF_ERROR,
                            once=False)
             return
@@ -820,7 +820,7 @@ class App:
         candidates = [s for s in [self.current_slot(fp), self.served_slot, *self.fallback_slots()] if s]
         for slot in dict.fromkeys(candidates):
             if (REPO / slot / "BUILD_ID").exists() and self.start_console(slot):
-                self.toast(f"restart:{now}", "Agentic OS", f"The Console stopped answering ({reason}) and was "
+                self.toast(f"restart:{now}", "Dark Horses", f"The Console stopped answering ({reason}) and was "
                            "restarted.", NIIF_WARNING, once=False)
                 return
         self.set_status("The Console won't start from any build. See console.log.", console="down")
@@ -921,7 +921,7 @@ class App:
         self.restarts["gateway"] = recent + [now]
         self.set_status(f"Restarting Hermes: {reason}.", gateway="restarting")
         if self.bring_up_hermes():
-            self.toast(f"gwrestart:{now}", "Agentic OS", f"Hermes stopped answering ({reason}) and was restarted.",
+            self.toast(f"gwrestart:{now}", "Dark Horses", f"Hermes stopped answering ({reason}) and was restarted.",
                        NIIF_WARNING, once=False)
 
     # ---- Update / Restart Celeste (Hermes) jobs, asked for from the Console or the tray
@@ -1428,7 +1428,7 @@ class App:
             self.update_ready = fp
             if first:  # one notice per pending update, not one per edit while the code keeps changing
                 self.refresh_tray()
-                self.toast("ready", "Agentic OS update available",
+                self.toast("ready", "Dark Horses update available",
                            "The code changed since this build. Tray menu > Update now.")
         elif self.update_ready:
             self.update_ready = None
@@ -1552,7 +1552,7 @@ class App:
             on = not self.orb_prefs().get("enabled", True)
             if not self.orb_cmd({"cmd": "prefs", "prefs": {"enabled": on}}):
                 self.ensure_orb()
-            self.set_status("The orb is on: minimize Agentic OS to fold it in." if on else "The orb is off.")
+            self.set_status("The orb is on: minimize Dark Horses to fold it in." if on else "The orb is off.")
         elif cmd == "autostart":
             set_autostart(not autostart_enabled())
             self.set_status("Starts with Windows." if autostart_enabled() else "Won't start with Windows.")
@@ -1570,7 +1570,7 @@ class App:
         s = self.status
         paused = time.time() < self.paused_until
         return [
-            ("Open Agentic OS", "open", 0),
+            ("Open Dark Horses", "open", 0),
             ("-", None, 0),
             (f"Console: {s['console']}", None, 0),
             (f"Hermes: {s['gateway']}", None, 0),
@@ -1591,7 +1591,7 @@ class App:
 
     def run(self) -> int:
         self.tray = Tray(tray_class(self.port), self.command, self.menu)
-        self.set_status("Starting Agentic OS…")
+        self.set_status("Starting Dark Horses…")
         if not self.background and not self.console_healthy():
             self.open_splash()  # instant feedback while things start or build
         threading.Thread(target=self.supervise, daemon=True).start()
@@ -1605,7 +1605,7 @@ class App:
 
 def startup_link() -> Path:
     return (Path(os.environ["APPDATA"]) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
-            / "Agentic OS.lnk")
+            / "Dark Horses.lnk")
 
 
 def autostart_enabled() -> bool:
@@ -1620,7 +1620,7 @@ def set_autostart(on: bool) -> None:
     pyw = Path(sys.executable).with_name("pythonw.exe")
     ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:AOS_LNK);$s.TargetPath=$env:AOS_TARGET;"
           "$s.Arguments=$env:AOS_ARGS;$s.WorkingDirectory=$env:AOS_DIR;$s.IconLocation=$env:AOS_ICON;"
-          "$s.Description='Start Agentic OS in the tray';$s.Save()")
+          "$s.Description='Start Dark Horses in the tray';$s.Save()")
     env = dict(os.environ, AOS_LNK=str(lnk), AOS_TARGET=str(pyw if pyw.exists() else sys.executable),
                AOS_ARGS=f'"{Path(__file__).resolve()}" --background', AOS_DIR=str(REPO), AOS_ICON=f"{ICON},0")
     subprocess.run(["powershell", "-NoProfile", "-Command", ps], env=env, capture_output=True,
@@ -1715,9 +1715,9 @@ def main(argv: list[str] | None = None) -> int:
                 sc.free_port("gateway", 8642)
         return 0
 
-    # While the updater runs, Agentic OS stays closed: show the updater instead of starting.
+    # While the updater runs, Dark Horses stays closed: show the updater instead of starting.
     if updater_running():
-        hwnd = user32.FindWindowW(None, "Agentic OS Updater")
+        hwnd = user32.FindWindowW(None, "Dark Horses Updater")
         if hwnd:
             focus_window(hwnd)
         log.info("updater is running; not starting")
@@ -1733,7 +1733,7 @@ def main(argv: list[str] | None = None) -> int:
             send_remote(port, "open")
         log.info("already running on %s; handed over", port)
         return 0
-    log.info("==== Agentic OS app starting (port %s, gateway %s, background %s)", port, gateway, background)
+    log.info("==== Dark Horses app starting (port %s, gateway %s, background %s)", port, gateway, background)
     return App(port, gateway, background).run()
 
 

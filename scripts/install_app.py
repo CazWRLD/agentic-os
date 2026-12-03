@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install Agentic OS as a desktop app on Windows: Desktop and Start Menu shortcuts.
+"""Install Dark Horses as a desktop app on Windows: Desktop and Start Menu shortcuts.
 
   python install_app.py            create (or refresh) both shortcuts
   python install_app.py remove     delete them
@@ -19,8 +19,8 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-NAME = "Agentic OS"
-ICON = Path.home() / ".hermes" / "agentic-os" / "agentic-os.ico"
+NAME = "Dark Horses"
+ICON = Path.home() / ".hermes" / "agentic-os" / "dark-horses.ico"
 CONSOLE = "http://127.0.0.1:18443"
 
 
@@ -54,7 +54,7 @@ def make_shortcut(lnk: Path) -> None:
     ps = (
         "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:AOS_LNK);"
         "$s.TargetPath=$env:AOS_TARGET;$s.Arguments=$env:AOS_ARGS;$s.WorkingDirectory=$env:AOS_DIR;"
-        "$s.IconLocation=$env:AOS_ICON;$s.Description='Open Agentic OS';$s.Save()"
+        "$s.IconLocation=$env:AOS_ICON;$s.Description='Open Dark Horses';$s.Save()"
     )
     env = dict(os.environ, AOS_LNK=str(lnk), AOS_TARGET=str(target), AOS_ARGS=f'"{HERE / "agentic_os.py"}"',
                AOS_DIR=str(HERE.parent), AOS_ICON=f"{ICON},0")
@@ -72,7 +72,7 @@ def main() -> int:
     if sys.argv[1:2] == ["remove"]:
         for lnk in links:
             lnk.unlink(missing_ok=True)
-        print("Removed the Agentic OS shortcuts.")
+        print("Removed the Dark Horses shortcuts.")
         return 0
     try:
         write_icon()
@@ -82,7 +82,26 @@ def main() -> int:
     for lnk in links:
         make_shortcut(lnk)
     print("Installed: " + " and ".join(str(l) for l in links))
+    retire_old_shortcuts(links)
     return 0
+
+
+# Before the rename the app had its own shortcut ("Agentic OS") and Celeste had another that
+# started her stack. Dark Horses starts all of it, so those are moved aside (not deleted).
+OLD_NAMES = ("Agentic OS", "Celeste")
+OLD_DIR = Path.home() / ".hermes" / "agentic-os" / "old-shortcuts"
+
+
+def retire_old_shortcuts(links: list[Path]) -> None:
+    for folder in {l.parent for l in links}:
+        for name in OLD_NAMES:
+            old = folder / f"{name}.lnk"
+            if old.exists():
+                dest = OLD_DIR / folder.name / old.name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.unlink(missing_ok=True)
+                old.replace(dest)
+                print(f"Moved the old {name} shortcut to {dest}")
 
 
 if __name__ == "__main__":

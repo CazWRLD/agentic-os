@@ -39,6 +39,7 @@ import {
 } from "lucide-react";
 import { findSkills, findTasks, runSkillPrompt } from "@/lib/skill-finder";
 import { cn } from "@/lib/cn";
+import { APP_NAME, LOGO_PATH } from "@/lib/brand";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { useBrainPanel } from "@/lib/brain-panel";
 import { seenTasks, runKey, useRuns } from "@/lib/run-watch";
@@ -362,16 +363,16 @@ export function Nav({ agent = "Celeste", skills = [], token }: { agent?: string;
           <Link
             href="/"
             className={cn("flex items-center gap-2.5", collapsed && "mx-auto")}
-            title="Agentic OS"
+            aria-label={APP_NAME}
           >
             <BrandMark />
             {!collapsed && (
               <span className="flex flex-col leading-tight">
                 <span className="text-[13px] font-semibold tracking-tight text-[hsl(var(--fg-primary))]">
-                  Agentic OS
+                  {APP_NAME}
                 </span>
                 <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-[hsl(var(--fg-dim))]">
-                  Console
+                  with {agent}
                 </span>
               </span>
             )}
@@ -539,13 +540,11 @@ export function Nav({ agent = "Celeste", skills = [], token }: { agent?: string;
 
 /** Small orb mark that echoes the Brain view's core node. */
 function BrandMark() {
+  // The Dark Horses logo (lib/brand.ts).
   return (
-    <span
-      aria-hidden
-      className="relative grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-[hsl(var(--accent-base))] to-[hsl(var(--accent-glow))] shadow-[0_0_0_1px_hsl(var(--accent-base)/0.3),0_4px_14px_-4px_hsl(var(--accent-base)/0.6)]"
-    >
-      <Orbit className="h-4 w-4 text-white" />
-    </span>
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={LOGO_PATH} alt="" aria-hidden width={28} height={28}
+      className="h-7 w-7 shrink-0 rounded-lg object-cover shadow-[0_0_0_1px_rgba(255,255,255,0.12),0_4px_14px_-4px_rgba(120,160,255,0.5)]" />
   );
 }
 
