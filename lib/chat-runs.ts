@@ -184,7 +184,7 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
         };
         live.approval = a;
         emit(live, a);
-      } else if (ev.event === "approval.responded") {
+      } else if (ev.event === "approval.responded" || ev.event === "approval.settled") {
         live.approval = undefined;
         emit(live, { type: "approval_done", request_id: ev.request_id, choice: ev.choice });
       } else if (ev.event === "run.completed") {

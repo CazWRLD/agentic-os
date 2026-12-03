@@ -151,7 +151,7 @@ export type RunEvent =
       choices?: string[];
     }
   | {
-      event: "approval.responded";
+      event: "approval.responded" | "approval.settled";
       run_id: string;
       timestamp: number;
       choice?: string;
@@ -434,9 +434,19 @@ class HermesClient {
   }
 
   /** Answer a run's pending approval (POST /v1/runs/{id}/approval). */
-  async approveRun(runId: string, choice: ApprovalChoice, requestId?: string): Promise<{ resolved: number }> {
-    const body: Record<string, string> = { choice };
+  async approveRun(runId: string, choice: ApprovalChoice, requestId?: string): Promise<{ resolved?: number }> {
+    let body: Record<string, string | number> = { choice };
     if (requestId) body.request_id = requestId;
+    // Newer Hermes (session authority) accepts exactly { request_id, execution_generation, choice }
+    // and answers anything else with "invalid_params". The generation comes from the run's status.
+    const run = await this.runStatus(runId);
+    if (typeof run?.execution_generation === "number") {
+      const approvals = (run.pending_controls ?? []).filter((p) => p.kind === "approval");
+      const rid = (requestId && approvals.some((p) => p.prompt_id === requestId) ? requestId : undefined)
+        ?? approvals[0]?.prompt_id ?? requestId;
+      if (!rid) throw new Error("Nothing is waiting for approval anymore.");
+      body = { request_id: rid, execution_generation: run.execution_generation, choice };
+    }
     const r = await fetch(`${this.baseUrl}/v1/runs/${runId}/approval`, {
       method: "POST",
       headers: this.headers(),
@@ -445,9 +455,21 @@ class HermesClient {
     });
     if (!r.ok) {
       const t = await r.text().catch(() => "");
-      throw new Error(`Approval failed: ${r.status} ${t.slice(0, 300)}`.trim());
+      throw new Error(approvalError(r.status, t));
     }
-    return (await r.json()) as { resolved: number };
+    return (await r.json()) as { resolved?: number };
+  }
+
+  /** GET /v1/runs/{id}: status, plus (newer Hermes) execution_generation and pending prompts. */
+  private async runStatus(runId: string): Promise<{
+    status?: string; execution_generation?: number; pending_controls?: { kind?: string; prompt_id?: string }[];
+  } | null> {
+    try {
+      const r = await fetch(`${this.baseUrl}/v1/runs/${runId}`, { headers: this.headers(), signal: AbortSignal.timeout(10_000) });
+      return r.ok ? await r.json() : null;
+    } catch {
+      return null;
+    }
   }
 
   // ------------------------------------------------------------------------
@@ -683,4 +705,17 @@ export function readGatewayStateFromDisk(): HermesStatus {
   } catch {
     return { running: false };
   }
+}
+
+/** A failed approval answer, in plain words (the raw Hermes reply stays at the end for support). */
+function approvalError(status: number, body: string): string {
+  const code = /"code"\s*:\s*"([\w-]+)"/.exec(body)?.[1] ?? /"message"\s*:\s*"([\w-]+)"/.exec(body)?.[1] ?? "";
+  const plain: Record<string, string> = {
+    approval_not_pending: "That request already ended (answered, or timed out after 5 minutes).",
+    approval_not_active: "That request already ended (answered, or timed out after 5 minutes).",
+    stale_generation: "That request belonged to an earlier step and already ended.",
+    not_found: "That run already finished.",
+    invalid_params: "Hermes didn't accept the answer's format.",
+  };
+  return plain[code] ? `${plain[code]} (${status} ${code})` : `Approval failed: ${status} ${body.slice(0, 300)}`.trim();
 }
