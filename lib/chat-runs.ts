@@ -13,11 +13,12 @@
 
 import { hermes, type ApprovalChoice } from "./hermes";
 import {
-  historyFor, newThreadId, readThread, saveThread, titleFrom,
+  historyFor, newThreadId, readThread, relayReport, saveThread, titleFrom, type Report,
   type ChatPart, type ChatStep, type ChatThread, type ChatTurn,
 } from "./chats";
 import { isHousekeeping, isPlanStep, planFrom, stepDoing } from "./chat-steps";
 import { modelErrorMessage, recordModelRun } from "./model-health";
+import { listProjects, projectInstructions, readProject } from "./projects";
 
 /** What a page receives, as NDJSON lines (see app/api/chat/route.ts). */
 export type RunEvent =
@@ -42,6 +43,8 @@ type Status = "running" | "done" | "stopped" | "error";
 type Live = {
   threadId: string;
   title: string;
+  /** The project the chat belongs to, if any. */
+  project?: string;
   /** Started as a background task (from "Run in background" or moved there). */
   background: boolean;
   runId: string | null;
@@ -63,6 +66,8 @@ type Live = {
 export type RunSummary = {
   thread_id: string;
   title: string;
+  project?: string;
+  project_name?: string;
   background: boolean;
   status: Status;
   started: number;
@@ -72,12 +77,17 @@ export type RunSummary = {
   plan?: { done: number; total: number };
   /** The start of the reply, once there is one. */
   preview?: string;
+  /** The reply ends by asking the user something: the project is waiting on them. */
+  asks?: boolean;
   error?: string;
 };
 
 // One registry per server process (kept on globalThis so dev reloads don't lose runs).
 const g = globalThis as unknown as { __aosRuns?: Map<string, Live> };
 const runs: Map<string, Live> = (g.__aosRuns ??= new Map());
+
+/** Project reports waiting for a chat that was mid-turn when they arrived. */
+const waiting: Map<string, Report[]> = ((globalThis as unknown as { __aosWaiting?: Map<string, Report[]> }).__aosWaiting ??= new Map());
 
 const KEEP_FINISHED_MS = 60 * 60_000;
 
@@ -104,13 +114,22 @@ export function startTurn(opts: {
   threadId?: string;
   instructions: string;
   background?: boolean;
+  /** For a new chat: the project it belongs to. An existing chat keeps its own. */
+  project?: string;
+  /** For a new project chat: the general chat it reports back to. */
+  reportTo?: string;
 }): { ok: true; live: Live } | { ok: false; status: number; error: string } {
   prune();
   let thread: ChatThread | null = opts.threadId ? readThread(opts.threadId) : null;
   if (opts.threadId && !thread) return { ok: false, status: 404, error: "thread not found" };
   if (thread && activeRun(thread.id)) return { ok: false, status: 409, error: "This chat is still working on your last message. Stop it, or start a new chat." };
   const now = Date.now();
-  if (!thread) thread = { id: newThreadId(), title: titleFrom(opts.text), created: now, updated: now, turns: [] };
+  if (!thread) {
+    if (opts.project && !readProject(opts.project)) return { ok: false, status: 404, error: "project not found" };
+    thread = { id: newThreadId(), title: titleFrom(opts.text), created: now, updated: now, turns: [], ...(opts.project ? { project: opts.project } : {}), ...(opts.project && opts.reportTo ? { reportTo: opts.reportTo } : {}) };
+  }
+  // A project's chat carries that project's brief, folder and memory (read fresh each turn), and nothing from the others.
+  const instructions = opts.instructions + (thread.project ? projectInstructions(thread.project) : projectsOverview());
 
   const history = historyFor(thread);
   thread.turns.push({ role: "user", content: opts.text, at: now });
@@ -121,12 +140,39 @@ export function startTurn(opts: {
   saveThread(thread);
 
   const live: Live = {
-    threadId: thread.id, title: thread.title, background: !!opts.background, runId: null, status: "running",
+    threadId: thread.id, title: thread.title, project: thread.project, background: !!opts.background, runId: null, status: "running",
     started: now, events: [], listeners: new Set(), turn, steps: [], stopRequested: false,
   };
   runs.set(thread.id, live);
-  void drive(live, thread, opts.text, history, opts.instructions);
+  void drive(live, thread, opts.text, history, instructions);
   return { ok: true, live };
+}
+
+/**
+ * For a general chat (not inside a project): the user's projects and where each
+ * stands, so the assistant can answer "how's the podcast going?" and point at them.
+ * References written as [Name](project:<id>) show as live chips with a status card.
+ */
+function projectsOverview(): string {
+  const ps = listProjects();
+  if (!ps.length) return "";
+  const live = summaries();
+  const lines = ps.map((p) => {
+    const rs = live.filter((r) => r.project === p.id);
+    const now = rs.filter((r) => r.status === "running");
+    const last = rs.find((r) => r.status !== "running");
+    const state = now.length
+      ? `working: ${now.map((r) => `[${r.title.replace(/[[\]]/g, "")}](chat:${r.thread_id}) (${r.plan ? `step ${Math.min(r.plan.done + 1, r.plan.total)} of ${r.plan.total}, ` : ""}${r.doing ?? "working"})`).join("; ")}`
+      : last ? `last task ${last.status === "done" ? "finished" : last.status === "stopped" ? "stopped" : "didn't finish"}: [${last.title.replace(/[[\]]/g, "")}](chat:${last.thread_id})`
+        : "idle";
+    return `- [${p.name}](project:${p.id})${p.brief ? `: ${p.brief.replace(/\s+/g, " ").slice(0, 160)}` : ""} (${state})`;
+  });
+  return "\n\nTHE USER'S PROJECTS: they run separate projects with you, each in its own workspace on the Projects page. This chat is outside all of them. " +
+    "When you mention a project or one of its tasks, write it exactly as the link below, for example [Name](project:<id>): it shows as a chip the user can hover for live status. " +
+    "Don't do a project's work yourself in this chat. To hand work to a project, end your reply with one block per task, exactly like this:\n" +
+    "```handoff\nproject: <project id>\ntask: <the full request, written so it stands on its own>\n```\n" +
+    "The Console starts each task in that project's own chat right away (up to three per reply), and the project reports back here when it's done. " +
+    "Say in a sentence what you handed off; don't promise results. Only hand off when the user asked for the work or agreed to it.\n" + lines.join("\n");
 }
 
 function emit(live: Live, ev: RunEvent) {
@@ -152,74 +198,93 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
   };
 
   emit(live, { type: "thread", id: t.id, title: t.title });
+  // With several projects starting at once, Hermes can refuse a run that has done
+  // nothing yet (its concurrency cap, or a dependency install another run started).
+  // Such a run gets one more try a few seconds later; a run that did any work never does.
+  const untouched = (attempt: number) =>
+    attempt === 0 && !parts.length && !live.stopRequested && !live.discarded && Date.now() - live.started < 120_000;
   try {
-    const run = await hermes().startRun({ input: text, conversationHistory: history, instructions });
-    live.runId = run.run_id;
-    emit(live, { type: "start", run_id: run.run_id });
-    if (live.stopRequested) void hermes().stopRun(run.run_id).catch(() => {});
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const run = await hermes().startRun({ input: text, conversationHistory: history, instructions });
+        live.runId = run.run_id;
+        emit(live, { type: "start", run_id: run.run_id });
+        if (live.stopRequested) void hermes().stopRun(run.run_id).catch(() => {});
 
-    for await (const ev of hermes().runEvents(run.run_id)) {
-      if (ev.event === "message.delta") {
-        appendText(ev.delta);
-        emit(live, { type: "text", text: ev.delta });
-      } else if (ev.event === "tool.started") {
-        const step: ChatStep = { tool: ev.tool ?? ev.tool_name ?? "tool", input: ev.preview, status: "running", started: Date.now() };
-        steps.push(step);
-        parts.push({ kind: "step", step });
-        emit(live, { type: "step", index: steps.length - 1, tool: step.tool, input: step.input });
-      } else if (ev.event === "tool.completed") {
-        // Hermes doesn't tag completions with an id: close the oldest open call of that tool.
-        const name = ev.tool ?? ev.tool_name ?? "tool";
-        const i = steps.findIndex((s) => s.status === "running" && s.tool === name);
-        if (i >= 0) {
-          steps[i].status = "done";
-          steps[i].output = ev.preview;
-          steps[i].ended = Date.now();
-          emit(live, { type: "step_done", index: i, output: ev.preview });
+        for await (const ev of hermes().runEvents(run.run_id)) {
+          if (ev.event === "message.delta") {
+            appendText(ev.delta);
+            emit(live, { type: "text", text: ev.delta });
+          } else if (ev.event === "tool.started") {
+            const step: ChatStep = { tool: ev.tool ?? ev.tool_name ?? "tool", input: ev.preview, status: "running", started: Date.now() };
+            steps.push(step);
+            parts.push({ kind: "step", step });
+            emit(live, { type: "step", index: steps.length - 1, tool: step.tool, input: step.input });
+          } else if (ev.event === "tool.completed") {
+            // Hermes doesn't tag completions with an id: close the oldest open call of that tool.
+            const name = ev.tool ?? ev.tool_name ?? "tool";
+            const i = steps.findIndex((s) => s.status === "running" && s.tool === name);
+            if (i >= 0) {
+              steps[i].status = "done";
+              steps[i].output = ev.preview;
+              steps[i].ended = Date.now();
+              emit(live, { type: "step_done", index: i, output: ev.preview });
+            }
+          } else if (ev.event === "approval.request") {
+            const a: PendingApproval = {
+              type: "approval", request_id: ev.request_id, command: ev.command, description: ev.description,
+              choices: ev.choices?.length ? ev.choices : ["once", "deny"], expires: Date.now() + APPROVAL_WINDOW_MS,
+            };
+            live.approval = a;
+            emit(live, a);
+          } else if (ev.event === "approval.responded" || ev.event === "approval.settled") {
+            live.approval = undefined;
+            emit(live, { type: "approval_done", request_id: ev.request_id, choice: ev.choice });
+          } else if (ev.event === "run.completed") {
+            // Some runs send the whole answer only here.
+            const said = parts.filter((p) => p.kind === "text").map((p) => (p as { text: string }).text).join("");
+            if (!said.trim() && ev.output) { appendText(ev.output); emit(live, { type: "text", text: ev.output }); }
+            if (!said.trim() && !ev.output && steps.length === 0) {
+              // A provider that fails quietly ends the run "completed" with nothing in it.
+              turn.status = "error";
+              turn.error = modelErrorMessage("");
+              recordModelRun(false, "empty reply");
+              continue;
+            }
+            turn.status = "done";
+            turn.usage = ev.usage ? { input_tokens: ev.usage.input_tokens, output_tokens: ev.usage.output_tokens } : undefined;
+            recordModelRun(true);
+          } else if (ev.event === "run.failed") {
+            if (live.stopRequested) { turn.status = "stopped"; continue; }
+            // Unfinished turns (iteration budget, partial) fail without an `error`: keep their text.
+            const extra = ev as { output?: string; turn_exit_reason?: string };
+            const said = parts.some((p) => p.kind === "text" && p.text.trim());
+            if (!said && extra.output) { appendText(extra.output); emit(live, { type: "text", text: extra.output }); }
+            const raw = ev.error || extra.turn_exit_reason || "";
+            turn.status = "error";
+            turn.error = ev.error ? modelErrorMessage(raw) : `The run stopped before finishing${raw ? ` (${raw})` : ""}.`;
+            if (ev.error) recordModelRun(false, raw);
+          }
+          saveSoon();
         }
-      } else if (ev.event === "approval.request") {
-        const a: PendingApproval = {
-          type: "approval", request_id: ev.request_id, command: ev.command, description: ev.description,
-          choices: ev.choices?.length ? ev.choices : ["once", "deny"], expires: Date.now() + APPROVAL_WINDOW_MS,
-        };
-        live.approval = a;
-        emit(live, a);
-      } else if (ev.event === "approval.responded" || ev.event === "approval.settled") {
-        live.approval = undefined;
-        emit(live, { type: "approval_done", request_id: ev.request_id, choice: ev.choice });
-      } else if (ev.event === "run.completed") {
-        // Some runs send the whole answer only here.
-        const said = parts.filter((p) => p.kind === "text").map((p) => (p as { text: string }).text).join("");
-        if (!said.trim() && ev.output) { appendText(ev.output); emit(live, { type: "text", text: ev.output }); }
-        if (!said.trim() && !ev.output && steps.length === 0) {
-          // A provider that fails quietly ends the run "completed" with nothing in it.
-          turn.status = "error";
-          turn.error = modelErrorMessage("");
-          recordModelRun(false, "empty reply");
+        if (turn.status === "error" && untouched(attempt)) {
+          turn.status = "streaming";
+          turn.error = undefined;
+          await new Promise((r) => setTimeout(r, 8000));
           continue;
         }
-        turn.status = "done";
-        turn.usage = ev.usage ? { input_tokens: ev.usage.input_tokens, output_tokens: ev.usage.output_tokens } : undefined;
-        recordModelRun(true);
-      } else if (ev.event === "run.failed") {
-        if (live.stopRequested) { turn.status = "stopped"; continue; }
-        // Unfinished turns (iteration budget, partial) fail without an `error`: keep their text.
-        const extra = ev as { output?: string; turn_exit_reason?: string };
-        const said = parts.some((p) => p.kind === "text" && p.text.trim());
-        if (!said && extra.output) { appendText(extra.output); emit(live, { type: "text", text: extra.output }); }
-        const raw = ev.error || extra.turn_exit_reason || "";
-        turn.status = "error";
-        turn.error = ev.error ? modelErrorMessage(raw) : `The run stopped before finishing${raw ? ` (${raw})` : ""}.`;
-        if (ev.error) recordModelRun(false, raw);
+        if (turn.status === "streaming") turn.status = live.stopRequested ? "stopped" : "done";
+        // A general chat can hand tasks to projects (```handoff blocks): start each one there.
+        if (turn.status === "done" && !live.project) handOff(turn, t.id);
+      } catch (e) {
+        if (untouched(attempt)) { await new Promise((r) => setTimeout(r, 8000)); continue; }
+        turn.status = live.stopRequested ? "stopped" : "error";
+        if (turn.status === "error") {
+          turn.error = modelErrorMessage((e as Error).message);
+          recordModelRun(false, (e as Error).message);
+        }
       }
-      saveSoon();
-    }
-    if (turn.status === "streaming") turn.status = live.stopRequested ? "stopped" : "done";
-  } catch (e) {
-    turn.status = live.stopRequested ? "stopped" : "error";
-    if (turn.status === "error") {
-      turn.error = modelErrorMessage((e as Error).message);
-      recordModelRun(false, (e as Error).message);
+      break;
     }
   } finally {
     for (const s of steps) if (s.status === "running") { s.status = "done"; s.ended = Date.now(); }
@@ -232,7 +297,68 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
       ? { type: "done", usage: turn.usage }
       : turn.status === "stopped" ? { type: "stopped" } : { type: "error", message: turn.error ?? "Something went wrong." });
     live.listeners.clear();
+    // A project's task reports back to the lead chat, labelled with where it came from.
+    if (live.project && !live.discarded && turn.status !== "stopped") {
+      try {
+        const text = reportOf(turn);
+        const report: Report = { project: live.project, thread: t.id, title: t.title, text, ok: turn.status === "done", asks: turn.status === "done" && asksUser(text) };
+        const r = relayReport(report, t.reportTo, (id) => !!activeRun(id));
+        if (r && !r.done) waiting.set(r.to, [...(waiting.get(r.to) ?? []), report]);
+      } catch { /* the project chat still has the reply */ }
+    }
+    // Reports that arrived while this chat was mid-turn go in now that its turn is saved.
+    const queued = waiting.get(t.id);
+    if (queued) {
+      waiting.delete(t.id);
+      for (const q of queued) try { relayReport(q, t.id, () => false); } catch { /* dropped */ }
+    }
   }
+}
+
+/** A reply that ends with a question for the user. */
+export function asksUser(text: string): boolean {
+  const last = text.trim().split(/\n\s*\n/).pop() ?? "";
+  return /\?\s*[)*_"'”]*\s*$/.test(last);
+}
+
+const HANDOFF = /```handoff[^\n]*\n([\s\S]*?)```/g;
+
+/**
+ * Start the tasks a general-chat reply handed to projects (up to three). Each
+ * block gets a `chat:` line with the new chat's id, so its card links to the work.
+ */
+export function handOff(turn: Extract<ChatTurn, { role: "assistant" }>, from: string) {
+  let started = 0;
+  for (const part of turn.parts) {
+    if (part.kind !== "text" || !part.text.includes("```handoff")) continue;
+    part.text = part.text.replace(HANDOFF, (block, body: string) => {
+      const field = (k: string) => new RegExp(`^\\s*${k}\\s*:\\s*(.+)$`, "mi").exec(body)?.[1]?.trim();
+      const project = field("project")?.replace(/^project:/, "");
+      const task = body.replace(/^\s*(project|chat)\s*:.*$/gim, "").replace(/^\s*task\s*:\s*/im, "").trim();
+      if (!project || !task || field("chat") || started >= 3 || !readProject(project)) return block;
+      const res = startTurn({
+        text: task, project, background: true, reportTo: from,
+        instructions: "You are working on a task handed to you from the user's lead chat in the Agentic OS Console. The user isn't watching this chat, " +
+          "so finish the task fully on your own, then end with a short summary of what you did and anything you need from them. " +
+          "Use your todo_list tool to plan anything with more than a couple of steps. Markdown renders. " +
+          `(Handed off from chat ${from}.)`,
+      });
+      if (!res.ok) return block;
+      started++;
+      return "```handoff\nproject: " + project + "\nchat: " + res.live.threadId + "\ntask: " + task + "\n```";
+    });
+  }
+}
+
+/** The gist of a finished reply for the lead chat: its last paragraphs, about 700 characters. */
+function reportOf(turn: Extract<ChatTurn, { role: "assistant" }>): string {
+  const text = turn.parts.filter((p) => p.kind === "text").map((p) => (p as { text: string }).text).join("").trim();
+  if (!text) return "";
+  if (text.length <= 900) return text;
+  const paras = text.split(/\n\s*\n/);
+  let out = "";
+  for (let i = paras.length - 1; i >= 0 && out.length < 700; i--) out = paras[i] + (out ? `\n\n${out}` : "");
+  return out.length > 1200 ? `…${out.slice(-1200)}` : `…\n\n${out}`;
 }
 
 /** Watch a run: replays everything so far from `from`, then live events. Returns unsubscribe. */
@@ -326,6 +452,8 @@ export function summaries(): RunSummary[] {
     return {
       thread_id: r.threadId,
       title: r.title,
+      project: r.project,
+      project_name: r.project ? readProject(r.project)?.name : undefined,
       background: r.background,
       status: r.status,
       started: r.started,
@@ -333,6 +461,7 @@ export function summaries(): RunSummary[] {
       doing: r.status !== "running" ? undefined : r.approval ? "Waiting for your approval" : current ? current.content : step ? stepDoing(step) : text ? "Writing the reply" : "Thinking",
       plan: total ? { done, total } : undefined,
       preview: text ? text.replace(/[#*_`>|]/g, "").replace(/\s+/g, " ").slice(0, 220) : undefined,
+      asks: r.status === "done" && asksUser(text) ? true : undefined,
       error: r.turn.error,
     };
   });

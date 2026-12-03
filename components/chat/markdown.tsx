@@ -1,5 +1,6 @@
 "use client";
 
+import { HandoffCard, RefChip, isRefHref } from "./ref-chip";
 import { Fragment, type ReactNode } from "react";
 
 /**
@@ -36,7 +37,9 @@ function blocks(src: string, onLink: LinkFn): ReactNode[] {
       i++;
       while (i < lines.length && !lines[i].trim().startsWith(fence[1])) body.push(lines[i++]);
       i++; // closing fence (or end of a still-streaming block)
-      out.push(<CodeBlock key={k()} lang={fence[2]} code={body.join("\n")} />);
+      // A task the assistant handed to a project: a card, not code.
+      if (fence[2] === "handoff") out.push(<HandoffCard key={k()} body={body.join("\n")} />);
+      else out.push(<CodeBlock key={k()} lang={fence[2]} code={body.join("\n")} />);
       continue;
     }
 
@@ -120,7 +123,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
 }
 
 // Inline: `code`, **bold**, *italic* / _italic_, [text](url), bare URLs.
-const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\[[^\]\n]+\]\((?:https?:\/\/|\/)[^)\s]+\))|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"\]])|((?:^|(?<=[\s(]))[*_][^*_\s][^*_\n]*[*_](?=[\s).,;:!?]|$))/g;
+const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\[[^\]\n]+\]\((?:https?:\/\/|\/|project:|chat:)[^)\s]+\))|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"\]])|((?:^|(?<=[\s(]))[*_][^*_\s][^*_\n]*[*_](?=[\s).,;:!?]|$))/g;
 
 function inline(s: string, onLink: LinkFn): ReactNode {
   const out: ReactNode[] = [];
@@ -143,6 +146,8 @@ function inline(s: string, onLink: LinkFn): ReactNode {
 }
 
 function A({ href, onLink, children }: { href: string; onLink: LinkFn; children: ReactNode }) {
+  // A project or task the assistant mentions: a chip with a live status card on hover.
+  if (isRefHref(href)) return <RefChip href={href}>{children}</RefChip>;
   const external = /^https?:\/\//.test(href);
   return (
     <a
