@@ -70,7 +70,8 @@ SIDE_PHASES: list[tuple[str, str, str | None, float]] = [
     ("code", "Getting the new version", None, 90),
     ("python", "Installing components", r"Resolved \d+ packages|Prepared \d+ packages", 240),
     ("build", "Building the web and terminal apps", r"Building the TUI|Building the web UI", 300),
-    ("test", "Testing the new version", None, 45),
+    ("prepare", "Setting up the new version's components", None, 420),
+    ("test", "Testing the new version", None, 60),
     ("switch", "Switching Celeste over", None, 30),
     ("verify", "Checking Celeste answers", None, 45),
 ]
@@ -314,11 +315,14 @@ class Updater(App):
                 self.finish("done", f"Celeste is already up to date ({old_version}). Nothing to install.")
                 self.ui.put(("done", "done", old_version, old_version, []))
                 return
-            dest = b.reusable(plan)
-            if dest:
+            found = b.reusable(plan)
+            if found:
+                dest, tested = found
                 self.detail(f"Using the new version already built in {dest.name}")
-                for k in ("copy", "code", "python", "build", "test"):
+                for k in ("copy", "code", "python", "build") + (("prepare", "test") if tested else ()):
                     self.phase(k)
+                if not tested:
+                    b.finish(dest, b.v.built(dest) or {})
             else:
                 dest = b.build(plan)
             b.building = None
@@ -343,7 +347,9 @@ class Updater(App):
                 self.bring_up_hermes()
 
     def drop_partial(self, b: Builder) -> None:
-        if b.building and b.building.exists() and not (b.building / ".agentic-os-ready").exists():
+        # A finished build that failed a later step stays, so Update again skips straight to the tests.
+        if (b.building and b.building.exists() and not (b.building / ".agentic-os-ready").exists()
+                and not (b.building / ".agentic-os-built").exists()):
             remove_tree(b.building)
 
     def kill_users_of(self, folder: Path) -> None:
@@ -854,6 +860,11 @@ class Window:
                 self.second.pack(side="right", padx=(0, 8))
                 if not self.log_shown:
                     self.toggle_log()
+            if state != "failed":
+                # Celeste is running; don't let a forgotten window block the next update.
+                self.countdown = 300
+                self.right.configure(text=f"Close ({self.countdown})")
+                self.root.after(1000, self.count_down)
 
 
 def main(argv: list[str]) -> int:

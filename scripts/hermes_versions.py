@@ -37,6 +37,7 @@ except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore
 
 READY = ".agentic-os-ready"          # written last: a folder without it is an unfinished build
+BUILT = ".agentic-os-built"          # built but not yet prepared and tested
 EXTRAS_WANTED = ["all", "voice", "tts-premium", "edge-tts"]
 CARRY = [".hermes", ".hermes-runtime", ".hermes-bootstrap-complete"]  # untracked bits every install needs
 MIN_FREE_GB = 8
@@ -111,6 +112,12 @@ class Versions:
     def ready(self, p: Path) -> dict | None:
         try:
             return json.loads((p / READY).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+
+    def built(self, p: Path) -> dict | None:
+        try:
+            return json.loads((p / BUILT).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
 
@@ -230,16 +237,17 @@ class Builder:
     def free_gb(self) -> float:
         return shutil.disk_usage(str(self.v.root)).free / 2 ** 30
 
-    def reusable(self, plan: dict) -> Path | None:
-        """A finished, tested build from the same starting point within the last 3 days (say the switch
-        failed on a locked file and you pressed Update again): use it instead of building again."""
+    def reusable(self, plan: dict) -> tuple[Path, bool] | None:
+        """A build from the same starting point within the last 3 days (say a test or the switch failed
+        and you pressed Update again): (folder, already tested). Used instead of building again."""
         cur = self.v.current().resolve()
         for p in reversed(self.v.version_dirs()):
-            info = self.v.ready(p)
+            ready = self.v.ready(p)
+            info = ready or self.v.built(p)
             if (info and p.resolve() != cur and time.time() - info.get("built", 0) < 3 * 86400
                     and info.get("from_head") == plan["head"] and info.get("release") == plan["release"]
                     and info.get("branch_heads") == plan["branch_heads"]):
-                return p
+                return p, bool(ready)
         return None
 
     def build(self, plan: dict) -> Path:
@@ -355,20 +363,40 @@ class Builder:
         if code != 0:
             (dest / "install-stamp.json").unlink(missing_ok=True)
 
+        info = {"built": time.time(), "head": new_head, "upstream": target, "release": plan["release"],
+                "replayed": replayed, "python": pyver, "from_head": plan["head"],
+                "branch_heads": plan["branch_heads"]}
+        # Built: a test failure from here on keeps the folder, so trying again skips the long part.
+        (dest / BUILT).write_text(json.dumps(info, indent=1), encoding="utf-8")
+        return self.finish(dest, info)
+
+    def finish(self, dest: Path, info: dict) -> Path:
+        """Prepare and test a built folder, then mark it ready to switch to."""
+        test_home = self.v.root / "staging" / "test-home"
+        py = dest / "venv" / "Scripts" / "python.exe"
+        # This Hermes keeps each install's dependency environment in its data folder and sets it up the
+        # first time a new folder runs (minutes). Do that now, against the real data folder, so the
+        # switch itself is quick. It only adds an environment for the new folder; the running one is
+        # left alone.
+        self.ctx.phase("prepare")
+        env = {"HERMES_HOME": os.environ.get("HERMES_HOME", "")} if os.environ.get("HERMES_HOME") else None
+        code, out = self.ctx.run_logged([str(py), "-c", "import cli, run_agent, gateway.run, hermes_cli.main; "
+                                         "print('IMPORTS OK')"], 2400, cwd=dest, env=env)
+        if code != 0 or "IMPORTS OK" not in out:
+            last = [l.strip() for l in out.splitlines() if l.strip()]
+            raise BuildFailed("The new version couldn't set up its components: " +
+                              (last[-1][:200] if last else f"exit {code}") + ". Nothing was changed.")
         self.ctx.phase("test")
-        problems = self.smoke_test(dest, test_home)
+        problems = self.smoke_test(dest)
         if problems:
             raise BuildFailed("The new version failed its tests before going live: " + ", ".join(problems) +
                               ". Nothing was changed.")
-        info = {"built": time.time(), "head": new_head, "upstream": target, "release": plan["release"],
-                "version": self.version_of(dest, test_home), "replayed": replayed, "python": pyver,
-                "from_head": plan["head"], "branch_heads": plan["branch_heads"]}
+        info = dict(info, version=self.version_of(dest, test_home), tested=time.time())
         (dest / READY).write_text(json.dumps(info, indent=1), encoding="utf-8")
         return dest
 
-    def smoke_test(self, tree: Path, test_home: Path) -> list[str]:
+    def smoke_test(self, tree: Path) -> list[str]:
         py = tree / "venv" / "Scripts" / "python.exe"
-        env = {"HERMES_HOME": str(test_home)}
         checks = {
             "hermes --version": [tree / "venv" / "Scripts" / "hermes.exe", "--version"],
             "core imports": [py, "-c", "import cli, run_agent, gateway.run, hermes_cli.main; print('ok')"],
@@ -377,7 +405,7 @@ class Builder:
         }
         fails = []
         for name, cmd in checks.items():
-            code, _ = self.ctx.run_logged([str(c) for c in cmd], 300, cwd=tree, env=env)
+            code, _ = self.ctx.run_logged([str(c) for c in cmd], 600, cwd=tree)
             if code != 0:
                 fails.append(name)
         return fails
