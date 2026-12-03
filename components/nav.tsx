@@ -30,6 +30,9 @@ import {
   Search,
   ChevronDown,
   CornerDownLeft,
+  Compass,
+  Crosshair,
+  Command,
   Clapperboard,
   Zap,
   GraduationCap,
@@ -37,6 +40,8 @@ import {
 import { findSkills, findTasks, runSkillPrompt } from "@/lib/skill-finder";
 import { cn } from "@/lib/cn";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { useBrainPanel } from "@/lib/brain-panel";
+import { BrainFind, BrainFocus, BrainSearch, BrainViewControls } from "@/components/brain/brain-panel";
 
 type NavItem = { href: string; label: string; icon: typeof Orbit; keywords?: string };
 
@@ -114,6 +119,17 @@ export function Nav({ agent = "Celeste", skills = [] }: { agent?: string; skills
   const [folded, setFolded] = useState<string[]>([]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  // On the Brain page the panel also carries Brain's search, Find and Focus.
+  const brain = useBrainPanel();
+  const [brainTab, setBrainTab] = useState<"pages" | "find" | "focus">("pages");
+  const selId = brain?.sel?.id;
+  useEffect(() => { if (selId) setBrainTab("focus"); }, [selId]);
+  const showBrain = Boolean(brain) && !collapsed;
+
+  // The Brain graph fills the space beside the panel, so it follows the panel's width.
+  useEffect(() => {
+    document.documentElement.style.setProperty("--aos-nav-w", collapsed ? "60px" : "236px");
+  }, [collapsed]);
 
   useEffect(() => {
     if (localStorage.getItem("nav-collapsed") === "true") setCollapsed(true);
@@ -168,7 +184,7 @@ export function Nav({ agent = "Celeste", skills = [] }: { agent?: string; skills
     .map((h) => allItems.find((i) => i.href === h))
     .filter(Boolean) as NavItem[];
 
-  const sidebarWidth = collapsed ? "md:w-[60px]" : "md:w-[220px]";
+  const sidebarWidth = collapsed ? "md:w-[60px]" : "md:w-[236px]";
 
   const renderLink = (item: NavItem, keyPrefix: string) => {
     const { href, label, icon: Icon } = item;
@@ -305,6 +321,15 @@ export function Nav({ agent = "Celeste", skills = [] }: { agent?: string; skills
               </span>
             )}
           </Link>
+          {!collapsed && brain && (
+            <button
+              onClick={() => setPaletteOpen(true)}
+              title="Jump to any page (Ctrl K)"
+              className="dense ml-auto mr-1 flex items-center gap-0.5 rounded border border-[hsl(var(--border-default))] px-1.5 py-0.5 font-mono text-[10px] text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-primary))] hover:border-[hsl(var(--fg-dim))] transition-colors"
+            >
+              <Command className="h-3 w-3" />K
+            </button>
+          )}
           {!collapsed && (
             <button
               onClick={() => setCollapsed(true)}
@@ -364,8 +389,40 @@ export function Nav({ agent = "Celeste", skills = [] }: { agent?: string; skills
           </button>
         </div>
 
+        {/* Brain page: search the brain, and Find / Focus beside the page list */}
+        {showBrain && brain && (
+          <div className="space-y-2 px-2 pb-2">
+            <BrainSearch b={brain} />
+            <div className="grid grid-cols-3 gap-0.5 rounded-md bg-[hsl(var(--bg-elevated))] p-0.5" role="tablist" aria-label="Panel">
+              {([
+                { id: "pages", label: "Pages", icon: Compass },
+                { id: "find", label: "Find", icon: Search },
+                { id: "focus", label: "Focus", icon: Crosshair },
+              ] as const).map(({ id, label, icon: Icon }) => (
+                <button key={id} type="button" role="tab" aria-selected={brainTab === id} onClick={() => setBrainTab(id)}
+                  className={cn(
+                    "flex items-center justify-center gap-1.5 rounded py-1 text-[11px] font-medium transition-colors",
+                    brainTab === id
+                      ? "bg-[hsl(var(--bg-surface))] text-[hsl(var(--fg-primary))] shadow-sm"
+                      : "text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-primary))]",
+                  )}>
+                  <Icon className={cn("h-3.5 w-3.5", brainTab === id && "text-[hsl(var(--accent-base))]")} />
+                  {label}
+                  {id === "focus" && brain.sel && <span className="h-1.5 w-1.5 rounded-full bg-[hsl(var(--accent-base))]" />}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {showBrain && brain && brainTab === "find" && (
+          <div className="flex-1 overflow-y-auto px-2 pb-3 pt-1"><BrainFind b={brain} /></div>
+        )}
+        {showBrain && brain && brainTab === "focus" && (
+          <div className="flex-1 overflow-y-auto px-2 pb-3 pt-1"><BrainFocus b={brain} /></div>
+        )}
+
         {/* Nav items */}
-        <nav className="flex flex-1 flex-col gap-0.5 px-2 pt-1 overflow-y-auto">
+        <nav className={cn("flex flex-1 flex-col gap-0.5 px-2 pt-1 overflow-y-auto", showBrain && brainTab !== "pages" && "hidden")}>
           {pinnedItems.length > 0 && (
             <>
               {sectionLabel("Pinned", false)}
@@ -385,6 +442,7 @@ export function Nav({ agent = "Celeste", skills = [] }: { agent?: string; skills
 
         {/* Bottom: Hermes status + theme toggle, always in view */}
         <div className={cn("border-t border-[hsl(var(--border-default))] py-3", collapsed ? "px-2 space-y-2" : "px-3")}>
+          {showBrain && brain && <BrainViewControls b={brain} />}
           <div
             className={cn(
               "flex items-center gap-2",
