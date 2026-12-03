@@ -22,6 +22,7 @@ called local/*). Their commits are replayed with cherry-pick on top of each new 
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -124,6 +125,44 @@ class Versions:
         except (OSError, ValueError):
             return None
 
+    # -- each version's dependency environment (Hermes keeps it in installs/<key of the folder>)
+    def install_state(self, tree: Path) -> Path:
+        return self.root / "installs" / hashlib.sha256(str(Path(tree).resolve()).encode("utf-8")).hexdigest()[:16]
+
+    def env_outside(self, tree: Path) -> Path:
+        """Keep `tree`'s dependency environment outside the hermes folder, linked back by a junction.
+        On this machine, installing some packages (DLLs in a wheel's .data folder) inside the hermes
+        folder fails with "used by another process" every time, antivirus exclusions or not, while the
+        same install through a junction to a folder outside it works. Only for a folder nothing runs
+        from yet. Returns the outside folder."""
+        inside = self.install_state(tree)
+        outside = self.root.parent / "hermes-envs" / inside.name
+        if inside.is_junction():
+            return outside
+        outside.parent.mkdir(parents=True, exist_ok=True)
+        if inside.exists():
+            if outside.exists():
+                remove_tree(outside)
+            shutil.move(str(inside), str(outside))
+        else:
+            outside.mkdir(exist_ok=True)
+        inside.parent.mkdir(parents=True, exist_ok=True)
+        make_junction(outside, inside)
+        return outside
+
+    def live_extras(self) -> list[str]:
+        """The dependency extras the running version was installed with (its facts.json), so a new
+        version gets the same model providers and tools."""
+        # A folder whose own setup never finished runs on an older folder's environment, so take
+        # every extra any install on this machine recorded: a new version never has less than before.
+        found: set[str] = set()
+        for f in (self.root / "installs").glob("*/facts.json"):
+            try:
+                found |= set(json.loads(f.read_text(encoding="utf-8"))["packages"]["venv"].get("extras") or [])
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+        return sorted(found)
+
     def prune(self, keep: int = 2, log=print) -> None:
         """Delete old version folders, keeping the one in use, the previous one, and the newest `keep`."""
         s = self.state()
@@ -138,7 +177,12 @@ class Versions:
             if not self.ready(p) and time.time() - p.stat().st_mtime < 6 * 3600:
                 continue  # an unfinished build that may still be running
             log(f"removing old Hermes version {p.name}")
+            state = self.install_state(p)
             remove_tree(p)
+            if state.is_junction():  # its dependency environment, kept outside the hermes folder
+                outside = Path(os.path.realpath(state))
+                os.rmdir(state)
+                remove_tree(outside)
 
 
 def make_junction(target: Path, link: Path) -> None:
@@ -409,13 +453,18 @@ class Builder:
             lines = [l.strip() for l in out.splitlines() if l.strip()]
             return lines[-1][:200] if lines else f"exit {code}"
 
+        if tree.resolve() != self.v.current().resolve():
+            self.v.env_outside(tree)
+        # The same extras the running version has (model providers, voice, tools), plus the provider
+        # package Celeste's model needs.
+        extras = sorted(set(self.v.live_extras()) | ({"anthropic"} & pyproject_extras(tree)))
+        install = [str(hermes), "pm", "install"] + [a for e in extras for a in ("--extra", e)]
         problem = "setup didn't run"
         for attempt in range(4):
             self.ctx.detail("Setting up components" + (f" (try {attempt + 1} of 4)" if attempt else ""))
-            # hermes.exe runs from its own per-folder dependency environment, set up by `pm repair`;
+            # hermes.exe runs from its own per-folder dependency environment, set up by `pm install`;
             # a failed setup only shows as "running with the previous dependencies", so look for that.
-            code, out = self.ctx.run_logged([str(hermes), "pm", "repair"], 1800, cwd=tree,
-                                            env={"UV_CONCURRENT_INSTALLS": "1"})
+            code, out = self.ctx.run_logged(install, 2400, cwd=tree)
             code2, out2 = self.ctx.run_logged([str(hermes), "--version"], 900, cwd=tree)
             setup_failed = SETUP_FAILED.search(out + out2)
             if code == 0 and code2 == 0 and not setup_failed:
