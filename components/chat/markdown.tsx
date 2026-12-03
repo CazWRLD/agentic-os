@@ -1,5 +1,6 @@
 "use client";
 
+import { RefChip, isRefHref } from "./ref-chip";
 import { Fragment, type ReactNode } from "react";
 
 /**
@@ -120,7 +121,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
 }
 
 // Inline: `code`, **bold**, *italic* / _italic_, [text](url), bare URLs.
-const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\[[^\]\n]+\]\((?:https?:\/\/|\/)[^)\s]+\))|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"\]])|((?:^|(?<=[\s(]))[*_][^*_\s][^*_\n]*[*_](?=[\s).,;:!?]|$))/g;
+const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\[[^\]\n]+\]\((?:https?:\/\/|\/|project:|chat:)[^)\s]+\))|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"\]])|((?:^|(?<=[\s(]))[*_][^*_\s][^*_\n]*[*_](?=[\s).,;:!?]|$))/g;
 
 function inline(s: string, onLink: LinkFn): ReactNode {
   const out: ReactNode[] = [];
@@ -143,6 +144,8 @@ function inline(s: string, onLink: LinkFn): ReactNode {
 }
 
 function A({ href, onLink, children }: { href: string; onLink: LinkFn; children: ReactNode }) {
+  // A project or task the assistant mentions: a chip with a live status card on hover.
+  if (isRefHref(href)) return <RefChip href={href}>{children}</RefChip>;
   const external = /^https?:\/\//.test(href);
   return (
     <a

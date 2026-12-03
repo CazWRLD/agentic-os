@@ -6,6 +6,7 @@ import {
   NotebookPen, PanelLeftClose, PanelLeftOpen, Plus, Square, Trash2, X,
 } from "lucide-react";
 import { AssistantBlock, UserBubble, ago } from "@/components/chat/chat-app";
+import { setRefToken } from "@/components/chat/ref-chip";
 import { askNotify, markSeen, runKey, runWatch, seenTasks, useRuns, type RunSummary } from "@/lib/run-watch";
 import type { ChatStep, ChatSummary, ChatThread, ChatTurn } from "@/lib/chats";
 import type { Project, ProjectWithMemory } from "@/lib/projects";
@@ -41,6 +42,7 @@ const paneKey = () => Math.random().toString(36).slice(2, 9);
 
 export function ProjectsApp({ token, agent }: { token: string; agent: string }) {
   const auth = useMemo(() => ({ authorization: `Bearer ${token}` }), [token]);
+  useEffect(() => { setRefToken(token); }, [token]);
   const runs = useRuns(token);
   const [projects, setProjects] = useState<ProjectRow[] | null>(null);
   const [home, setHome] = useState("");

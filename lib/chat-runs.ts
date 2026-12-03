@@ -17,7 +17,7 @@ import {
   type ChatPart, type ChatStep, type ChatThread, type ChatTurn,
 } from "./chats";
 import { isHousekeeping, isPlanStep, planFrom, stepDoing } from "./chat-steps";
-import { projectInstructions, readProject } from "./projects";
+import { listProjects, projectInstructions, readProject } from "./projects";
 
 /** What a page receives, as NDJSON lines (see app/api/chat/route.ts). */
 export type RunEvent =
@@ -112,7 +112,7 @@ export function startTurn(opts: {
     thread = { id: newThreadId(), title: titleFrom(opts.text), created: now, updated: now, turns: [], ...(opts.project ? { project: opts.project } : {}) };
   }
   // A project's chat carries that project's brief, folder and memory (read fresh each turn), and nothing from the others.
-  const instructions = opts.instructions + (thread.project ? projectInstructions(thread.project) : "");
+  const instructions = opts.instructions + (thread.project ? projectInstructions(thread.project) : projectsOverview());
 
   const history = historyFor(thread);
   thread.turns.push({ role: "user", content: opts.text, at: now });
@@ -129,6 +129,30 @@ export function startTurn(opts: {
   runs.set(thread.id, live);
   void drive(live, thread, opts.text, history, instructions);
   return { ok: true, live };
+}
+
+/**
+ * For a general chat (not inside a project): the user's projects and where each
+ * stands, so the assistant can answer "how's the podcast going?" and point at them.
+ * References written as [Name](project:<id>) show as live chips with a status card.
+ */
+function projectsOverview(): string {
+  const ps = listProjects();
+  if (!ps.length) return "";
+  const live = summaries();
+  const lines = ps.map((p) => {
+    const rs = live.filter((r) => r.project === p.id);
+    const now = rs.filter((r) => r.status === "running");
+    const last = rs.find((r) => r.status !== "running");
+    const state = now.length
+      ? `working: ${now.map((r) => `[${r.title.replace(/[[\]]/g, "")}](chat:${r.thread_id}) (${r.plan ? `step ${Math.min(r.plan.done + 1, r.plan.total)} of ${r.plan.total}, ` : ""}${r.doing ?? "working"})`).join("; ")}`
+      : last ? `last task ${last.status === "done" ? "finished" : last.status === "stopped" ? "stopped" : "didn't finish"}: [${last.title.replace(/[[\]]/g, "")}](chat:${last.thread_id})`
+        : "idle";
+    return `- [${p.name}](project:${p.id})${p.brief ? `: ${p.brief.replace(/\s+/g, " ").slice(0, 160)}` : ""} (${state})`;
+  });
+  return "\n\nTHE USER'S PROJECTS: they run separate projects with you, each in its own workspace on the Projects page. This chat is outside all of them. " +
+    "When you mention a project or one of its tasks, write it exactly as the link below, for example [Name](project:<id>): it shows as a chip the user can hover for live status. " +
+    "Don't do a project's work from here; if they ask for project work, say it's best done in that project and link it.\n" + lines.join("\n");
 }
 
 function emit(live: Live, ev: RunEvent) {

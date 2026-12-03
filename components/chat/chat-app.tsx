@@ -17,6 +17,7 @@ type Ctl = AbortController & { detached?: boolean };
 import { findSkills, type FindableSkill } from "@/lib/skill-finder";
 import { isHousekeeping, isPlanStep, planFrom, planProgress, stepsByPlanItem, stepsSummary, stepFailed, stepDetail, stepDoing, stepLabel, type PlanItem } from "@/lib/chat-steps";
 import { Markdown } from "./markdown";
+import { linkProjects, setRefToken, useRefs } from "./ref-chip";
 import { BrowserPanel, useBrowser } from "./browser-panel";
 import { useReplyVoice } from "./use-reply-voice";
 import { useTalkMode } from "./use-talk-mode";
@@ -62,6 +63,7 @@ const READING_RE = /^\[Reading: (https?:\/\/\S+)\]$/;
 
 export function ChatApp({ token, agent, skills = [] }: { token: string; agent: string; skills?: FindableSkill[] }) {
   const auth = useMemo(() => ({ authorization: `Bearer ${token}` }), [token]);
+  useEffect(() => { setRefToken(token); }, [token]);
   const browser = useBrowser(token);
   const activeUrl = browser.tabs.find((t) => t.id === browser.active)?.url ?? null;
   // Learning Station: the assistant reads the page you have open, and notes go to Memory.
@@ -1044,6 +1046,7 @@ export function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave }: {
   const owner = plan ? stepsByPlanItem(allSteps) : new Map<ChatStep, string>();
   const work = new Map<string, ChatStep[]>();
   owner.forEach((id, s) => work.set(id, [...(work.get(id) ?? []), s]));
+  const { projects } = useRefs();
   const groups = groupParts(turn.parts.filter((p) => p.kind !== "step" || !(isPlanStep(p.step) || isHousekeeping(p.step) || owner.has(p.step))));
   const runningStep = streaming ? [...allSteps].reverse().find((s) => s.status === "running") : undefined;
   const lastIsText = turn.parts[turn.parts.length - 1]?.kind === "text";
@@ -1056,7 +1059,7 @@ export function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave }: {
       {plan && <PlanCard plan={plan} live={streaming} work={work} onLink={onLink} />}
       {groups.map((g) =>
         g.kind === "text"
-          ? <Markdown key={g.at} text={g.text} onLink={onLink} />
+          ? <Markdown key={g.at} text={linkProjects(g.text, projects)} onLink={onLink} />
           : (
             // A run of back-to-back tool calls reads as one list instead of a stack of cards.
             <StepGroup key={g.at} steps={g.steps} live={live} streaming={streaming} onLink={onLink} />
