@@ -8,18 +8,19 @@ status, a quick ask box and the mic. Click the orb to get the full OS back.
 
 How it works (Windows only, standard library only):
 
-  * The orb is the Console's /orb page in its own Edge/Chrome app window (same browser
-    profile as the main window, so the mic, voice and chat thread carry over). This
-    process strips its title bar, cuts it to a circle or a rounded card with a window
-    region, keeps it topmost and out of the taskbar and Alt+Tab, and fades it with a
-    layered-window alpha.
+  * The orb itself (and the note that slides out beside it) is a native layered window
+    painted with GDI+ (scripts/orb_paint.py): real per-pixel transparency, anti-aliased
+    edges and glow, topmost, out of the taskbar and Alt+Tab, never steals focus.
+    Click: back to the OS. Drag: move (snaps to edges). Right-click: the card.
+    Scroll: size. Middle-click: talk. Hover shows mic and ask buttons.
+  * The card is the Console's /orb page in its own Edge/Chrome app window (same browser
+    profile as the main window, so the mic, voice and chat thread carry over), stripped
+    of its frame, cut to a rounded card and shown only while it is open.
   * A watcher loop follows the main app window (a Chromium window whose title ends in
     "Agentic OS"): minimized or closed means the orb shows, restored means it hides.
   * The page talks to this process through the Console (/api/orb), which forwards to a
     small HTTP server here on 127.0.0.1 (token protected). The page long-polls for state,
     so hotkeys and mode changes reach it at once.
-  * Drag and click are read from the real mouse here (the page only says "pressed"), so a
-    drag never fires a click and moving the window is smooth.
 
 Preferences (position, size, resting opacity, ghost mode, ...) live in
 ~/.hermes/agentic-os/orb.json. The desktop app (scripts/agentic_os.py) starts and stops
@@ -36,6 +37,7 @@ import ctypes.wintypes as wt
 import json
 import logging
 import logging.handlers
+import math
 import os
 import re
 import secrets
@@ -67,7 +69,8 @@ DEFAULT_PREFS = {
     "fullscreen_hide": True,  # step aside for full-screen apps and video
     "x": None, "y": None,     # orb top-left, physical pixels
 }
-SIZES = {"s": 104, "m": 132, "l": 168}  # CSS px
+SIZES = {"s": 112, "m": 140, "l": 180}  # orb diameter, CSS px
+CARD = (340, 470)  # the ask card, CSS px
 
 log = logging.getLogger("agentic-os-orb")
 
@@ -257,7 +260,61 @@ def browser_exe() -> str | None:
 
 # --------------------------------------------------------------------------- the orb
 
+import orb_paint as paint  # noqa: E402  (same folder; GDI+ drawing)
+
+shcore = ctypes.WinDLL("shcore")
+shcore.GetDpiForMonitor.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.POINTER(wt.UINT), ctypes.POINTER(wt.UINT)]
+user32.SetCapture.argtypes = [wt.HWND]
+user32.SetTimer.argtypes = [wt.HWND, ctypes.c_size_t, wt.UINT, ctypes.c_void_p]
+user32.PostQuitMessage.argtypes = [ctypes.c_int]
+user32.DestroyWindow.argtypes = [wt.HWND]
+user32.LoadCursorW.argtypes = [wt.HINSTANCE, ctypes.c_void_p]
+user32.LoadCursorW.restype = wt.HANDLE
+user32.SetCursor.argtypes = [wt.HANDLE]
+
+
+class TRACKMOUSEEVENT(ctypes.Structure):
+    _fields_ = [("cbSize", wt.DWORD), ("dwFlags", wt.DWORD), ("hwndTrack", wt.HWND), ("dwHoverTime", wt.DWORD)]
+
+
+user32.TrackMouseEvent.argtypes = [ctypes.POINTER(TRACKMOUSEEVENT)]
+WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP = 0x0200, 0x0201, 0x0202, 0x0205, 0x0208
+WM_MOUSEWHEEL, WM_MOUSELEAVE, WM_TIMER, WM_SETCURSOR, WM_MOUSEACTIVATE, WM_CAPTURECHANGED = 0x020A, 0x02A3, 0x0113, 0x0020, 0x0021, 0x0215
+WS_EX_NOACTIVATE, WS_POPUP = 0x08000000, 0x80000000
+MA_NOACTIVATE = 3
+TME_LEAVE = 2
+IDC_HAND = 32649
+
+THEMES = ["#34d399", "#a78bfa", "#84cc16", "#38bdf8"]  # lib/brain-prefs BRAIN_THEMES
+PEEK_W = 300      # CSS px of the slide-out note
+PEEK_S = 9.0      # seconds a note stays out
+FRAME_MS = 33
+
+
+def theme_for_model(model: str) -> str:
+    m = (model or "").lower()
+    if "fable" in m:
+        return THEMES[1]
+    if "grok" in m or "gemini" in m:
+        return THEMES[2]
+    if "sonnet" in m or "haiku" in m or "gpt" in m:
+        return THEMES[3]
+    return THEMES[0]
+
+
+def ease(p: float) -> float:
+    p = max(0.0, min(1.0, p))
+    return 1 - (1 - p) ** 3
+
+
 class Orb:
+    """
+    Two windows. The face (orb + slide-out note) is our own layered window painted with
+    GDI+: real transparency, smooth edges, no browser. The card (status, tasks, ask box,
+    mic, settings) is the Console's /orb page in an Edge/Chrome app window, cut to a
+    rounded card and shown only while it is open.
+    """
+
     def __init__(self, port: int, app_title: str):
         self.port = port
         self.console = f"http://127.0.0.1:{port}/"
@@ -268,36 +325,71 @@ class Orb:
             self.prefs.update(json.loads(PREFS_FILE.read_text(encoding="utf8")))
         except Exception:
             pass
+        if self.prefs.get("size") not in SIZES:
+            self.prefs["size"] = "m"
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)
         self.seq = 1
         self.stop = threading.Event()
-        # orb window
+        self.keys: dict[str, str] = {}
+        # card window (browser)
         self.hwnd: int | None = None
         self.nonce = ""
         self.launched = 0.0
-        self.last_seen = 0.0           # last request from the page (heartbeat)
-        self.metrics: dict | None = None  # viewport in physical px, as the page measures it
-        self.cap = (0, 0)              # viewport origin inside the window
-        self.extra = (0, 0)            # window size beyond the viewport
-        self.mode = "orb"              # orb | peek | card
-        self.box = (0, 0)              # content size for the mode, CSS px
-        self.side = {"x": "left", "y": "top"}
-        self.shown = False
-        self.alpha = 0
+        self.last_seen = 0.0
+        self.metrics: dict | None = None
+        self.cap = (0, 0)
+        self.extra = (0, 0)
+        self.before: set[int] = set()
+        self.card_alpha = 0
+        self.card_shown = False
+        self.focus_ask = 0
+        self.mic = 0
+        # face window (native)
+        self.face: int | None = None
+        self.canvas: paint.Canvas | None = None
+        self.face_alpha = 0
+        self.face_on = False         # painted and on screen
+        self.hover = False
+        self.press_at: tuple[int, int] | None = None
+        self.press_anchor: tuple[int, int] | None = None
         self.dragging = False
-        self.focus_ask = 0             # bumps when Ctrl+Alt+Space asks the page to focus the ask box
+        self.snap_from: tuple[int, int] | None = None
+        self.snap_to: tuple[int, int] | None = None
+        self.snap_t = 0.0
+        self.t0 = time.time()
+        self.peek: dict | None = None
+        self.peek_p = 0.0            # 0 folded .. 1 out
+        self.unread = False
+        # what the assistant is doing
+        self.mode = "orb"            # orb | card
+        self.side = {"x": "left", "y": "top"}
+        self.shown = False           # the orb (face or card) should be up
+        self.agent = self.read_agent()
+        self.accent = THEMES[0]
+        self.page_status: dict = {}
+        self.live: dict = {}
+        self.runs: list[dict] = []
+        self.runs_at = 0.0
+        self.last_said: str | None = None
+        self.last_heard: str | None = None
+        self.run_status: dict[str, str] | None = None
         # main app window
         self.app: int | None = None
-        self.app_hidden = False        # we took it off the taskbar
-        self.dismissed = False         # the person hid the orb; stays down until the OS is folded again
+        self.app_hidden = False
+        self.dismissed = False
         self.app_was_open = False
         self.console_ok = False
         self.health_at = 0.0
-        self.keys: dict[str, str] = {}  # action -> the key combo we got
-        self.before: set[int] = set()   # browser windows that existed before we opened the orb
 
     # ---- prefs / state
+
+    @staticmethod
+    def read_agent() -> str:
+        try:
+            return json.loads((APP_DIR / "config.json").read_text(encoding="utf8")).get("agent_name") or "Celeste"
+        except Exception:
+            return "Celeste"
 
     def save_prefs(self) -> None:
         try:
@@ -318,14 +410,63 @@ class Orb:
     def state(self) -> dict:
         with self.lock:
             return {"seq": self.seq, "mode": self.mode, "side": self.side, "prefs": self.prefs,
-                    "app": self.app_state(), "visible": self.shown, "focus_ask": self.focus_ask,
+                    "app": self.app_state(), "visible": self.shown, "focus_ask": self.focus_ask, "mic": self.mic,
                     "sizes": SIZES, "keys": self.keys}
 
+    # ---- geometry (physical pixels)
+
     def dpr(self) -> float:
-        return (self.metrics or {}).get("dpr") or 1.0
+        ax, ay = self.prefs.get("x"), self.prefs.get("y")
+        pt = wt.POINT(int(ax or 0) + 40, int(ay or 0) + 40)
+        x, y = wt.UINT(96), wt.UINT(96)
+        try:
+            shcore.GetDpiForMonitor(user32.MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), 0, ctypes.byref(x), ctypes.byref(y))
+        except Exception:
+            pass
+        return x.value / 96.0
 
     def orb_px(self) -> int:
-        return round(SIZES.get(self.prefs.get("size"), SIZES["m"]) * self.dpr())
+        return round(SIZES[self.prefs.get("size", "m")] * self.dpr())
+
+    def pad(self) -> int:
+        return round(self.orb_px() * 0.14)
+
+    def anchor(self) -> tuple[int, int]:
+        """Top-left of the orb itself (without its glow)."""
+        s = self.orb_px()
+        x, y = self.prefs.get("x"), self.prefs.get("y")
+        if x is None or y is None:
+            l, t, r, b = work_area(0, 0)
+            m = round(28 * self.dpr())
+            x, y = r - s - m, b - s - m
+        l, t, r, b = work_area(x + s // 2, y + s // 2)
+        x = min(max(x, l), r - s)
+        y = min(max(y, t), b - s)
+        return int(x), int(y)
+
+    def card_px(self) -> tuple[int, int]:
+        d = (self.metrics or {}).get("dpr") or self.dpr()
+        return round(CARD[0] * d), round(CARD[1] * d)
+
+    def card_origin(self) -> tuple[int, int]:
+        """The card opens from the orb toward open screen, its corner where the orb sits."""
+        ax, ay = self.anchor()
+        s = self.orb_px()
+        cw, ch = self.card_px()
+        l, t, r, b = work_area(ax + s // 2, ay + s // 2)
+        sx = "left" if ax + cw <= r else "right"
+        sy = "top" if ay + ch <= b else "bottom"
+        x = ax if sx == "left" else ax + s - cw
+        y = ay if sy == "top" else ay + s - ch
+        self.side = {"x": sx, "y": sy}
+        return max(l, min(x, r - cw)), max(t, min(y, b - ch))
+
+    def peek_left(self) -> bool:
+        """The note slides out toward the side with more room."""
+        ax, ay = self.anchor()
+        s = self.orb_px()
+        l, t, r, b = work_area(ax + s // 2, ay + s // 2)
+        return (ax + s / 2 - l) > (r - ax - s / 2)
 
     # ---- main app window
 
@@ -340,7 +481,8 @@ class Orb:
         app = self.find_app()
         with self.lock:
             self.dismissed = False
-            self.set_mode("orb")
+            self.unread = False
+            self.peek = None
         if app:
             if not user32.IsWindowVisible(app):
                 user32.ShowWindow(app, SW_SHOW)
@@ -352,13 +494,13 @@ class Orb:
             log.info("restored the app window")
         else:
             self.open_app(path)
-        self.hide_orb()
+        self.close_card()
         self.bump()
 
     def open_app(self, path: str | None) -> None:
         tray = user32.FindWindowW(f"AgenticOSTray-{self.port}", None)
         if tray and not path:
-            user32.PostMessageW(tray, WM_REMOTE, 0, 0)  # the tray opens the window (or its splash)
+            user32.PostMessageW(tray, WM_REMOTE, 0, 0)
             return
         exe = browser_exe()
         if exe:
@@ -366,7 +508,6 @@ class Orb:
                              creationflags=DETACHED)
 
     def fold_app(self) -> None:
-        """Fold the OS into the orb."""
         app = self.find_app()
         with self.lock:
             self.dismissed = False
@@ -374,7 +515,7 @@ class Orb:
             user32.ShowWindow(app, SW_MINIMIZE)
         self.bump()
 
-    # ---- orb window
+    # ---- card window (the Console's /orb page)
 
     def launch(self) -> None:
         exe = browser_exe()
@@ -383,19 +524,18 @@ class Orb:
         self.nonce = secrets.token_hex(4)
         self.hwnd = None
         self.metrics = None
-        self.shown = False
+        self.card_shown = False
         self.launched = time.time()
         self.last_seen = 0.0
         url = f"{self.console}orb?n={self.nonce}"
-        log.info("opening the orb window: %s", url)
+        log.info("opening the card window: %s", url)
         self.before = set(chromium_windows(lambda t: True))
-        # On screen where the orb goes: a browser window opened off screen never loads its page.
+        # On screen: a browser window opened off screen never loads its page. It is made invisible as soon as it appears.
         ax, ay = self.anchor()
         subprocess.Popen([exe, f"--app={url}", "--window-size=200,200", f"--window-position={ax},{ay}"],
                          creationflags=DETACHED)
 
     def adopt(self) -> None:
-        """Find the freshly opened orb window and turn it into a borderless, invisible tool window."""
         # Before its page loads the window is titled after the URL ("127.0.0.1_/orb"), after it "orb <nonce>".
         wins = [h for h in chromium_windows(lambda t: self.nonce in t or t.rstrip().endswith("/orb"))
                 if h not in self.before or self.nonce in title_of(h)]
@@ -415,17 +555,17 @@ class Orb:
         user32.SetWindowPlacement(h, ctypes.byref(wp))
         user32.SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED)
         self.hwnd = h
-        self.alpha = 0
-        log.info("orb window adopted (%s)", h)
+        self.card_alpha = 0
+        log.info("card window adopted (%s)", h)
 
     def alive(self) -> bool:
         return bool(self.hwnd and user32.IsWindow(self.hwnd))
 
-    def close_orb(self) -> None:
+    def close_card_window(self) -> None:
         if self.alive():
             user32.PostMessageW(self.hwnd, WM_CLOSE, 0, 0)
         self.hwnd = None
-        self.shown = False
+        self.card_shown = False
 
     def measure(self, m: dict) -> None:
         """The page reports its viewport (physical px); work out where it sits inside the window."""
@@ -437,180 +577,305 @@ class Orb:
         pt = wt.POINT(0, 0)
         user32.ClientToScreen(self.hwnd, ctypes.byref(pt))
         vw, vh = int(m["vw"]), int(m["vh"])
-        ox = pt.x - w.left
-        oy = pt.y - w.top + max(0, cr.bottom - vh)
-        cap = (ox, oy)
+        cap = (pt.x - w.left, pt.y - w.top + max(0, cr.bottom - vh))
         extra = (max(0, (w.right - w.left) - vw), max(0, (w.bottom - w.top) - vh))
         first = self.metrics is None
         changed = cap != self.cap or extra != self.extra or (self.metrics or {}).get("dpr") != m.get("dpr")
         self.metrics, self.cap, self.extra = m, cap, extra
-        if first or changed:
-            self.place()
+        if first:
+            # park it, invisible, until the card is opened
+            user32.ShowWindow(self.hwnd, SW_HIDE)
+        if changed and self.card_shown:
+            self.place_card()
 
-    def anchor(self) -> tuple[int, int]:
-        s = self.orb_px()
-        x, y = self.prefs.get("x"), self.prefs.get("y")
-        if x is None or y is None:
-            l, t, r, b = work_area(0, 0)
-            x, y = r - s - round(24 * self.dpr()), b - s - round(24 * self.dpr())
-        # keep it on a screen that exists
-        l, t, r, b = work_area(x + s // 2, y + s // 2)
-        x = min(max(x, l), r - s)
-        y = min(max(y, t), b - s)
-        return int(x), int(y)
-
-    def set_mode(self, mode: str, w: int = 0, h: int = 0) -> None:
-        self.mode = mode
-        self.box = (w, h)
-        self.place()
-
-    def content_px(self) -> tuple[int, int]:
-        s = self.orb_px()
-        if self.mode == "orb" or not self.box[0]:
-            return s, s
-        d = self.dpr()
-        return max(s, round(self.box[0] * d)), max(s, round(self.box[1] * d))
-
-    def content_origin(self) -> tuple[int, int]:
-        """Top-left of the visible content: the orb stays put and the card grows toward open screen."""
-        ax, ay = self.anchor()
-        s = self.orb_px()
-        cw, ch = self.content_px()
-        l, t, r, b = work_area(ax + s // 2, ay + s // 2)
-        sx = "left" if ax + cw <= r else "right"
-        sy = "top" if ay + ch <= b else "bottom"
-        x = ax if sx == "left" else ax + s - cw
-        y = ay if sy == "top" else ay + s - ch
-        self.side = {"x": sx, "y": sy}
-        return max(l, x), max(t, y)
-
-    def place(self) -> None:
+    def place_card(self) -> None:
         if not self.alive() or self.metrics is None:
             return
-        cw, ch = self.content_px()
-        x, y = self.content_origin()
+        cw, ch = self.card_px()
+        x, y = self.card_origin()
         ox, oy = self.cap
         ww, wh = ox + cw + max(0, self.extra[0] - ox), oy + ch + max(0, self.extra[1] - oy)
         user32.SetWindowPos(self.hwnd, HWND_TOPMOST, x - ox, y - oy, ww, wh, SWP_NOACTIVATE)
-        if self.mode == "orb":
-            rgn = gdi32.CreateEllipticRgn(ox, oy, ox + cw + 1, oy + ch + 1)
-        else:
-            rad = round((ch if self.mode == "peek" else 22 * self.dpr() * 2))
-            rgn = gdi32.CreateRoundRectRgn(ox, oy, ox + cw + 1, oy + ch + 1, rad, rad)
-        user32.SetWindowRgn(self.hwnd, rgn, True)  # the window owns the region from here
+        rad = round(18 * self.metrics.get("dpr", 1) * 2)
+        user32.SetWindowRgn(self.hwnd, gdi32.CreateRoundRectRgn(ox, oy, ox + cw + 1, oy + ch + 1, rad, rad), True)
 
-    def show_orb(self) -> None:
-        if not self.alive() or self.metrics is None or self.shown:
-            return
-        self.place()
-        user32.ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
-        user32.SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
-        self.shown = True
+    def open_card(self, focus: bool = False, mic: bool = False) -> None:
+        with self.lock:
+            if self.prefs.get("ghost"):
+                self.set_ghost(False)
+            self.dismissed = False
+            self.unread = False
+            self.peek = None
+            self.peek_p = 0.0
+            self.mode = "card"
+            if focus:
+                self.focus_ask += 1
+            if mic:
+                self.mic += 1
+            self.ensure(force=True)
+            if self.alive() and self.metrics is not None:
+                self.place_card()
+                user32.ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
+                user32.SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+                self.card_shown = True
+                force_foreground(self.hwnd)
         self.bump()
 
-    def hide_orb(self) -> None:
-        if self.alive() and self.shown:
-            user32.ShowWindow(self.hwnd, SW_HIDE)
-            self.alpha = 0
-            user32.SetLayeredWindowAttributes(self.hwnd, 0, 0, LWA_ALPHA)
-        self.shown = False
-        if self.mode != "orb":
+    def close_card(self) -> None:
+        with self.lock:
             self.mode = "orb"
+            if self.alive() and self.card_shown:
+                user32.ShowWindow(self.hwnd, SW_HIDE)
+                user32.SetLayeredWindowAttributes(self.hwnd, 0, 0, LWA_ALPHA)
+            self.card_alpha = 0
+            self.card_shown = False
         self.bump()
+
+    # ---- the face (native orb)
+
+    def face_wndproc(self, hwnd, msg, wparam, lparam):
+        try:
+            if msg == WM_MOUSEACTIVATE:
+                return MA_NOACTIVATE
+            if msg == WM_SETCURSOR:
+                user32.SetCursor(user32.LoadCursorW(None, ctypes.c_void_p(IDC_HAND)))
+                return 1
+            if msg == WM_MOUSEMOVE:
+                if not self.hover:
+                    self.hover = True
+                    tme = TRACKMOUSEEVENT(ctypes.sizeof(TRACKMOUSEEVENT), TME_LEAVE, hwnd, 0)
+                    user32.TrackMouseEvent(ctypes.byref(tme))
+                if self.press_at:
+                    x, y = cursor()
+                    dx, dy = x - self.press_at[0], y - self.press_at[1]
+                    if not self.dragging and abs(dx) + abs(dy) > round(5 * self.dpr()):
+                        self.dragging = True
+                        self.peek = None
+                        self.peek_p = 0.0
+                    if self.dragging:
+                        self.prefs["x"], self.prefs["y"] = self.press_anchor[0] + dx, self.press_anchor[1] + dy
+                        self.paint()
+                return 0
+            if msg == WM_MOUSELEAVE:
+                self.hover = False
+                return 0
+            if msg == WM_LBUTTONDOWN:
+                self.press_at = cursor()
+                self.press_anchor = self.anchor()
+                self.snap_to = None
+                user32.SetCapture(hwnd)
+                return 0
+            if msg == WM_LBUTTONUP:
+                was_drag, at = self.dragging, self.press_at
+                self.press_at = None
+                self.dragging = False
+                user32.ReleaseCapture()
+                if was_drag:
+                    self.drop()
+                elif at:
+                    self.click(*cursor())
+                return 0
+            if msg == WM_CAPTURECHANGED and self.dragging:
+                self.press_at = None
+                self.dragging = False
+                self.drop()
+                return 0
+            if msg == WM_RBUTTONUP:
+                threading.Thread(target=self.open_card, daemon=True).start()
+                return 0
+            if msg == WM_MBUTTONUP:
+                threading.Thread(target=self.open_card, kwargs={"mic": True}, daemon=True).start()
+                return 0
+            if msg == WM_MOUSEWHEEL:
+                delta = ctypes.c_short(wparam >> 16 & 0xFFFF).value
+                order = ["s", "m", "l"]
+                i = order.index(self.prefs.get("size", "m"))
+                j = max(0, min(2, i + (1 if delta > 0 else -1)))
+                if j != i:
+                    self.resize_to(order[j])
+                return 0
+            if msg == WM_TIMER:
+                self.tick_face()
+                return 0
+        except Exception:
+            log.exception("orb face message %s failed", hex(msg))
+        return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def resize_to(self, size: str) -> None:
+        """Grow or shrink around the orb's centre."""
+        old = self.orb_px()
+        ax, ay = self.anchor()
+        self.prefs["size"] = size
+        d = (old - self.orb_px()) / 2
+        self.prefs["x"], self.prefs["y"] = round(ax + d), round(ay + d)
+        self.save_prefs()
+        self.bump()
+
+    def face_origin(self) -> tuple[int, int, int, int, float, float]:
+        """Window rect of the face and where the orb's centre sits in it."""
+        ax, ay = self.anchor()
+        s, pad = self.orb_px(), self.pad()
+        ext = round(PEEK_W * self.dpr() * ease(self.peek_p)) if self.peek_p > 0 else 0
+        left = self.peek_left()
+        w, h = s + 2 * pad + ext, s + 2 * pad
+        x = ax - pad - (ext if left else 0)
+        y = ay - pad
+        cx = pad + s / 2 + (ext if left else 0)
+        return x, y, w, h, cx, pad + s / 2
+
+    def status(self) -> tuple[str, bool]:
+        ps = self.page_status if time.time() - self.page_status.get("at", 0) < 90 else {}
+        live = self.live
+        now = time.time() * 1000
+        state = live.get("state") or "idle"
+        if state == "speaking":
+            state = "speaking" if live.get("speak_until") and now < live["speak_until"] else "idle"
+        elif state != "idle" and not (live.get("at") and now - live["at"] < 120_000):
+            state = "idle"
+        running = [r for r in self.runs if r.get("status") == "running"]
+        if ps.get("listening"):
+            return "LISTENING", True
+        if ps.get("speaking"):
+            return "SPEAKING", True
+        if ps.get("thinking"):
+            return "THINKING", True
+        if state != "idle":
+            return state.upper(), False
+        if running:
+            return "WORKING" + (f" · {len(running)}" if len(running) > 1 else ""), False
+        return "", False
+
+    def paint(self) -> None:
+        if not self.face:
+            return
+        x, y, w, h, cx, cy = self.face_origin()
+        if not self.canvas or (self.canvas.w, self.canvas.h) != (w, h):
+            if self.canvas:
+                self.canvas.close()
+            self.canvas = paint.Canvas(w, h)
+        c = self.canvas
+        c.clear()
+        s = self.orb_px()
+        d = self.dpr()
+        label, _ = self.status()
+        listening = label == "LISTENING"
+        t = time.time() - self.t0
+        if self.peek_p > 0 and self.peek:
+            ph = s * 0.8
+            p = self.peek
+            left = self.peek_left()
+            px = 0.0 if left else cx
+            pwid = (cx if left else w - cx) - 2
+            paint.paint_peek(c, px + (2 if left else 0), cy - ph / 2, pwid, ph, self.accent, p["label"], p["body"],
+                             p["tone"], d, (18 * d) if left else (s / 2 + 12 * d), (s / 2 + 12 * d) if left else (20 * d),
+                             ease(self.peek_p) ** 2)
+        paint.paint_ring(c, cx, cy, s, self.accent, t, bool(label), self.agent, label if s >= 120 * d else "",
+                         listening, self.hover and not self.dragging and not self.prefs.get("ghost"),
+                         (1 + math.sin(t * 4)) / 2)
+        if self.unread:
+            u = s / 200
+            c.circle(cx + 62 * u, cy - 62 * u, 9 * u, paint.argb("#04070b", 0.9))
+            c.circle(cx + 62 * u, cy - 62 * u, 6 * u, paint.argb(self.accent))
+        c.present(self.face, x, y, self.face_alpha)
+
+    def click(self, x: int, y: int) -> None:
+        fx, fy, w, h, cx, cy = self.face_origin()
+        lx, ly = x - fx, y - fy
+        s = self.orb_px()
+        if self.hover and not self.prefs.get("ghost"):
+            for name, (bx, by, r) in paint.button_centers(cx, cy, s).items():
+                if (lx - bx) ** 2 + (ly - by) ** 2 <= (r * 1.25) ** 2:
+                    threading.Thread(target=self.open_card, kwargs={"focus": name == "ask", "mic": name == "mic"}, daemon=True).start()
+                    return
+        if (lx - cx) ** 2 + (ly - cy) ** 2 > (s / 2) ** 2 and self.peek_p > 0.5:
+            threading.Thread(target=self.open_card, daemon=True).start()  # clicked the note
+            return
+        threading.Thread(target=self.restore_app, daemon=True).start()
+
+    def drop(self) -> None:
+        """A drag ended: snap to a nearby screen edge (eased), remember the spot."""
+        ax, ay = self.anchor()
+        s = self.orb_px()
+        l, t, r, b = work_area(ax + s // 2, ay + s // 2)
+        tx, ty = ax, ay
+        if self.prefs.get("snap", True):
+            near, gap = round(36 * self.dpr()), round(12 * self.dpr())
+            tx = l + gap if ax - l < near else r - s - gap if r - (ax + s) < near else ax
+            ty = t + gap if ay - t < near else b - s - gap if b - (ay + s) < near else ay
+        self.prefs["x"], self.prefs["y"] = ax, ay
+        if (tx, ty) != (ax, ay):
+            self.snap_from, self.snap_to, self.snap_t = (ax, ay), (tx, ty), time.time()
+        self.save_prefs_soon()
+
+    def save_prefs_soon(self) -> None:
+        threading.Thread(target=self.save_prefs, daemon=True).start()
+        self.bump()
+
+    def tick_face(self) -> None:
+        """Every frame on the UI thread: show/hide, snap, peek slide, fade, paint."""
+        want = self.shown and self.mode == "orb" and self.face is not None
+        if self.snap_to:
+            k = ease((time.time() - self.snap_t) / 0.22)
+            fx, fy = self.snap_from
+            tx, ty = self.snap_to
+            self.prefs["x"], self.prefs["y"] = round(fx + (tx - fx) * k), round(fy + (ty - fy) * k)
+            if k >= 1:
+                self.snap_to = None
+                self.save_prefs_soon()
+        # the note
+        out = bool(self.peek) and want and self.prefs.get("peek", True) and not self.prefs.get("ghost") and not self.dragging
+        if out and self.peek and time.time() > self.peek["until"] and not self.hover:
+            out = False
+            self.peek = None
+        step = FRAME_MS / 1000 / 0.28
+        self.peek_p = min(1.0, self.peek_p + step) if out else max(0.0, self.peek_p - step)
+        # opacity
+        if not want:
+            target = 0
+        elif self.prefs.get("ghost"):
+            target = 80
+        elif self.hover or self.dragging or self.peek_p > 0:
+            target = 255
+        else:
+            target = round(255 * min(1.0, max(0.25, float(self.prefs.get("opacity") or 0.92))))
+        if self.face_alpha != target:
+            st = 45 if target > self.face_alpha else 30
+            self.face_alpha = min(target, self.face_alpha + st) if target > self.face_alpha else max(target, self.face_alpha - st)
+        if want and not self.face_on:
+            user32.ShowWindow(self.face, SW_SHOWNOACTIVATE)
+            user32.SetWindowPos(self.face, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+            self.face_on = True
+        if self.face_on:
+            self.paint()
+            if self.face_alpha == 0 and not want:
+                user32.ShowWindow(self.face, SW_HIDE)
+                self.face_on = False
+        # the card fades in
+        if self.card_shown and self.alive() and self.card_alpha < 255:
+            self.card_alpha = min(255, self.card_alpha + 64)
+            user32.SetLayeredWindowAttributes(self.hwnd, 0, self.card_alpha, LWA_ALPHA)
 
     def set_ghost(self, on: bool) -> None:
         self.prefs["ghost"] = on
         self.save_prefs()
-        if self.alive():
-            ex = user32.GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE)
-            ex = (ex | WS_EX_TRANSPARENT) if on else (ex & ~WS_EX_TRANSPARENT)
-            user32.SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex)
-        if on and self.mode != "orb":
-            self.set_mode("orb")
+        if self.face:
+            ex = user32.GetWindowLongPtrW(self.face, GWL_EXSTYLE)
+            user32.SetWindowLongPtrW(self.face, GWL_EXSTYLE, (ex | WS_EX_TRANSPARENT) if on else (ex & ~WS_EX_TRANSPARENT))
+        if on and self.mode == "card":
+            self.close_card()
         self.bump()
 
-    def hovering(self) -> bool:
-        if not self.shown or not self.alive():
-            return False
-        x, y = cursor()
-        cx, cy = self.content_origin()
-        cw, ch = self.content_px()
-        return cx <= x < cx + cw and cy <= y < cy + ch
-
-    def fade(self) -> bool:
-        """Step the window alpha toward where it should be; True while still moving."""
-        if not self.shown or not self.alive():
-            return False
-        if self.prefs.get("ghost"):
-            target = 90
-        elif self.dragging or self.mode != "orb" or self.hovering():
-            target = 255
-        else:
-            target = round(255 * min(1.0, max(0.25, float(self.prefs.get("opacity") or 0.92))))
-        if self.alpha == target:
-            return False
-        step = 40 if target > self.alpha else 14
-        self.alpha = min(target, self.alpha + step) if target > self.alpha else max(target, self.alpha - step)
-        user32.SetLayeredWindowAttributes(self.hwnd, 0, self.alpha, LWA_ALPHA)
-        return self.alpha != target
-
-    # ---- drag / click (read from the real mouse)
-
-    def press(self, click: str) -> None:
-        if self.dragging or not self.alive():
+    def say(self, label: str, body: str, tone: str = "agent", unread: bool = False) -> None:
+        """Slide a note out beside the orb."""
+        body = re.sub(r"\s+", " ", body or "").strip()
+        if not body or self.mode != "orb" or not self.shown:
             return
-        threading.Thread(target=self._track, args=(click,), daemon=True).start()
+        self.peek = {"label": label, "body": body[:400], "tone": tone,
+                     "until": time.time() + PEEK_S + min(8.0, len(body) / 40)}
+        if unread:
+            self.unread = True
 
-    def _track(self, click: str) -> None:
-        x0, y0 = cursor()
-        r = rect_of(self.hwnd)
-        wx, wy = r.left, r.top
-        moved = False
-        self.dragging = True
-        try:
-            while mouse_down() and not self.stop.is_set():
-                x, y = cursor()
-                if not moved and abs(x - x0) + abs(y - y0) > 4:
-                    moved = True
-                if moved:
-                    user32.SetWindowPos(self.hwnd, None, wx + x - x0, wy + y - y0, 0, 0,
-                                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)
-                time.sleep(0.008)
-            if moved:
-                self.drop()
-        finally:
-            self.dragging = False
-        if not moved and click == "restore":
-            self.restore_app()
-
-    def drop(self) -> None:
-        """A drag ended: the orb's new spot, snapped to a nearby screen edge, remembered."""
-        r = rect_of(self.hwnd)
-        ox, oy = self.cap
-        cx, cy = r.left + ox, r.top + oy
-        cw, ch = self.content_px()
-        s = self.orb_px()
-        # where the orb itself is inside the content
-        ax = cx if self.side["x"] == "left" else cx + cw - s
-        ay = cy if self.side["y"] == "top" else cy + ch - s
-        l, t, rr, b = work_area(ax + s // 2, ay + s // 2)
-        if self.prefs.get("snap", True) and self.mode == "orb":
-            near, gap = round(28 * self.dpr()), round(10 * self.dpr())
-            tx = l + gap if ax - l < near else rr - s - gap if rr - (ax + s) < near else ax
-            ty = t + gap if ay - t < near else b - s - gap if b - (ay + s) < near else ay
-            if (tx, ty) != (ax, ay):
-                for i in range(1, 7):  # a short ease into the edge
-                    k = 1 - (1 - i / 6) ** 3
-                    user32.SetWindowPos(self.hwnd, None, round(ax + (tx - ax) * k) - ox, round(ay + (ty - ay) * k) - oy,
-                                        0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)
-                    time.sleep(0.012)
-                ax, ay = tx, ty
-        self.prefs["x"], self.prefs["y"] = int(ax), int(ay)
-        self.save_prefs()
-        self.place()
-        self.bump()
-
-    # ---- hotkeys
+    # ---- hotkeys + face (UI thread)
 
     def hotkey(self, what: str) -> None:
         log.info("hotkey: %s", what)
@@ -623,18 +888,12 @@ class Orb:
             else:
                 self.restore_app()
         elif what == "ask":
-            with self.lock:
-                self.dismissed = False
-                if self.prefs.get("ghost"):
-                    self.set_ghost(False)
-                self.focus_ask += 1
-            self.ensure(force=True)
-            if self.alive() and self.metrics is not None:
-                self.show_orb()
-                force_foreground(self.hwnd)
-            self.bump()
+            if self.mode == "card":
+                self.close_card()
+            else:
+                self.open_card(focus=True)
 
-    def hotkey_loop(self) -> None:
+    def ui_loop(self) -> None:
         hinst = kernel32.GetModuleHandleW(None)
         ids: dict[int, str] = {}
 
@@ -652,16 +911,24 @@ class Orb:
             return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
         self._wndproc = WNDPROC(wndproc)
-        cls = WNDCLASSEXW()
-        cls.cbSize = ctypes.sizeof(WNDCLASSEXW)
-        cls.lpfnWndProc = self._wndproc
-        cls.hInstance = hinst
-        cls.lpszClassName = f"AgenticOSOrb-{self.port}"
-        user32.RegisterClassExW(ctypes.byref(cls))
-        hwnd = user32.CreateWindowExW(0, cls.lpszClassName, "Agentic OS orb", 0, 0, 0, 0, 0, None, None, hinst, None)
+        self._facewndproc = WNDPROC(self.face_wndproc)
+        for name, proc in ((f"AgenticOSOrb-{self.port}", self._wndproc), (f"AgenticOSOrbFace-{self.port}", self._facewndproc)):
+            cls = WNDCLASSEXW()
+            cls.cbSize = ctypes.sizeof(WNDCLASSEXW)
+            cls.lpfnWndProc = proc
+            cls.hInstance = hinst
+            cls.lpszClassName = name
+            user32.RegisterClassExW(ctypes.byref(cls))
+        ctl = user32.CreateWindowExW(0, f"AgenticOSOrb-{self.port}", "Agentic OS orb", 0, 0, 0, 0, 0, None, None, hinst, None)
+        ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE
+        if self.prefs.get("ghost"):
+            ex |= WS_EX_TRANSPARENT
+        self.face = user32.CreateWindowExW(ex, f"AgenticOSOrbFace-{self.port}", f"{self.agent} orb", WS_POPUP,
+                                           0, 0, 1, 1, None, None, hinst, None)
+        user32.SetTimer(self.face, 1, FRAME_MS, None)
         for i, (action, keys) in enumerate(HOTKEYS.items(), start=1):
             for mods, vk, label in keys:
-                if user32.RegisterHotKey(hwnd, i, mods | MOD_NOREPEAT, vk):
+                if user32.RegisterHotKey(ctl, i, mods | MOD_NOREPEAT, vk):
                     ids[i] = action
                     self.keys[action] = label
                     break
@@ -691,7 +958,7 @@ class Orb:
             return False
         if self.prefs.get("fullscreen_hide", True):
             fg = user32.GetForegroundWindow()
-            if fg and fg not in (self.hwnd, self.app) and is_fullscreen(fg):
+            if fg and fg not in (self.hwnd, self.app, self.face) and is_fullscreen(fg):
                 return False
         st = self.app_state()
         if st == "orb":
@@ -701,19 +968,17 @@ class Orb:
         return bool(self.prefs.get("always"))
 
     def ensure(self, force: bool = False) -> None:
-        """Keep an orb window around (even while hidden, so it pops up instantly)."""
+        """Keep the card's browser window loaded (hidden), so the card opens at once."""
         if self.alive():
-            # A page that stopped checking in (Console restarted under it, crashed tab): open a fresh one.
-            if self.metrics is not None and time.time() - self.last_seen > 45 and self.console_healthy():
-                log.info("orb page went quiet; reopening it")
-                self.close_orb()
+            if self.metrics is not None and time.time() - self.last_seen > 60 and self.console_healthy():
+                log.info("card page went quiet; reopening it")
+                self.close_card_window()
             return
         if self.nonce and not self.hwnd and time.time() - self.launched < 40:
             self.adopt()
             return
-        if (force or self.prefs.get("enabled", True)) and self.console_healthy():
-            if time.time() - self.launched > 45:
-                self.launch()
+        if (force or self.prefs.get("enabled", True)) and self.console_healthy() and time.time() - self.launched > 45:
+            self.launch()
 
     def watch_app(self) -> None:
         app = self.find_app()
@@ -727,13 +992,13 @@ class Orb:
                 self.dismissed = False
                 self.bump()
             return
-        visible = user32.IsWindowVisible(app)
-        iconic = user32.IsIconic(app)
+        visible, iconic = user32.IsWindowVisible(app), user32.IsIconic(app)
         if visible and not iconic:
             if not self.app_was_open or self.app_hidden:
                 self.app_hidden = False
                 self.app_was_open = True
                 self.dismissed = False
+                self.peek = None
                 self.bump()
             return
         if visible and iconic:
@@ -746,12 +1011,47 @@ class Orb:
                 self.app_hidden = True
                 self.bump()
 
+    def watch_assistant(self) -> None:
+        """Follow the assistant's live turn and its tasks; slide notes out when something happens."""
+        try:
+            self.live = json.loads((APP_DIR / "live.json").read_text(encoding="utf8"))
+        except Exception:
+            self.live = {}
+        if not self.page_status.get("accent_locked"):
+            self.accent = theme_for_model(self.live.get("model") or self.page_status.get("model") or "")
+        if self.page_status.get("accent"):
+            self.accent = self.page_status["accent"]
+        fresh = bool(self.live.get("turn_started")) and time.time() * 1000 - self.live["turn_started"] < 180_000
+        said, heard = self.live.get("said") or "", self.live.get("heard") or ""
+        if self.last_said is not None:
+            if fresh and said and said != self.last_said:
+                self.say(self.agent.upper(), said, "agent", unread=True)
+            elif fresh and heard and heard != self.last_heard and not said:
+                self.say("YOU", heard, "you")
+        self.last_said, self.last_heard = said, heard
+        busy = any(r.get("status") == "running" for r in self.runs)
+        if time.time() - self.runs_at > (3 if busy else 10):
+            self.runs_at = time.time()
+            try:
+                req = urllib.request.Request(self.console + "api/chat/runs", headers={"authorization": f"Bearer {self.token}"})
+                with urllib.request.urlopen(req, timeout=4) as r:
+                    self.runs = json.loads(r.read()).get("runs") or []
+            except Exception:
+                return
+            now = {f"{r.get('thread_id')}:{r.get('started')}": r for r in self.runs}
+            if self.run_status is not None:
+                for k, r in now.items():
+                    if self.run_status.get(k) == "running" and r.get("status") in ("done", "error"):
+                        ok = r.get("status") == "done"
+                        self.say("DONE" if ok else "STOPPED ON AN ERROR", r.get("title") or "A task", "done" if ok else "error", unread=True)
+            self.run_status = {k: r.get("status") for k, r in now.items()}
+
     def run(self) -> int:
-        threading.Thread(target=self.hotkey_loop, daemon=True).start()
+        threading.Thread(target=self.ui_loop, daemon=True).start()
         threading.Thread(target=self.serve, daemon=True).start()
         log.info("orb controller up for %s (app title ends with %r)", self.console, self.app_title)
         for h in chromium_windows(lambda t: bool(re.fullmatch(r"orb [0-9a-f]{8}", t.strip()))):
-            user32.PostMessageW(h, WM_CLOSE, 0, 0)  # orbs left by an earlier run
+            user32.PostMessageW(h, WM_CLOSE, 0, 0)  # cards left by an earlier run
         n = 0
         try:
             while not self.stop.is_set():
@@ -760,17 +1060,21 @@ class Orb:
                     with self.lock:
                         self.watch_app()
                         self.ensure()
-                        if self.want_visible():
-                            self.show_orb()
-                        elif self.shown and not self.dragging:
-                            self.hide_orb()
-                        if self.shown and n % 20 == 0:  # someone else may have claimed topmost
+                        up = self.want_visible()
+                        if up != self.shown:
+                            self.shown = up
+                            if not up and self.mode == "card":
+                                self.close_card()
+                            self.bump()
+                        if self.card_shown and n % 20 == 0:
                             user32.SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
-                    busy = self.fade()
+                        if self.face_on and n % 20 == 0:
+                            user32.SetWindowPos(self.face, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+                    if n % 3 == 0:
+                        self.watch_assistant()
                 except Exception:
                     log.exception("orb tick failed")
-                    busy = False
-                self.stop.wait(0.016 if busy or self.dragging else 0.1)
+                self.stop.wait(0.15)
         finally:
             self.cleanup()
         return 0
@@ -784,52 +1088,55 @@ class Orb:
                 user32.ShowWindow(app, SW_MINIMIZE)
         except Exception:
             pass
-        self.close_orb()
+        self.close_card_window()
         try:
             (APP_DIR / f"orb-{self.port}.json").unlink(missing_ok=True)
         except Exception:
             pass
         log.info("orb controller stopped")
 
-    # ---- http (the page, through the Console's /api/orb)
+    # ---- http (the card page, through the Console's /api/orb)
 
     def command(self, body: dict) -> dict:
         cmd = body.get("cmd")
+        if cmd == "layout":
+            if (body.get("mode") or "orb") == "card":
+                self.open_card(focus=bool(body.get("focus")))
+            else:
+                self.close_card()
+            return self.state()
+        if cmd == "restore":
+            threading.Thread(target=self.restore_app, args=(body.get("path"),), daemon=True).start()
+            return self.state()
         with self.lock:
-            if cmd == "press":
-                self.press(body.get("click") or "none")
-            elif cmd == "layout":
-                mode = body.get("mode") or "orb"
-                if mode != "orb" and self.prefs.get("ghost"):
-                    return self.state()
-                self.set_mode(mode, int(body.get("w") or 0), int(body.get("h") or 0))
-                if mode == "card" and body.get("focus") and self.alive():
-                    force_foreground(self.hwnd)
-                self.bump()
-            elif cmd == "restore":
-                threading.Thread(target=self.restore_app, args=(body.get("path"),), daemon=True).start()
-            elif cmd == "fold":
+            if cmd == "fold":
                 threading.Thread(target=self.fold_app, daemon=True).start()
             elif cmd == "dismiss":
                 self.dismissed = True
-                self.hide_orb()
+                self.shown = False
+                self.close_card()
+            elif cmd == "status":
+                self.page_status = {**{k: body.get(k) for k in ("speaking", "listening", "thinking", "accent", "accent_locked", "model")},
+                                    "at": time.time()}
+                if body.get("agent"):
+                    self.agent = str(body["agent"])
+            elif cmd == "peek":
+                self.say(str(body.get("label") or self.agent.upper()), str(body.get("text") or ""), str(body.get("tone") or "agent"),
+                         unread=True)
             elif cmd == "prefs":
                 patch = {k: v for k, v in (body.get("prefs") or {}).items() if k in DEFAULT_PREFS and k not in ("x", "y")}
                 if "ghost" in patch:
                     self.set_ghost(bool(patch.pop("ghost")))
-                old_size = self.prefs.get("size")
+                if patch.get("size") in SIZES and patch["size"] != self.prefs.get("size"):
+                    self.resize_to(patch.pop("size"))
+                patch.pop("size", None)
                 self.prefs.update(patch)
-                if self.prefs.get("size") not in SIZES:
-                    self.prefs["size"] = "m"
-                if self.prefs["size"] != old_size and self.prefs.get("x") is not None:
-                    # grow/shrink around the orb's centre
-                    d = (SIZES[old_size if old_size in SIZES else "m"] - SIZES[self.prefs["size"]]) * self.dpr() / 2
-                    self.prefs["x"], self.prefs["y"] = round(self.prefs["x"] + d), round(self.prefs["y"] + d)
                 self.save_prefs()
                 if self.app_hidden and self.app and not (self.prefs.get("hide_taskbar", True) and self.prefs.get("enabled", True)):
                     user32.ShowWindow(self.app, SW_SHOWNOACTIVATE)
                     self.app_hidden = False
-                self.place()
+                if self.card_shown:
+                    self.place_card()
                 self.bump()
             return self.state()
 
