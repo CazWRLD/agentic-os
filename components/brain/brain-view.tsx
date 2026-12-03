@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Crosshair, Square, Volume2, VolumeX, X } from "lucide-react";
+import { ChevronDown, Crosshair, Square, Volume2, VolumeX, X } from "lucide-react";
 import type { Brain, BrainNode, BrainType } from "@/lib/brain";
 import { speakableFromHtml, useVoice } from "@/components/voice/use-voice";
 import { SessionCards } from "@/components/brain/session-cards";
@@ -84,6 +84,10 @@ export function BrainView({
   const [display, setDisplay] = useState({ particles: true, rotate: true, stars: true });
   const [theme, setTheme] = useState(0);
   const [colorMode, setColorMode] = useState<"type" | "heat">("type");
+  // The type filter (top right) starts folded; its state is remembered.
+  const [filterOpen, setFilterOpen] = useState(false);
+  useEffect(() => { setFilterOpen(localStorage.getItem("brain-filter-open") === "true"); }, []);
+  useEffect(() => { localStorage.setItem("brain-filter-open", String(filterOpen)); }, [filterOpen]);
   const [td, setTd] = useState<Teardown>({ status: "none" });
   const [tdOpen, setTdOpen] = useState(false);
   const [report, setReport] = useState<{ slug: string; html: string } | null>(null);
@@ -611,8 +615,19 @@ export function BrainView({
 
       {/* RIGHT: filter + ring + modes */}
       <div className="absolute right-3 top-3 flex flex-col items-end gap-3">
-        <div className={`${panel} w-[150px] p-2.5`}>
-          <div className={label}>Filter</div>
+        <div className={`${panel} w-[150px] p-2.5 ${filterOpen ? "" : "py-1.5"}`}>
+          <button type="button" onClick={() => setFilterOpen((o) => !o)} aria-expanded={filterOpen} title={filterOpen ? "Hide the filter" : "Show the filter"}
+            className="flex w-full items-center gap-1.5 text-left">
+            <span className={label}>Filter</span>
+            {hidden.size > 0 && <span className={`${mono} text-[9px]`} style={{ color: accent }}>{hidden.size} hidden</span>}
+            {!filterOpen && hidden.size === 0 && (
+              <span className="flex items-center gap-[3px]">
+                {types.map(({ type, color }) => <span key={type} className="h-1.5 w-1.5 rounded-full" style={{ background: type === "Router" ? accent : color }} />)}
+              </span>
+            )}
+            <ChevronDown className={`ml-auto h-3 w-3 text-white/40 transition-transform ${filterOpen ? "" : "-rotate-90"}`} />
+          </button>
+          {filterOpen && (
           <ul className="mt-1.5 space-y-0.5">
             {types.map(({ type, color }) => (
               <li key={type}>
@@ -625,7 +640,11 @@ export function BrainView({
                 </button>
               </li>
             ))}
+            {hidden.size > 0 && (
+              <li><button onClick={() => setHidden(new Set())} className={`${mono} mt-1 text-[9px] text-white/50 hover:text-white`}>Show all</button></li>
+            )}
           </ul>
+          )}
         </div>
 
       <div className="flex flex-col items-center gap-2 self-center pt-[max(0px,calc(50vh-300px))]">
