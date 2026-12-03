@@ -56,6 +56,9 @@ SPLASH = Path(__file__).resolve().parent / "app" / "starting.html"
 JOBS_DIR = APP_DIR / "requests"          # the Console drops Update/Restart Celeste requests here
 JOB_FILE = APP_DIR / "hermes-job.json"   # progress of the current or last job, read by Settings
 HEARTBEAT = APP_DIR / "tray-heartbeat.json"
+# An external Hermes update script drops this file while it owns Hermes: {"pid": n, "until": epoch, "why": "..."}.
+# While it is valid the tray never starts or restarts the gateway (a relaunch mid-update fights the updater).
+UPDATE_HOLD = APP_DIR / "update-hold.json"
 SLOTS = (".next-app-a", ".next-app-b")
 LEGACY_SLOT = ".next"  # what plain `npm run build` produces; last-resort fallback
 SOURCES = ("app", "components", "lib", "hooks", "styles", "public", "middleware.ts", "next.config.mjs",
@@ -74,6 +77,28 @@ log = logging.getLogger("agentic-os")
 
 
 # --------------------------------------------------------------------------- config
+
+def update_hold() -> str | None:
+    """Reason string while a valid update hold is in place, else None. Expired or dead-owner holds are ignored."""
+    try:
+        h = json.loads(UPDATE_HOLD.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if time.time() > float(h.get("until", 0)):
+        return None
+    pid = int(h.get("pid") or 0)
+    if pid:
+        k32 = ctypes.windll.kernel32
+        hp = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not hp:
+            return None  # owner is gone: stale hold
+        code = ctypes.c_ulong()
+        alive = k32.GetExitCodeProcess(hp, ctypes.byref(code)) and code.value == 259  # STILL_ACTIVE
+        k32.CloseHandle(hp)
+        if not alive:
+            return None
+    return str(h.get("why") or "Hermes update in progress")
+
 
 def read_config() -> dict:
     try:
@@ -782,6 +807,9 @@ class App:
         return (last[-1][:200] if last else "It exited without saying why.") + " (gateway.log)"
 
     def start_gateway(self) -> bool:
+        if update_hold():
+            self.set_status(f"{update_hold()}. Not starting Hermes until it finishes.", gateway="updating")
+            return False
         exe = profile_dir("default") / "hermes-agent" / "venv" / "Scripts" / "hermes.exe"
         if not exe.exists():
             self.set_status(f"Hermes isn't installed where expected ({exe}).", gateway="missing")
@@ -1201,7 +1229,12 @@ class App:
             self.console_fails = FAILS_BEFORE_RESTART if died else self.console_fails + 1
             if self.console_fails >= FAILS_BEFORE_RESTART and "console" not in self.gave_up:
                 self.restart_console("process exited" if died else "no answer for 30 seconds")
-        if self.gateway_on and not self.job_active:  # an Update/Restart Celeste job owns Hermes meanwhile
+        hold = update_hold() if self.gateway_on else None
+        if hold and not self.gateway_up():
+            self.gateway_fails = 0
+            if self.status["gateway"] != "updating":
+                self.set_status(f"{hold}. Leaving Hermes alone until it finishes.", gateway="updating")
+        elif self.gateway_on and not self.job_active:  # an Update/Restart Celeste job owns Hermes meanwhile
             if self.gateway_up():
                 if self.status["gateway"] != "running":
                     self.set_status("Hermes running.", gateway="running")
@@ -1226,6 +1259,8 @@ class App:
             if self.gateway_on:
                 if self.gateway_up():
                     self.set_status("Hermes already running.", gateway="running")
+                elif update_hold():
+                    self.set_status(f"{update_hold()}. Leaving Hermes alone until it finishes.", gateway="updating")
                 elif self.hermes_updating():
                     self.set_status("Hermes is updating. Waiting for it to finish.", gateway="updating")
                 else:
