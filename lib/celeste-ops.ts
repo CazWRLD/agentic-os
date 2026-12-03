@@ -103,7 +103,7 @@ export function trayAlive(): boolean {
 
 export function currentJob(): CelesteJob | null {
   const job = readJson<CelesteJob>("hermes-job.json");
-  if (!job) return null;
+  if (!job || !job.id || !Array.isArray(job.steps)) return null; // missing, or not a job record
   // A tray app that died mid-job leaves "running" behind: don't show that forever.
   // The updater closes the tray on purpose and reports on its own.
   if (job.state === "running" && job.via !== "updater" && !trayAlive()) {

@@ -36,6 +36,6 @@ export async function GET(req: NextRequest) {
       active_agents: status.active_agents ?? 0,
     },
     model: modelHealth(),
-    celeste_job: job ? { action: job.action, state: job.state, step: job.steps.at(-1)?.name } : null,
+    celeste_job: job ? { action: job.action, state: job.state, step: job.steps?.at(-1)?.name } : null,
   });
 }

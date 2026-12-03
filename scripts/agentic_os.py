@@ -1011,7 +1011,9 @@ class App:
                     clean = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", line).strip()
                     if clean:
                         self.on_output(clean)
-                    if clean and time.time() - last_save > 1:
+                    # Only a running job reports progress; the twice-daily background check must not
+                    # overwrite the last job's record (the Console reads it).
+                    if clean and self.job_active and self.job.get("steps") is not None and time.time() - last_save > 1:
                         self.job["detail"] = clean[:200]
                         self.job_save()
                         last_save = time.time()
