@@ -307,6 +307,15 @@ def ease(p: float) -> float:
     return 1 - (1 - p) ** 3
 
 
+def ease_io(p: float) -> float:
+    p = max(0.0, min(1.0, p))
+    return 4 * p ** 3 if p < 0.5 else 1 - (-2 * p + 2) ** 3 / 2
+
+
+FOLD_HOLD = 0.26   # the OS shrinks into its ring this long before the window goes
+FLY_S = 0.55       # the ring flies between the OS and its resting spot
+
+
 class Orb:
     """
     Two windows. The face (orb + slide-out note) is our own layered window painted with
@@ -381,6 +390,15 @@ class Orb:
         self.app_was_open = False
         self.console_ok = False
         self.health_at = 0.0
+        # the in-OS ring <-> floating orb flight
+        self.fly: dict | None = None
+        self.ring: tuple[float, float, float] | None = None   # in-OS ring on screen: centre x, y, diameter
+        self.fold_seq = 0
+        self.unfold_seq = 0
+        self.unfold_ring: dict | None = None
+        self.bridge_seen = 0.0
+        self.folding = 0.0
+        self.win_fade: dict | None = None   # the OS window's own fade in/out around a flight
 
     # ---- prefs / state
 
@@ -411,7 +429,7 @@ class Orb:
         with self.lock:
             return {"seq": self.seq, "mode": self.mode, "side": self.side, "prefs": self.prefs,
                     "app": self.app_state(), "visible": self.shown, "focus_ask": self.focus_ask, "mic": self.mic,
-                    "sizes": SIZES, "keys": self.keys}
+                    "sizes": SIZES, "keys": self.keys, "fold_seq": self.fold_seq, "unfold_seq": self.unfold_seq}
 
     # ---- geometry (physical pixels)
 
@@ -430,6 +448,26 @@ class Orb:
 
     def pad(self) -> int:
         return round(self.orb_px() * 0.14)
+
+    def geom(self) -> tuple[int, int, int]:
+        """Top-left and diameter of the orb as drawn right now (mid-flight or at rest)."""
+        f = self.fly
+        if not f:
+            ax, ay = self.anchor()
+            return ax, ay, self.orb_px()
+        rest = self.anchor()
+        s_rest = self.orb_px()
+        rc = (rest[0] + s_rest / 2, rest[1] + s_rest / 2, s_rest)
+        a = f["a"] or rc
+        b = f["b"] or rc
+        k = ease_io((time.time() - f["t0"] - f["hold"]) / f["dur"])
+        cx, cy = a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k
+        # a gentle arc rather than a straight line
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        bow = math.sin(math.pi * k) * 0.12
+        cx, cy = cx - dy * bow, cy + dx * bow
+        sz = a[2] + (b[2] - a[2]) * k
+        return round(cx - sz / 2), round(cy - sz / 2), max(8, round(sz))
 
     def anchor(self) -> tuple[int, int]:
         """Top-left of the orb itself (without its glow)."""
@@ -477,13 +515,75 @@ class Orb:
         visible = [h for h in wins if user32.IsWindowVisible(h)]
         return (visible or wins or [None])[0]
 
+    def app_rect(self, app: int) -> tuple[float, float, float, float]:
+        wp = WINDOWPLACEMENT()
+        wp.length = ctypes.sizeof(WINDOWPLACEMENT)
+        if user32.IsIconic(app) and user32.GetWindowPlacement(app, ctypes.byref(wp)):
+            r = wp.rcNormalPosition
+        else:
+            r = rect_of(app)
+        return r.left, r.top, r.right, r.bottom
+
     def restore_app(self, path: str | None = None) -> None:
         app = self.find_app()
         with self.lock:
             self.dismissed = False
             self.unread = False
             self.peek = None
+            hidden = bool(app and (not user32.IsWindowVisible(app) or user32.IsIconic(app)))
+            if hidden and self.face_on and self.face_alpha > 0 and not self.fly and self.mode == "orb":
+                # Fly into the OS: the orb travels to where the in-OS ring sits, then the OS grows out of it.
+                l, t, r, b = self.app_rect(app)
+                target = self.ring if self.ring and l <= self.ring[0] <= r and t <= self.ring[1] <= b \
+                    else ((l + r) / 2, (t + b) / 2, self.orb_px() * 1.2)
+                self.unfold_seq += 1
+                self.peek, self.peek_p = None, 0.0
+                self.fly = {"a": None, "b": target, "t0": time.time(), "hold": 0.0, "dur": FLY_S * 0.85,
+                            "done": lambda: self.show_app(app, fade=True), "start": None}
+                self.close_card()
+                self.bump()
+                return
+        self.show_app(app, path)
+
+    def fade_window(self, hwnd: int, a: int, b: int, dur: float, end=None) -> None:
+        """Fade a top-level window (the OS) with layered alpha; the style is removed again at full opacity."""
+        try:
+            ex = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+            if not ex & WS_EX_LAYERED:
+                user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED)
+                self.win_fade_added = True
+            user32.SetLayeredWindowAttributes(hwnd, 0, a, LWA_ALPHA)
+        except Exception:
+            log.exception("fade start")
+        self.win_fade = {"hwnd": hwnd, "a": a, "b": b, "t0": time.time(), "dur": dur, "end": end}
+
+    def unlayer(self, hwnd: int) -> None:
+        if getattr(self, "win_fade_added", False):
+            ex = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+            user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED)
+            self.win_fade_added = False
+
+    def tick_fade(self) -> None:
+        f = self.win_fade
+        if not f:
+            return
+        k = min(1.0, (time.time() - f["t0"]) / f["dur"])
+        a = round(f["a"] + (f["b"] - f["a"]) * (ease(k) if f["b"] > f["a"] else k * k))
+        if user32.IsWindow(f["hwnd"]):
+            user32.SetLayeredWindowAttributes(f["hwnd"], 0, a, LWA_ALPHA)
+        if k >= 1:
+            self.win_fade = None
+            if f["b"] >= 255 and user32.IsWindow(f["hwnd"]):
+                self.unlayer(f["hwnd"])
+            if f.get("end"):
+                f["end"]()
+
+    def show_app(self, app: int | None, path: str | None = None, fade: bool = False) -> None:
+        if app and not user32.IsWindow(app):
+            app = self.find_app()
         if app:
+            if fade and not user32.IsIconic(app):
+                self.fade_window(app, 0, 255, 0.32)
             if not user32.IsWindowVisible(app):
                 user32.ShowWindow(app, SW_SHOW)
             if user32.IsIconic(app):
@@ -491,6 +591,7 @@ class Orb:
             force_foreground(app)
             self.app_hidden = False
             self.app = app
+            self.app_was_open = True
             log.info("restored the app window")
         else:
             self.open_app(path)
@@ -508,11 +609,80 @@ class Orb:
                              creationflags=DETACHED)
 
     def fold_app(self) -> None:
+        """Hotkey, tray or old button: let the OS page play its fold (it answers with fold_from_page),
+        or fold straight away when no page is listening."""
         app = self.find_app()
         with self.lock:
             self.dismissed = False
-        if app and user32.IsWindowVisible(app) and not user32.IsIconic(app):
-            user32.ShowWindow(app, SW_MINIMIZE)
+            if not (app and user32.IsWindowVisible(app) and not user32.IsIconic(app)) or self.fly:
+                return
+            if time.time() - self.bridge_seen < 30:
+                self.fold_seq += 1
+                self.folding = time.time()
+                self.bump()
+            else:
+                self.fold_now(app, None)
+                return
+        time.sleep(0.7)
+        with self.lock:
+            if self.folding and not self.fly and user32.IsWindowVisible(app) and not user32.IsIconic(app):
+                log.info("the OS page did not answer the fold; folding without it")
+                self.fold_now(app, None)
+
+    def fold_from_page(self, ring: dict | None) -> None:
+        app = self.find_app()
+        with self.lock:
+            self.dismissed = False
+            if not (app and user32.IsWindowVisible(app) and not user32.IsIconic(app)) or self.fly:
+                return
+            pos = None
+            try:
+                if ring:
+                    d = float(ring.get("dpr") or 1)
+                    pt = wt.POINT(0, 0)
+                    user32.ClientToScreen(app, ctypes.byref(pt))
+                    cr = wt.RECT()
+                    user32.GetClientRect(app, ctypes.byref(cr))
+                    top = max(0, cr.bottom - round(float(ring["vh"]) * d))   # the browser's own caption bar
+                    pos = (pt.x + float(ring["cx"]) * d, pt.y + top + float(ring["cy"]) * d, float(ring["size"]) * d)
+            except Exception:
+                log.exception("bad ring position")
+            self.fold_now(app, pos, hold=FOLD_HOLD)
+
+    def fold_now(self, app: int, pos: tuple[float, float, float] | None, hold: float = 0.0) -> None:
+        """The orb appears where the OS's ring is (or the window's middle), the window goes, the orb flies home."""
+        self.folding = 0.0
+        if pos:
+            self.ring = pos
+        else:
+            l, t, r, b = self.app_rect(app)
+            pos = ((l + r) / 2, (t + b) / 2, self.orb_px() * 1.2)
+
+        def hide() -> None:
+            if self.prefs.get("hide_taskbar", True) and self.prefs.get("enabled", True):
+                user32.ShowWindow(app, SW_HIDE)
+                self.app_hidden = True
+            else:
+                user32.ShowWindow(app, SW_MINIMIZE)
+            self.win_fade = None
+            self.unlayer(app)
+            user32.SetLayeredWindowAttributes(app, 0, 255, LWA_ALPHA)
+            self.app_was_open = False
+            self.bump()
+
+        if not self.prefs.get("enabled", True) or self.face is None:
+            hide()
+            return
+        self.mode = "orb"
+        self.peek, self.peek_p = None, 0.0
+        self.shown = True
+        self.face_alpha = 255
+        self.fly = {"a": pos, "b": None, "t0": time.time(), "hold": hold, "dur": FLY_S, "start": hide, "done": None}
+        if hold and self.prefs.get("hide_taskbar", True):
+            self.fade_window(app, 255, 0, hold)
+        if not hold:
+            hide()
+            self.fly["start"] = None
         self.bump()
 
     # ---- card window (the Console's /orb page)
@@ -536,9 +706,9 @@ class Orb:
                          creationflags=DETACHED)
 
     def adopt(self) -> None:
-        # Before its page loads the window is titled after the URL ("127.0.0.1_/orb"), after it "orb <nonce>".
-        wins = [h for h in chromium_windows(lambda t: self.nonce in t or t.rstrip().endswith("/orb"))
-                if h not in self.before or self.nonce in title_of(h)]
+        # Only once its page has loaded and titled it "orb <nonce>": a bare "127.0.0.1_/orb" title could be
+        # another controller's card (a preview beside the live app) and must never be taken.
+        wins = [h for h in chromium_windows(lambda t: self.nonce in t)]
         if not wins:
             return
         h = wins[0]
@@ -713,8 +883,8 @@ class Orb:
 
     def face_origin(self) -> tuple[int, int, int, int, float, float]:
         """Window rect of the face and where the orb's centre sits in it."""
-        ax, ay = self.anchor()
-        s, pad = self.orb_px(), self.pad()
+        ax, ay, s = self.geom()
+        pad = round(s * 0.14)
         ext = round(PEEK_W * self.dpr() * ease(self.peek_p)) if self.peek_p > 0 else 0
         left = self.peek_left()
         w, h = s + 2 * pad + ext, s + 2 * pad
@@ -755,7 +925,7 @@ class Orb:
             self.canvas = paint.Canvas(w, h)
         c = self.canvas
         c.clear()
-        s = self.orb_px()
+        s = self.geom()[2]
         d = self.dpr()
         label, _ = self.status()
         listening = label == "LISTENING"
@@ -779,6 +949,8 @@ class Orb:
         c.present(self.face, x, y, self.face_alpha)
 
     def click(self, x: int, y: int) -> None:
+        if self.fly:
+            return
         fx, fy, w, h, cx, cy = self.face_origin()
         lx, ly = x - fx, y - fy
         s = self.orb_px()
@@ -813,6 +985,35 @@ class Orb:
 
     def tick_face(self) -> None:
         """Every frame on the UI thread: show/hide, snap, peek slide, fade, paint."""
+        self.tick_fade()
+        f = self.fly
+        if f:
+            el = time.time() - f["t0"]
+            if f.get("start") and el >= f["hold"]:
+                go, f["start"] = f["start"], None
+                go()
+            if el >= f["hold"] + f["dur"] + 0.04:
+                self.fly = None
+                if f.get("done"):
+                    # landed inside the OS: the window comes back, the floating orb steps aside
+                    self.face_alpha = 0
+                    if self.face_on:
+                        user32.ShowWindow(self.face, SW_HIDE)
+                        self.face_on = False
+                    self.shown = False
+                    try:
+                        f["done"]()
+                    except Exception:
+                        log.exception("restoring after the flight")
+                    return
+            else:
+                self.face_alpha = 255
+                if not self.face_on:
+                    user32.ShowWindow(self.face, SW_SHOWNOACTIVATE)
+                    user32.SetWindowPos(self.face, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+                    self.face_on = True
+                self.paint()
+                return
         want = self.shown and self.mode == "orb" and self.face is not None
         if self.snap_to:
             k = ease((time.time() - self.snap_t) / 0.22)
@@ -883,6 +1084,8 @@ class Orb:
             self.set_ghost(not self.prefs.get("ghost"))
         elif what == "toggle":
             app = self.find_app()
+            if self.fly:
+                return
             if app and user32.IsWindowVisible(app) and not user32.IsIconic(app):
                 self.fold_app()
             else:
@@ -1061,7 +1264,7 @@ class Orb:
                         self.watch_app()
                         self.ensure()
                         up = self.want_visible()
-                        if up != self.shown:
+                        if up != self.shown and not self.fly:
                             self.shown = up
                             if not up and self.mode == "card":
                                 self.close_card()
@@ -1110,7 +1313,10 @@ class Orb:
             return self.state()
         with self.lock:
             if cmd == "fold":
-                threading.Thread(target=self.fold_app, daemon=True).start()
+                if isinstance(body.get("ring"), dict) or body.get("from_page"):
+                    threading.Thread(target=self.fold_from_page, args=(body.get("ring"),), daemon=True).start()
+                else:
+                    threading.Thread(target=self.fold_app, daemon=True).start()
             elif cmd == "dismiss":
                 self.dismissed = True
                 self.shown = False
@@ -1166,6 +1372,8 @@ class Orb:
                 if not self._ok():
                     return
                 q = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+                if q.get("b") == "1":
+                    orb.bridge_seen = time.time()
                 if q.get("n") == orb.nonce:
                     orb.last_seen = time.time()
                     if q.get("vw") and q.get("vh"):

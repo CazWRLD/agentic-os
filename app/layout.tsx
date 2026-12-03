@@ -58,7 +58,7 @@ export default function RootLayout({
               <VoiceDock token={getOrCreateToken()} agent={getConfig().agent_name || "Celeste"} />
               <TaskNotifier token={getOrCreateToken()} agent={getConfig().agent_name || "Celeste"} />
               <Autocorrect agent={getConfig().agent_name || "Celeste"} />
-              <OrbBridge />
+              <OrbBridge token={getOrCreateToken()} />
             </>}
           >
             {children}

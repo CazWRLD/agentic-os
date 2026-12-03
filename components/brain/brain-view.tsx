@@ -6,6 +6,7 @@ import { ChevronDown, Crosshair, Square, Volume2, VolumeX, X } from "lucide-reac
 import type { Brain, BrainNode, BrainType } from "@/lib/brain";
 import { speakableFromHtml, useVoice } from "@/components/voice/use-voice";
 import { SessionCards } from "@/components/brain/session-cards";
+import { foldIntoOrb } from "@/components/orb/orb-bridge";
 import { Ring, modelLabel, themeForModel } from "@/components/orb/ring";
 import { setBrainPanel } from "@/lib/brain-panel";
 import { BRAIN_PREFS_EVENT, BRAIN_THEMES, loadBrainPrefs } from "@/lib/brain-prefs";
@@ -634,7 +635,11 @@ export function BrainView({
         </div>
 
       <div className="flex flex-col items-center gap-2 self-center pt-[max(0px,calc(50vh-300px))]">
-        <Ring accent={accent} glow={THEMES[theme].glow} name={brain.agent} active={ringState !== "IDLE"} />
+        <button type="button" data-aos-ring aria-label={`Fold into the ${brain.agent} orb`}
+          onClick={() => { if (document.documentElement.hasAttribute("data-aos-orb")) foldIntoOrb(); }}
+          className="aos-ring rounded-full">
+          <Ring accent={accent} glow={THEMES[theme].glow} name={brain.agent} active={ringState !== "IDLE"} />
+        </button>
         <div className="flex gap-1.5">
           <span className={`${mono} rounded-full border px-2 py-0.5 text-[9px] font-bold`} style={{ borderColor: accent, color: accent }}>● {ringState}</span>
           <span className={`${mono} rounded-full border border-white/15 px-2 py-0.5 text-[9px] text-white/60`}>● {modelText}</span>

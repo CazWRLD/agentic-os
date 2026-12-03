@@ -248,3 +248,10 @@
 .teardown-report th, .teardown-report td { border: 1px solid rgba(255,255,255,0.08); padding: 4px 8px; text-align: left; }
 .teardown-report ul { list-style: disc; padding-left: 18px; }
 .teardown-report a { color: var(--td-accent, #34d399); }
+
+/* The Celeste ring folds the OS into the floating orb when the desktop app runs it. */
+.aos-ring { cursor: default; transition: transform 220ms cubic-bezier(.2,.8,.2,1); outline: none; }
+[data-aos-orb] .aos-ring { cursor: pointer; }
+[data-aos-orb] .aos-ring:hover { transform: scale(1.04); }
+[data-aos-orb] .aos-ring:active { transform: scale(0.96); }
+[data-aos-orb] .aos-ring:focus-visible { box-shadow: 0 0 0 2px rgba(52,211,153,.5); }
