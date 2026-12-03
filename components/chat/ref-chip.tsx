@@ -135,11 +135,11 @@ export function RefChip({ href, children, plain }: { href: string; children: Rea
         onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide}
         className={plain
           ? "inline-flex min-w-0 max-w-full items-center gap-1.5 text-[11px] font-medium text-[hsl(var(--fg-secondary))] no-underline hover:text-[hsl(var(--fg-primary))] hover:underline"
-          : "whitespace-nowrap rounded-md bg-[hsl(var(--bg-elevated))] px-1.5 py-[1px] font-medium text-[hsl(var(--fg-primary))] no-underline ring-1 ring-[hsl(var(--border-default))] transition-shadow [box-decoration-break:clone] hover:ring-[hsl(var(--accent-base)/0.6)] focus-visible:outline-none focus-visible:ring-[hsl(var(--accent-base))]"}
+          : "inline-flex items-center whitespace-nowrap rounded-md align-baseline bg-[hsl(var(--bg-elevated))] px-1.5 py-[1px] font-medium text-[hsl(var(--fg-primary))] no-underline ring-1 ring-[hsl(var(--border-default))] transition-shadow [box-decoration-break:clone] hover:ring-[hsl(var(--accent-base)/0.6)] focus-visible:outline-none focus-visible:ring-[hsl(var(--accent-base))]"}
         aria-describedby={open ? `ref-${id}` : undefined}>
-        <span className={plain ? "inline-block h-1.5 w-1.5 shrink-0 rounded-full" : "mr-1.5 inline-block h-1.5 w-1.5 rounded-full align-middle"} style={{ background: dot(hue), boxShadow: lead ? `0 0 0 2px ${dot(hue)}55` : undefined }} />
+        <span className={plain ? "inline-block h-1.5 w-1.5 shrink-0 rounded-full" : "mr-1.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full"} style={{ background: dot(hue), boxShadow: lead ? `0 0 0 2px ${dot(hue)}55` : undefined }} />
         {plain ? <span className="truncate">{children}</span> : children}
-        {lead && <Loader2 className="ml-1 inline h-3 w-3 animate-spin align-[-0.15em] text-[hsl(var(--accent-base))]" aria-label="working" />}
+        {lead && <Loader2 className="ml-1 h-3 w-3 shrink-0 animate-spin text-[hsl(var(--accent-base))]" aria-label="working" />}
       </a>
       {open && pos && (
         <div ref={card} id={`ref-${id}`} role="tooltip" onMouseEnter={show} onMouseLeave={hide}
@@ -159,7 +159,7 @@ export function RefChip({ href, children, plain }: { href: string; children: Rea
                     {lead
                       ? <>{working.length > 1 ? `${working.length} tasks running · ` : ""}{lead.plan ? `Step ${Math.min(lead.plan.done + 1, lead.plan.total)} of ${lead.plan.total}: ` : ""}{lead.doing ?? "Working"}</>
                       : lastDone
-                        ? lastDone.status === "done" ? <span className="line-clamp-3">{lastDone.preview ?? "Finished."}</span>
+                        ? lastDone.status === "done" ? <span className="line-clamp-3">{lastDone.asks && <span className="mr-1 font-medium text-amber-400">Waiting on you.</span>}{lastDone.preview ?? "Finished."}</span>
                           : lastDone.status === "stopped" ? "Stopped before it finished." : <span className="line-clamp-2">Didn&apos;t finish{lastDone.error ? `: ${lastDone.error.replace(/^[^\p{L}]+/u, "").split("\n")[0]}` : "."}</span>
                         : project ? (project.brief ? <span className="line-clamp-2">{project.brief}</span> : project.chats ? `${project.chats} chats · last active ${ago(project.last_active)}` : "Not started yet.")
                           : "Nothing running in this chat."}
@@ -187,7 +187,7 @@ export function RefChip({ href, children, plain }: { href: string; children: Rea
 }
 
 /** The label over a report a project chat sent to the lead chat: ⤷ Project · chat title, with the live card on hover. */
-export function FromLabel({ from }: { from: { project: string; thread: string; title: string } }) {
+export function FromLabel({ from }: { from: { project: string; thread: string; title: string; asks?: boolean } }) {
   const { projects } = useRefs();
   const name = projects.find((p) => p.id === from.project)?.name;
   return (
@@ -196,6 +196,60 @@ export function FromLabel({ from }: { from: { project: string; thread: string; t
         <path d="M2 11 C2 5 4 3 10 3" /><path d="M8 1 L10.5 3 L8 5" />
       </svg>
       <RefChip href={`chat:${from.thread}`} plain>{name ? `${name} · ${from.title}` : from.title}</RefChip>
+      {from.asks && <span className="shrink-0 rounded-full bg-amber-400/15 px-1.5 py-px text-[10px] font-medium text-amber-400">Waiting on you</span>}
+    </div>
+  );
+}
+
+function fieldOf(body: string, k: string): string | undefined {
+  return new RegExp(`^\s*${k}\s*:\s*(.+)$`, "mi").exec(body)?.[1]?.trim();
+}
+
+/** A ```handoff block: the task the assistant gave a project, with live status once it's started. */
+export function HandoffCard({ body }: { body: string }) {
+  const { projects } = useRefs();
+  const project = fieldOf(body, "project")?.replace(/^project:/, "");
+  const chat = fieldOf(body, "chat");
+  const task = body.replace(/^\s*(project|chat)\s*:.*$/gim, "").replace(/^\s*task\s*:\s*/im, "").trim();
+  const p = projects.find((x) => x.id === project);
+  return (
+    <div className="flex items-start gap-2.5 rounded-xl border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] px-3 py-2.5 text-xs"
+      style={p ? { borderLeft: `3px solid ${dot(p.hue)}` } : undefined}>
+      <FolderKanban className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[hsl(var(--fg-dim))]" />
+      <div className="min-w-0 flex-1">
+        <p className="text-[hsl(var(--fg-dim))]">
+          {chat ? "Handed to " : "Handing to "}
+          {p ? <RefChip href={`project:${p.id}`}>{p.name}</RefChip> : <span className="font-medium text-[hsl(var(--fg-secondary))]">{project ? "a project" : "…"}</span>}
+        </p>
+        {task && <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-[hsl(var(--fg-secondary))]">{task}</p>}
+      </div>
+      {chat && <span className="shrink-0"><RefChip href={`chat:${chat}`}>Follow</RefChip></span>}
+    </div>
+  );
+}
+
+/** Above the composer in a general chat: the project tasks running right now, as live chips. */
+export function WorkingStrip() {
+  const { projects, runs } = useRefs();
+  useEffect(() => {
+    const t = setInterval(() => void refreshRefs(true), 5000);
+    return () => clearInterval(t);
+  }, []);
+  const working = runs.filter((r) => r.status === "running" && r.project && projects.some((p) => p.id === r.project));
+  if (!working.length) return null;
+  return (
+    <div className="mx-auto mb-2 flex max-w-3xl flex-wrap items-center gap-x-2 gap-y-1 px-1 text-[11px] text-[hsl(var(--fg-dim))]" aria-live="polite">
+      <Loader2 className="h-3 w-3 animate-spin text-[hsl(var(--accent-base))]" />
+      <span>Projects working:</span>
+      {working.slice(0, 4).map((r) => {
+        const p = projects.find((x) => x.id === r.project)!;
+        return (
+          <RefChip key={r.thread_id} href={`chat:${r.thread_id}`}>
+            {p.name}{r.plan ? ` · ${r.plan.done}/${r.plan.total}` : ""}
+          </RefChip>
+        );
+      })}
+      {working.length > 4 && <span>+{working.length - 4} more</span>}
     </div>
   );
 }

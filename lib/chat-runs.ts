@@ -13,7 +13,7 @@
 
 import { hermes } from "./hermes";
 import {
-  historyFor, newThreadId, readThread, relayToLead, saveThread, titleFrom,
+  historyFor, newThreadId, readThread, relayReport, saveThread, titleFrom, type Report,
   type ChatPart, type ChatStep, type ChatThread, type ChatTurn,
 } from "./chats";
 import { isHousekeeping, isPlanStep, planFrom, stepDoing } from "./chat-steps";
@@ -67,12 +67,17 @@ export type RunSummary = {
   plan?: { done: number; total: number };
   /** The start of the reply, once there is one. */
   preview?: string;
+  /** The reply ends by asking the user something: the project is waiting on them. */
+  asks?: boolean;
   error?: string;
 };
 
 // One registry per server process (kept on globalThis so dev reloads don't lose runs).
 const g = globalThis as unknown as { __aosRuns?: Map<string, Live> };
 const runs: Map<string, Live> = (g.__aosRuns ??= new Map());
+
+/** Project reports waiting for a chat that was mid-turn when they arrived. */
+const waiting: Map<string, Report[]> = ((globalThis as unknown as { __aosWaiting?: Map<string, Report[]> }).__aosWaiting ??= new Map());
 
 const KEEP_FINISHED_MS = 60 * 60_000;
 
@@ -101,6 +106,8 @@ export function startTurn(opts: {
   background?: boolean;
   /** For a new chat: the project it belongs to. An existing chat keeps its own. */
   project?: string;
+  /** For a new project chat: the general chat it reports back to. */
+  reportTo?: string;
 }): { ok: true; live: Live } | { ok: false; status: number; error: string } {
   prune();
   let thread: ChatThread | null = opts.threadId ? readThread(opts.threadId) : null;
@@ -109,7 +116,7 @@ export function startTurn(opts: {
   const now = Date.now();
   if (!thread) {
     if (opts.project && !readProject(opts.project)) return { ok: false, status: 404, error: "project not found" };
-    thread = { id: newThreadId(), title: titleFrom(opts.text), created: now, updated: now, turns: [], ...(opts.project ? { project: opts.project } : {}) };
+    thread = { id: newThreadId(), title: titleFrom(opts.text), created: now, updated: now, turns: [], ...(opts.project ? { project: opts.project } : {}), ...(opts.project && opts.reportTo ? { reportTo: opts.reportTo } : {}) };
   }
   // A project's chat carries that project's brief, folder and memory (read fresh each turn), and nothing from the others.
   const instructions = opts.instructions + (thread.project ? projectInstructions(thread.project) : projectsOverview());
@@ -152,7 +159,10 @@ function projectsOverview(): string {
   });
   return "\n\nTHE USER'S PROJECTS: they run separate projects with you, each in its own workspace on the Projects page. This chat is outside all of them. " +
     "When you mention a project or one of its tasks, write it exactly as the link below, for example [Name](project:<id>): it shows as a chip the user can hover for live status. " +
-    "Don't do a project's work from here; if they ask for project work, say it's best done in that project and link it.\n" + lines.join("\n");
+    "Don't do a project's work yourself in this chat. To hand work to a project, end your reply with one block per task, exactly like this:\n" +
+    "```handoff\nproject: <project id>\ntask: <the full request, written so it stands on its own>\n```\n" +
+    "The Console starts each task in that project's own chat right away (up to three per reply), and the project reports back here when it's done. " +
+    "Say in a sentence what you handed off; don't promise results. Only hand off when the user asked for the work or agreed to it.\n" + lines.join("\n");
 }
 
 function emit(live: Live, ev: RunEvent) {
@@ -230,6 +240,8 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
           continue;
         }
         if (turn.status === "streaming") turn.status = live.stopRequested ? "stopped" : "done";
+        // A general chat can hand tasks to projects (```handoff blocks): start each one there.
+        if (turn.status === "done" && !live.project) handOff(turn, t.id);
       } catch (e) {
         if (untouched(attempt)) { await new Promise((r) => setTimeout(r, 8000)); continue; }
         turn.status = live.stopRequested ? "stopped" : "error";
@@ -250,9 +262,53 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
     // A project's task reports back to the lead chat, labelled with where it came from.
     if (live.project && !live.discarded && turn.status !== "stopped") {
       try {
-        relayToLead({ project: live.project, thread: t.id, title: t.title, text: reportOf(turn), ok: turn.status === "done" }, (id) => !!activeRun(id));
+        const text = reportOf(turn);
+        const report: Report = { project: live.project, thread: t.id, title: t.title, text, ok: turn.status === "done", asks: turn.status === "done" && asksUser(text) };
+        const r = relayReport(report, t.reportTo, (id) => !!activeRun(id));
+        if (r && !r.done) waiting.set(r.to, [...(waiting.get(r.to) ?? []), report]);
       } catch { /* the project chat still has the reply */ }
     }
+    // Reports that arrived while this chat was mid-turn go in now that its turn is saved.
+    const queued = waiting.get(t.id);
+    if (queued) {
+      waiting.delete(t.id);
+      for (const q of queued) try { relayReport(q, t.id, () => false); } catch { /* dropped */ }
+    }
+  }
+}
+
+/** A reply that ends with a question for the user. */
+export function asksUser(text: string): boolean {
+  const last = text.trim().split(/\n\s*\n/).pop() ?? "";
+  return /\?\s*[)*_"'”]*\s*$/.test(last);
+}
+
+const HANDOFF = /```handoff[^\n]*\n([\s\S]*?)```/g;
+
+/**
+ * Start the tasks a general-chat reply handed to projects (up to three). Each
+ * block gets a `chat:` line with the new chat's id, so its card links to the work.
+ */
+export function handOff(turn: Extract<ChatTurn, { role: "assistant" }>, from: string) {
+  let started = 0;
+  for (const part of turn.parts) {
+    if (part.kind !== "text" || !part.text.includes("```handoff")) continue;
+    part.text = part.text.replace(HANDOFF, (block, body: string) => {
+      const field = (k: string) => new RegExp(`^\\s*${k}\\s*:\\s*(.+)$`, "mi").exec(body)?.[1]?.trim();
+      const project = field("project")?.replace(/^project:/, "");
+      const task = body.replace(/^\s*(project|chat)\s*:.*$/gim, "").replace(/^\s*task\s*:\s*/im, "").trim();
+      if (!project || !task || field("chat") || started >= 3 || !readProject(project)) return block;
+      const res = startTurn({
+        text: task, project, background: true, reportTo: from,
+        instructions: "You are working on a task handed to you from the user's lead chat in the Agentic OS Console. The user isn't watching this chat, " +
+          "so finish the task fully on your own, then end with a short summary of what you did and anything you need from them. " +
+          "Use your todo_list tool to plan anything with more than a couple of steps. Markdown renders. " +
+          `(Handed off from chat ${from}.)`,
+      });
+      if (!res.ok) return block;
+      started++;
+      return "```handoff\nproject: " + project + "\nchat: " + res.live.threadId + "\ntask: " + task + "\n```";
+    });
   }
 }
 
@@ -345,6 +401,7 @@ export function summaries(): RunSummary[] {
       doing: r.status !== "running" ? undefined : current ? current.content : step ? stepDoing(step) : text ? "Writing the reply" : "Thinking",
       plan: total ? { done, total } : undefined,
       preview: text ? text.replace(/[#*_`>|]/g, "").replace(/\s+/g, " ").slice(0, 220) : undefined,
+      asks: r.status === "done" && asksUser(text) ? true : undefined,
       error: r.turn.error,
     };
   });

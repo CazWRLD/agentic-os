@@ -39,13 +39,15 @@ export type ChatTurn =
       error?: string;
       usage?: { input_tokens: number; output_tokens: number };
       /** A report relayed from a project's chat (the lead chat collects these). */
-      from?: { project: string; thread: string; title: string };
+      from?: { project: string; thread: string; title: string; /** It ends by asking the user something. */ asks?: boolean };
     };
 
 export type ChatThread = {
   id: string; title: string; created: number; updated: number; turns: ChatTurn[];
   /** The project this chat belongs to (lib/projects.ts). None: a general chat. */
   project?: string;
+  /** A project chat started by a handoff: the general chat it reports back to (else the lead chat). */
+  reportTo?: string;
 };
 export type ChatSummary = { id: string; title: string; updated: number; turns: number; project?: string };
 
@@ -142,14 +144,22 @@ export function leadThreadId(create = false): string | null {
   return t.id;
 }
 
-/** Add a project's report to the lead chat. Skipped while the lead chat has a turn of its own running. */
-export function relayToLead(report: { project: string; thread: string; title: string; text: string; ok: boolean }, busy: (id: string) => boolean): void {
-  const id = leadThreadId(true);
+export type Report = { project: string; thread: string; title: string; text: string; ok: boolean; asks?: boolean };
+
+/**
+ * Add a project's report to a general chat: the one that handed the task off,
+ * else the lead chat. Returns false (nothing written) when that chat is
+ * mid-turn, so the caller can deliver it once the turn is saved.
+ */
+export function relayReport(report: Report, to: string | undefined, busy: (id: string) => boolean): { to: string; done: boolean } | null {
+  const id = (to && readThread(to) ? to : null) ?? leadThreadId(true);
   const t = id ? readThread(id) : null;
-  if (!t || busy(t.id)) return;
+  if (!t) return null;
+  if (busy(t.id)) return { to: t.id, done: false };
   const now = Date.now();
   t.turns.push({ role: "assistant", at: now, status: report.ok ? "done" : "error", parts: report.text ? [{ kind: "text", text: report.text }] : [],
-    ...(report.ok ? {} : { error: "This task didn't finish." }), from: { project: report.project, thread: report.thread, title: report.title } });
+    ...(report.ok ? {} : { error: "This task didn't finish." }), from: { project: report.project, thread: report.thread, title: report.title, ...(report.asks ? { asks: true } : {}) } });
   t.updated = now;
   saveThread(t);
+  return { to: t.id, done: true };
 }

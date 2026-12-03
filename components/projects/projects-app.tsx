@@ -220,9 +220,9 @@ export function ProjectsApp({ token, agent }: { token: string; agent: string }) 
                           )}
                         </>
                       ) : fresh ? (
-                        <span className={`flex items-center gap-1 truncate text-[10px] ${fresh.status === "done" ? "text-[hsl(var(--status-ok))]" : "text-[hsl(var(--status-warn,var(--fg-dim)))]"}`}>
+                        <span className={`flex items-center gap-1 truncate text-[10px] ${fresh.status === "done" && fresh.asks ? "text-amber-400" : fresh.status === "done" ? "text-[hsl(var(--status-ok))]" : "text-[hsl(var(--status-warn,var(--fg-dim)))]"}`}>
                           {fresh.status === "done" ? <CheckCircle2 className="h-2.5 w-2.5 shrink-0" /> : <AlertCircle className="h-2.5 w-2.5 shrink-0" />}
-                          <span className="truncate">{fresh.status === "done" ? "Done" : fresh.status === "stopped" ? "Stopped" : "Didn't finish"}: {fresh.title}</span>
+                          <span className="truncate">{fresh.status === "done" ? (fresh.asks ? "Waiting on you" : "Done") : fresh.status === "stopped" ? "Stopped" : "Didn't finish"}: {fresh.title}</span>
                         </span>
                       ) : (
                         <span className="block truncate text-[10px] text-[hsl(var(--fg-dim))]">

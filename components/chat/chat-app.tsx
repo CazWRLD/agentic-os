@@ -17,7 +17,7 @@ type Ctl = AbortController & { detached?: boolean };
 import { findSkills, type FindableSkill } from "@/lib/skill-finder";
 import { isHousekeeping, isPlanStep, planFrom, planProgress, stepsByPlanItem, stepsSummary, stepFailed, stepDetail, stepDoing, stepLabel, type PlanItem } from "@/lib/chat-steps";
 import { Markdown } from "./markdown";
-import { FromLabel, linkProjects, setRefToken, useRefs } from "./ref-chip";
+import { FromLabel, WorkingStrip, linkProjects, setRefToken, useRefs } from "./ref-chip";
 import { BrowserPanel, useBrowser } from "./browser-panel";
 import { useReplyVoice } from "./use-reply-voice";
 import { useTalkMode } from "./use-talk-mode";
@@ -822,6 +822,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
                 <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss" className="dense rounded p-0.5 text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-primary))]"><X className="h-3 w-3" /></button>
               </div>
             )}
+            {!learning.on && <WorkingStrip />}
             {running && <NowBar turn={turns[turns.length - 1]} agent={agent} onStop={() => { stop(); voice.stop(); }} onBackground={moveToBackground} />}
             {!running && voice.speaking && (
               <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2.5 rounded-xl border border-[hsl(var(--accent-base)/0.35)] bg-[hsl(var(--bg-page))] px-3 py-2 text-xs shadow-lg" aria-live="polite">

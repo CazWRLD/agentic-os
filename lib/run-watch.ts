@@ -26,6 +26,7 @@ export type RunSummary = {
   doing?: string;
   plan?: { done: number; total: number };
   preview?: string;
+  asks?: boolean;
   error?: string;
 };
 

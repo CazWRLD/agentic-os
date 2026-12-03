@@ -1,6 +1,6 @@
 "use client";
 
-import { RefChip, isRefHref } from "./ref-chip";
+import { HandoffCard, RefChip, isRefHref } from "./ref-chip";
 import { Fragment, type ReactNode } from "react";
 
 /**
@@ -37,7 +37,9 @@ function blocks(src: string, onLink: LinkFn): ReactNode[] {
       i++;
       while (i < lines.length && !lines[i].trim().startsWith(fence[1])) body.push(lines[i++]);
       i++; // closing fence (or end of a still-streaming block)
-      out.push(<CodeBlock key={k()} lang={fence[2]} code={body.join("\n")} />);
+      // A task the assistant handed to a project: a card, not code.
+      if (fence[2] === "handoff") out.push(<HandoffCard key={k()} body={body.join("\n")} />);
+      else out.push(<CodeBlock key={k()} lang={fence[2]} code={body.join("\n")} />);
       continue;
     }
 
