@@ -35,8 +35,10 @@ sys.path.insert(0, str(HERE))
 import agentic_os as aos  # noqa: E402
 from agentic_os import (  # noqa: E402
     APP_DIR, DETACHED, ICON, JOB_FILE, LOG_DIR, UPDATE_HOLD, UPDATER_MUTEX, App, explain_update_failure,
-    find_app_window, focus_window, git_in, log, sc, send_remote, setup_logging, tray_class, user32,
+    find_app_window, focus_window, get_json, git_in, log, profile_env, sc, send_remote, setup_logging, tray_class,
+    user32,
 )
+from hermes_versions import BuildFailed, Builder, Versions, remove_tree  # noqa: E402
 
 TITLE = "Agentic OS Updater"
 HISTORY = APP_DIR / "updater-history.json"
@@ -60,21 +62,39 @@ PHASES: list[tuple[str, str, str | None, float]] = [
     ("start", "Starting Celeste and Agentic OS", None, 60),
 ]
 INSTALL_FROM = "fetch"  # from here on the update can't be cancelled safely
+
+# Side by side (the default): the new version is built in its own folder while Celeste keeps running.
+SIDE_PHASES: list[tuple[str, str, str | None, float]] = [
+    ("check", "Checking for the new version", None, 20),
+    ("copy", "Making a new folder for the new version", None, 25),
+    ("code", "Getting the new version", None, 90),
+    ("python", "Installing components", r"Resolved \d+ packages|Prepared \d+ packages", 240),
+    ("build", "Building the web and terminal apps", r"Building the TUI|Building the web UI", 300),
+    ("test", "Testing the new version", None, 45),
+    ("switch", "Switching Celeste over", None, 30),
+    ("verify", "Checking Celeste answers", None, 45),
+]
+ROLLBACK_PHASES: list[tuple[str, str, str | None, float]] = [
+    ("check", "Finding the previous version", None, 5),
+    ("switch", "Switching Celeste back", None, 30),
+    ("verify", "Checking Celeste answers", None, 45),
+]
 GIT_PCT = re.compile(r"(?:Updating files|Receiving objects|Resolving deltas|Checking out files):\s+(\d{1,3})%")
 
 
 class Progress:
     """Turns phase changes and elapsed time into a steady percentage and a time-left estimate."""
 
-    def __init__(self) -> None:
+    def __init__(self, phases: list[tuple[str, str, str | None, float]] = PHASES, mode: str = "inplace") -> None:
+        self.phases, self.mode = phases, mode
         try:
-            hist = json.loads(HISTORY.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            hist = json.loads(HISTORY.read_text(encoding="utf-8")).get(mode) or {}
+        except (OSError, ValueError, AttributeError):
             hist = {}
-        self.expected = {k: float(hist.get(k, d)) for k, _, _, d in PHASES}
-        self.order = [k for k, *_ in PHASES]
+        self.expected = {k: float(hist.get(k, d)) for k, _, _, d in phases}
+        self.order = [k for k, *_ in phases]
         self.idx = 0
-        self.started: dict[str, float] = {"close": time.time()}
+        self.started: dict[str, float] = {self.order[0]: time.time()}
         self.ended: dict[str, float] = {}
         self.explicit: float | None = None
         self.shown = 0.0
@@ -93,7 +113,7 @@ class Progress:
             self.started[key] = now
 
     def line(self, text: str) -> None:
-        for k, _, pat, _ in PHASES:
+        for k, _, pat, _ in self.phases:
             if pat and re.search(pat, text, re.I) and self.order.index(k) > self.idx:
                 self.enter(k)
         m = GIT_PCT.search(text)
@@ -107,7 +127,7 @@ class Progress:
 
     @property
     def label(self) -> str:
-        return PHASES[self.idx][1]
+        return self.phases[self.idx][1]
 
     def snapshot(self) -> tuple[float, float | None]:
         """(percent 0..100, seconds left or None while it's too early to tell)."""
@@ -123,10 +143,13 @@ class Progress:
                 frac = el / cur
             else:  # running long: keep creeping toward the end of the phase, never past it
                 frac = 0.8 + 0.18 * (1 - math.exp(-(el - 0.8 * cur) / (0.5 * cur)))
-            pct = min(99.0, 100 * (done + cur * frac) / total)
+            # A phase running far past its usual time still moves the bar a little (time spent is
+            # work done), so it never sits frozen; the time left grows with it instead of lying.
+            over = max(0.0, el - cur)
+            pct = min(99.0, 100 * (done + cur * frac + 0.5 * over) / (total + over))
             self.shown = max(self.shown, pct)
             after = sum(self.expected[k] for k in self.order[self.idx + 1:])
-            left = max(cur - el, cur * 0.1) + after
+            left = max(cur - el, cur * 0.15, 20 if el > cur else 0) + after
             return self.shown, (left if now - self.t0 > 6 else None)
 
     def save(self) -> None:
@@ -139,7 +162,14 @@ class Progress:
                 if took > 1:
                     hist[k] = round(0.5 * hist[k] + 0.5 * took, 1)
         try:
-            HISTORY.write_text(json.dumps(hist, indent=1), encoding="utf-8")
+            allh = json.loads(HISTORY.read_text(encoding="utf-8"))
+            if not isinstance(allh.get(self.mode, None), dict):
+                allh = {}
+        except (OSError, ValueError, AttributeError):
+            allh = {}
+        allh[self.mode] = hist
+        try:
+            HISTORY.write_text(json.dumps(allh, indent=1), encoding="utf-8")
         except OSError:
             pass
 
@@ -151,10 +181,13 @@ class Cancelled(Exception):
 class Updater(App):
     """The update itself, reusing the tray app's Hermes helpers, reporting to the window."""
 
-    def __init__(self, port: int, jid: str, ui: "queue.Queue[tuple]") -> None:
+    def __init__(self, port: int, jid: str, ui: "queue.Queue[tuple]", mode: str = "side", auto: bool = False) -> None:
         super().__init__(port, gateway=True, background=True)
         self.ui = ui
-        self.progress = Progress()
+        self.mode, self.auto = mode, auto
+        phases = {"side": SIDE_PHASES, "rollback": ROLLBACK_PHASES}.get(mode, PHASES)
+        self.install_from = {"side": "switch", "rollback": "switch"}.get(mode, INSTALL_FROM)
+        self.progress = Progress(phases, mode)
         self.cancel_requested = threading.Event()
         self.can_cancel = True
         self.job_active = True
@@ -182,13 +215,21 @@ class Updater(App):
         self.ui.put(("log", line))
 
     def phase(self, key: str) -> None:
-        if self.cancel_requested.is_set() and self.can_cancel:
-            raise Cancelled()
+        self.cancelled()
         self.progress.enter(key)
-        if self.progress.order.index(key) >= self.progress.order.index(INSTALL_FROM):
+        if self.progress.order.index(key) >= self.progress.order.index(self.install_from):
             self.can_cancel = False
             self.ui.put(("cancellable", False))
-        self.step(dict((k, n) for k, n, *_ in PHASES)[key])
+        self.step(dict((k, n) for k, n, *_ in self.progress.phases)[key])
+
+    # -- for hermes_versions.Builder
+    def cancelled(self) -> None:
+        if self.cancel_requested.is_set() and self.can_cancel:
+            raise Cancelled()
+
+    def detail(self, text: str) -> None:
+        self.job["detail"] = text
+        self.job_save()
 
     # -- closing and reopening Agentic OS
     def close_os(self) -> None:
@@ -218,7 +259,7 @@ class Updater(App):
             time.sleep(2)
         return self.gateway_up()
 
-    def whats_new(self, old_head: str, ha: Path) -> list[str]:
+    def whats_new(self, old_head: str, ha: Path) -> list[str]:  # noqa: C901
         try:
             new_head = git_in(ha, "rev-parse", "HEAD").strip()
             if not old_head or new_head == old_head:
@@ -234,8 +275,201 @@ class Updater(App):
                 picks.append(("New: " if m.group(1) == "feat" else "Fixed: ") + text[:1].upper() + text[1:90])
         return picks
 
-    # -- the update
+    # -- side by side (default)
     def run(self, release) -> None:
+        if self.mode == "inplace":
+            self.run_in_place(release)
+        else:
+            self.run_side(release)
+
+    def hold(self, on: bool, why: str = "Celeste is switching versions") -> None:
+        if on:
+            UPDATE_HOLD.write_text(json.dumps({"until": time.time() + 30 * 60, "pid": os.getpid(), "why": why}),
+                                   encoding="utf-8")
+        else:
+            UPDATE_HOLD.unlink(missing_ok=True)
+
+    def run_side(self, release) -> None:
+        v = Versions()
+        b = Builder(self, v)
+        old_version = "unknown"
+        try:
+            self.phase("check")
+            old_version = self.hermes_version()
+            self.job["from_version"] = old_version
+            self.ui.put(("from", old_version))
+            if self.mode == "rollback":
+                prev = Path(v.state().get("previous") or "")
+                if not prev.name or not prev.is_dir() or prev.resolve() == v.current().resolve():
+                    raise BuildFailed("There's no previous version to go back to yet. One is kept after each update.")
+                self.switch(v, prev, release, old_version, going_back=True)
+                return
+            self.detail("Asking Hermes about new releases")
+            chk = self.check_hermes_update()
+            plan = b.plan(chk.get("release_sha"))
+            self.job.update(latest=chk.get("latest"), kept=plan["branches"])
+            if not plan["release"] and not plan["missing"]:
+                self.progress.save()
+                self.finish("done", f"Celeste is already up to date ({old_version}). Nothing to install.")
+                self.ui.put(("done", "done", old_version, old_version, []))
+                return
+            dest = b.reusable(plan)
+            if dest:
+                self.detail(f"Using the new version already built in {dest.name}")
+                for k in ("copy", "code", "python", "build", "test"):
+                    self.phase(k)
+            else:
+                dest = b.build(plan)
+            b.building = None
+            self.switch(v, dest, release, old_version, notes_from=plan["head"])
+        except Cancelled:
+            self.drop_partial(b)
+            self.finish("rolled_back", "Update cancelled. Nothing changed; Celeste kept running.", None)
+            self.ui.put(("done", "cancelled", "", "", []))
+        except BuildFailed as e:
+            self.drop_partial(b)
+            self.finish("rolled_back", f"Celeste is still on {old_version}. {e}",
+                        "Nothing changed. Details are in hermes-update.log.")
+            self.ui.put(("done", "unchanged", old_version, str(e), []))
+        except Exception as e:
+            log.exception("updater failed")
+            self.drop_partial(b)
+            self.finish("failed", f"The update stopped: {e}", "Details are in hermes-update.log and app.log.")
+            self.ui.put(("done", "failed", str(e), "", []))
+        finally:
+            self.hold(False)
+            if not self.gateway_up():  # whatever happened, don't leave Celeste down
+                self.bring_up_hermes()
+
+    def drop_partial(self, b: Builder) -> None:
+        if b.building and b.building.exists() and not (b.building / ".agentic-os-ready").exists():
+            remove_tree(b.building)
+
+    def kill_users_of(self, folder: Path) -> None:
+        """Processes still running out of the Hermes folder (helpers the gateway left behind)."""
+        for pid in self.procs_matching(str(folder)):
+            for p in sc.child_tree(pid):
+                sc.terminate(p)
+
+    def api_answers(self) -> bool:
+        key = profile_env(self.profile, "API_SERVER_KEY")
+        for _ in range(10):
+            h = get_json(self.gw_url + "/v1/models", timeout=10,
+                         headers={"Authorization": f"Bearer {key}"} if key else None)
+            if h and "data" in h:
+                return True
+            time.sleep(3)
+        return False
+
+    def verify(self, console_was_up: bool) -> list[str]:
+        fails = []
+        if not self.wait_gateway(60):
+            fails.append("Celeste's gateway didn't answer")
+        elif not self.api_answers():
+            fails.append("Celeste's API didn't answer")
+        if self.hermes_version() == "unknown":
+            fails.append("`hermes --version` failed")
+        if console_was_up and not self.console_healthy():
+            deadline = time.time() + 60
+            while time.time() < deadline and not self.console_healthy():
+                time.sleep(2)
+            if not self.console_healthy():
+                fails.append("the Console didn't answer")
+        return fails
+
+    def switch(self, v: Versions, dest: Path, release, old_version: str, going_back: bool = False,
+               notes_from: str = "") -> None:
+        """Point hermes-agent at dest, check Celeste answers, and point it straight back if she doesn't."""
+        self.phase("switch")
+        first = not v.is_junction()
+        prev = v.current()
+        console_was_up = self.console_healthy()
+        self.hold(True)
+        if first:
+            # The very first time, today's folder moves into versions/ (Windows only allows that with
+            # nothing running from it), so Agentic OS closes for this one switch.
+            self.detail("First switch: Agentic OS closes for a moment while the current version moves aside")
+            self.ui.put(("closing",))
+            self.close_os()
+            self.stop_hermes(for_update=True)
+            self.kill_users_of(v.live)
+            v.dir.mkdir(exist_ok=True)
+            orig = v.dir / f"{time.strftime('%Y%m%d-%H%M', time.localtime(prev.stat().st_mtime))}-original"
+            moved = False
+            for attempt in range(20):
+                try:
+                    os.rename(v.live, orig)
+                    moved = True
+                    break
+                except OSError as e:
+                    log.info("moving %s aside: %s (try %d)", v.live, e, attempt + 1)
+                    self.detail(f"Waiting for Windows to let go of the folder (try {attempt + 1} of 20)")
+                    if attempt in (5, 12):
+                        self.kill_users_of(v.live)
+                    time.sleep(3)
+            if not moved:
+                self.hold(False)
+                self.reopen_os(release)
+                raise BuildFailed("Windows kept a file in the current version busy, so it couldn't be moved "
+                                  "aside. Restart the computer and press Update again: the new version is "
+                                  "already built, so it takes about a minute.")
+            prev = orig
+            v.point_to(prev)  # the junction exists from here on, pointing at what ran before
+        else:
+            self.detail("Pausing Celeste for the switch")
+            self.stop_hermes(for_update=True)
+        v.point_to(dest)
+        v.save(current=str(dest), previous=str(prev), switched=time.time())
+        log.info("hermes-agent -> %s (previous %s)", dest, prev)
+
+        self.phase("verify")
+        if first:
+            up = self.reopen_os(release)
+        else:
+            up = self.bring_up_hermes(ignore_hold=True)
+        fails = self.verify(console_was_up or first) if up else ["Celeste didn't start"]
+        if not fails:
+            self.hold(False)
+            new_version = self.hermes_version()
+            info = v.ready(dest) or {}
+            notes = [] if going_back else self.whats_new(notes_from, dest)
+            if info.get("replayed") and not going_back:
+                notes = notes[:5] + ["Kept: your own changes (" + ", ".join(info["replayed"]) + ")"]
+            self.job.update(to_version=new_version, whats_new=notes, folder=dest.name)
+            self.progress.save()
+            try:
+                v.prune(keep=2, log=log.info)
+            except OSError as e:
+                log.warning("couldn't remove an old version: %s", e)
+            if going_back:
+                self.finish("done", f"Celeste is back on the previous version ({new_version}) and answering.")
+            else:
+                self.finish("done", f"Celeste updated to {new_version} and is answering. "
+                            "The previous version is kept: Go back switches to it in seconds.")
+            self.ui.put(("done", "back" if going_back else "done", old_version, new_version, notes))
+            return
+
+        why = "; ".join(fails)
+        log.warning("new version failed its live checks (%s); switching back", why)
+        self.ui.put(("rollback",))
+        self.step("Switching back to the version that worked")
+        self.stop_hermes(for_update=True)
+        v.point_to(prev)
+        v.save(current=str(prev), previous=str(dest), failed=str(dest))
+        ok = self.bring_up_hermes(ignore_hold=True) and not self.verify(False)
+        self.hold(False)
+        if ok:
+            self.finish("rolled_back", f"The new version didn't pass its checks ({why}), so Celeste is back "
+                        f"on {old_version}.", "Nothing was lost. Details are in hermes-update.log.")
+            self.ui.put(("done", "rolled_back", old_version, why, []))
+        else:
+            self.finish("failed", f"Celeste won't start on either version ({why}).",
+                        f"Run `hermes doctor` in a terminal. Both versions are in {v.dir}.")
+            self.ui.put(("done", "failed", why, "", []))
+
+    # -- in place (the old way, kept as a fallback: updater.py --in-place)
+    def run_in_place(self, release) -> None:
+        self.hold(True, "Celeste is updating")
         ha = self.hermes_home() / "hermes-agent"
         try:
             self.phase("close")
@@ -336,12 +570,50 @@ class Updater(App):
 
 
 class Demo(Updater):
-    """`--demo`: walks the window through a pretend update. Touches nothing (for checking the window)."""
+    """`--demo`: walks the window through a pretend update. Touches nothing (for checking the window).
+    --demo alone shows the side-by-side update; add --rollback or --in-place for the others."""
 
     def job_save(self) -> None:
         self.ui.put(("detail", self.job.get("detail") or ""))
 
+    def hold(self, on: bool, why: str = "") -> None:
+        pass
+
     def run(self, release) -> None:
+        if self.mode == "rollback":
+            self.phase("check"); self.ui.put(("from", "v0.24.0")); time.sleep(1)
+            self.phase("switch"); time.sleep(1.5)
+            self.phase("verify"); time.sleep(2)
+            return self.ui.put(("done", "back", "v0.24.0", "v0.23.6", []))
+        if self.mode != "side":
+            return self.run_demo_in_place()
+        self.phase("check"); self.ui.put(("from", "v0.23.6")); time.sleep(1.5)
+        self.phase("copy"); self.detail("Cloning into versions/20261203-0300"); time.sleep(1.5)
+        self.phase("code")
+        for p in range(0, 101, 5):
+            self.on_output(f"Receiving objects: {p}% ({p * 120}/12000)")
+            time.sleep(0.08)
+        self.detail("Putting your own changes back (local/hands-free)"); time.sleep(1)
+        self.phase("python"); self.on_output("Resolved 212 packages in 3.1s"); time.sleep(2)
+        self.on_output("Prepared 54 packages in 1m 06s"); time.sleep(1)
+        self.phase("build"); self.on_output("  -> Building the TUI..."); time.sleep(1.5)
+        self.on_output("  -> Building the web UI..."); time.sleep(1.5)
+        self.phase("test"); time.sleep(1.5)
+        self.phase("switch"); self.detail("Pausing Celeste for the switch"); time.sleep(1.5)
+        self.phase("verify"); time.sleep(2)
+        state = os.environ.get("AOS_DEMO_END", "done")
+        if state == "rolled_back":
+            self.ui.put(("rollback",)); time.sleep(2)
+            self.ui.put(("done", "rolled_back", "v0.23.6", "Celeste's API didn't answer", []))
+        elif state == "unchanged":
+            self.ui.put(("done", "unchanged", "v0.23.6", "Your own Hermes changes on local/hands-free don't fit "
+                         "the new version, so nothing was changed. They need merging by hand once.", []))
+        else:
+            self.ui.put(("done", "done", "v0.23.6", "v0.24.0",
+                         ["New: Voice replies stream as they're written", "Fixed: Gateway restarts cleanly on Windows",
+                          "Kept: your own changes (local/hands-free)"]))
+
+    def run_demo_in_place(self) -> None:
         self.phase("close"); time.sleep(1.5)
         self.phase("backup"); self.ui.put(("from", "v0.23.6")); time.sleep(2)
         self.phase("fetch")
@@ -371,6 +643,12 @@ BG, PANEL, FG, DIM, ACCENT, OK, WARN, BAD = "#15131f", "#1e1b2e", "#f4f2ff", "#a
 
 
 class Window:
+    SUBTITLE = {
+        "side": "Celeste keeps working while the new version gets ready. She pauses for under a minute at the end.",
+        "rollback": "Switching Celeste back to the version she ran before. Under a minute.",
+        "inplace": "Agentic OS closes while this runs and reopens on its own when it's done.",
+    }
+
     def __init__(self, root: tk.Tk, updater: Updater, ui: "queue.Queue[tuple]") -> None:
         self.root, self.u, self.ui = root, updater, ui
         self.finished = False
@@ -394,10 +672,11 @@ class Window:
 
         f = tk.Frame(root, bg=BG, padx=22, pady=18)
         f.pack(fill="both", expand=True)
-        self.title = tk.Label(f, text="Updating Celeste…", font=("Segoe UI Semibold", 13), fg=FG, bg=BG, anchor="w")
+        self.title = tk.Label(f, text="Going back to the previous version…" if updater.mode == "rollback"
+                              else "Updating Celeste…", font=("Segoe UI Semibold", 13), fg=FG, bg=BG, anchor="w")
         self.title.pack(fill="x")
-        self.sub = tk.Label(f, text="Agentic OS closes while this runs and reopens on its own when it's done.",
-                            font=("Segoe UI", 9), fg=DIM, bg=BG, anchor="w")
+        self.sub = tk.Label(f, text=self.SUBTITLE.get(updater.mode, self.SUBTITLE["inplace"]),
+                            font=("Segoe UI", 9), fg=DIM, bg=BG, anchor="w", justify="left", wraplength=440)
         self.sub.pack(fill="x", pady=(2, 12))
         self.bar = ttk.Progressbar(f, style="A.Horizontal.TProgressbar", mode="determinate", maximum=100, length=440)
         self.bar.pack(fill="x")
@@ -499,7 +778,9 @@ class Window:
                     self.logbox.see("end")
                     self.detail.configure(text=ev[1][:90])
                 elif kind == "from":
-                    self.sub.configure(text=f"From {ev[1]}. Agentic OS closes while this runs and reopens on its own.")
+                    self.sub.configure(text=f"From {ev[1]}. " + self.SUBTITLE.get(self.u.mode, ""))
+                elif kind == "closing":
+                    self.sub.configure(text="First switch: Agentic OS closes for a moment and reopens on its own.")
                 elif kind == "cancellable":
                     if not ev[1]:
                         self.right.configure(text="Can't cancel now", state="disabled")
@@ -518,16 +799,29 @@ class Window:
         self.root.title(TITLE)
         self.detail.configure(text="")
         self.right.configure(state="normal")
-        if state == "done":
+        if state == "back":
+            self.bar.configure(style="Ok.Horizontal.TProgressbar")
+            self.bar["value"] = 100
+            self.pct.configure(text="100%")
+            self.title.configure(text="Celeste is on the previous version")
+            self.sub.configure(text=f"{a} → {b}. She's answering. Update installs the newer one again any time.")
+            self.phase.configure(text="Done")
+            self.countdown = 8
+            self.right.configure(text=f"Close ({self.countdown})", command=self.root.destroy)
+            self.root.after(1000, self.count_down)
+        elif state == "done":
             self.bar.configure(style="Ok.Horizontal.TProgressbar")
             self.bar["value"] = 100
             self.pct.configure(text="100%")
             if a == b and not notes:
                 self.title.configure(text="Celeste is up to date")
-                self.sub.configure(text=f"Already on the newest version ({b}). Agentic OS is open again.")
+                self.sub.configure(text=f"Already on the newest version ({b}). Nothing to install.")
             else:
                 self.title.configure(text="Celeste is updated")
-                self.sub.configure(text=f"{a} → {b}. Celeste is answering and Agentic OS is open again.")
+                self.sub.configure(text=f"{a} → {b}. Celeste is answering. The previous version is kept: "
+                                        "Settings > Update Celeste > Go back switches to it in seconds."
+                                   if self.u.mode == "side" else
+                                   f"{a} → {b}. Celeste is answering and Agentic OS is open again.")
             self.phase.configure(text="Done")
             if notes:
                 self.notes.configure(text="What's new:\n" + "\n".join(f"•  {n}" for n in notes))
@@ -537,10 +831,14 @@ class Window:
         else:
             self.bar.configure(style="Warn.Horizontal.TProgressbar")
             titles = {"cancelled": "Update cancelled", "rolled_back": "Update didn't finish",
-                      "failed": "Update failed"}
+                      "failed": "Update failed", "unchanged": "Update didn't finish"}
             self.title.configure(text=titles.get(state, "Update stopped"))
             if state == "cancelled":
-                self.sub.configure(text="Nothing changed. Agentic OS is open again.")
+                self.sub.configure(text="Nothing changed. Celeste kept running the whole time."
+                                   if self.u.mode != "inplace" else "Nothing changed. Agentic OS is open again.")
+            elif state == "unchanged":
+                self.sub.configure(text=f"Celeste is still on {a} and kept running. Nothing changed.")
+                self.notes.configure(text=b)
             elif state == "rolled_back":
                 self.sub.configure(text=f"Celeste is back on {a}, exactly as before. Nothing was lost.")
                 self.notes.configure(text=b)
@@ -560,6 +858,8 @@ class Window:
 def main(argv: list[str]) -> int:
     port = int(argv[argv.index("--port") + 1]) if "--port" in argv else 18443
     jid = argv[argv.index("--job") + 1] if "--job" in argv else f"updater-{int(time.time())}"
+    mode = "rollback" if "--rollback" in argv else "inplace" if "--in-place" in argv else "side"
+    auto = "--auto" in argv  # started by the overnight install
     setup_logging()
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
@@ -583,13 +883,9 @@ def main(argv: list[str]) -> int:
             released.set()
             k32.CloseHandle(mutex)
 
-    # Belt and braces: if anything starts Agentic OS anyway, its watchdog leaves Hermes alone.
-    if "--demo" not in argv:
-        UPDATE_HOLD.write_text(json.dumps({"until": time.time() + 2 * 3600, "pid": os.getpid(),
-                                           "why": "Celeste is updating"}), encoding="utf-8")
-    log.info("==== updater starting (port %s, job %s)", port, jid)
+    log.info("==== updater starting (port %s, job %s, %s%s)", port, jid, mode, ", overnight" if auto else "")
     ui: queue.Queue[tuple] = queue.Queue()
-    u = (Demo if "--demo" in argv else Updater)(port, jid, ui)
+    u = (Demo if "--demo" in argv else Updater)(port, jid, ui, mode=mode, auto=auto)
     root = tk.Tk()
     Window(root, u, ui)
     worker = threading.Thread(target=u.run, args=(release,), daemon=True)
@@ -598,7 +894,8 @@ def main(argv: list[str]) -> int:
     # Window closed early (only possible once finished or while minimised): let the work finish.
     worker.join()
     release()
-    UPDATE_HOLD.unlink(missing_ok=True)
+    if "--demo" not in argv:
+        UPDATE_HOLD.unlink(missing_ok=True)
     return 0
 
 

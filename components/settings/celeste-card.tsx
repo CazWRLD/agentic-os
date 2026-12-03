@@ -1,25 +1,34 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Check, CircleDot, Download, Loader2, RotateCw, Search, Sparkles, X } from "lucide-react";
+import { AlertTriangle, Check, CircleDot, Download, Hourglass, Loader2, Moon, RotateCw, Search, Sparkles, Undo2, X } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/cn";
-import type { CelesteJob, UpdateCheck } from "@/lib/celeste-ops";
+import type { CelesteJob, UpdateCheck, UpdaterSettings } from "@/lib/celeste-ops";
 
 /**
- * Settings card: check for, install, and restart the agent's engine (Hermes),
- * with live steps, a safety copy and automatic rollback. The tray app does the
- * work; this card asks and shows progress.
+ * Settings card: check for, install, roll back and restart the agent's engine (Hermes).
+ * The new version is built in a folder of its own while the agent keeps working, then
+ * switched in; the previous one stays for an instant Go back. The tray app and the
+ * updater window do the work; this card asks and shows progress.
  */
 
-type Status = { running: boolean; tray: boolean; job: CelesteJob | null; update: UpdateCheck | null };
+type Status = {
+  running: boolean; tray: boolean; job: CelesteJob | null; update: UpdateCheck | null;
+  settings?: UpdaterSettings; versions?: { current: string | null; previous: string | null };
+};
 
-const ACTION_LABEL = { check: "Checking for an update", restart: "Restarting", update: "Updating" } as const;
+const ACTION_LABEL = { check: "Checking for an update", restart: "Restarting", update: "Updating", rollback: "Going back" } as const;
+const WAIT_CHOICES = [0, 1, 3, 7];
+
+function day(ts: number): string {
+  return new Date(ts * 1000).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+}
 
 export function CelesteCard({ token, agent }: { token: string; agent: string }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [pending, setPending] = useState<string | null>(null); // request id not yet picked up
   const [error, setError] = useState<string | null>(null);
-  const [confirmUpdate, setConfirmUpdate] = useState(false);
+  const [confirm, setConfirm] = useState<"update" | "rollback" | null>(null);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -46,17 +55,23 @@ export function CelesteCard({ token, agent }: { token: string; agent: string }) 
     return () => { if (timer.current) clearTimeout(timer.current); };
   }, [load]);
 
-  const ask = async (action: "check" | "restart" | "update") => {
+  const post = async (body: object) => {
+    const r = await fetch("/api/system/celeste", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    });
+    const d = (await r.json().catch(() => ({}))) as { id?: string; error?: string; settings?: UpdaterSettings };
+    if (!r.ok) throw new Error(d.error ?? `request failed (${r.status})`);
+    return d;
+  };
+
+  const ask = async (action: "check" | "restart" | "update" | "rollback") => {
     setError(null);
-    setConfirmUpdate(false);
+    setConfirm(null);
     try {
-      const r = await fetch("/api/system/celeste", {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-        body: JSON.stringify({ action }),
-      });
-      const d = (await r.json().catch(() => ({}))) as { id?: string; error?: string };
-      if (!r.ok || !d.id) throw new Error(d.error ?? `request failed (${r.status})`);
+      const d = await post({ action });
+      if (!d.id) throw new Error("no request id");
       setPending(d.id);
       setPendingAction(action);
       window.dispatchEvent(new Event("aos:health"));
@@ -66,9 +81,24 @@ export function CelesteCard({ token, agent }: { token: string; agent: string }) 
     }
   };
 
+  const setSetting = async (patch: Partial<UpdaterSettings>) => {
+    setError(null);
+    setStatus((s) => (s && s.settings ? { ...s, settings: { ...s.settings, ...patch } } : s));
+    try {
+      const d = await post({ settings: patch });
+      if (d.settings) setStatus((s) => (s ? { ...s, settings: d.settings } : s));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
   const job = status?.job ?? null;
   const running = !!pending || job?.state === "running";
   const showJob = job && (running || (job.ended && Date.now() / 1000 - job.ended < 3600));
+  const upd = status?.update;
+  const waiting = !!upd?.available && !!upd.wait_until && upd.wait_until > Date.now() / 1000;
+  const settings = status?.settings;
+  const previous = status?.versions?.previous;
 
   return (
     <Card className="md:col-span-2">
@@ -82,36 +112,74 @@ export function CelesteCard({ token, agent }: { token: string; agent: string }) 
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
         <p className="text-xs text-muted-foreground">
-          Updates run like a game launcher&apos;s: Agentic OS closes, a small updater window saves a safety copy of
-          settings, chats and memories, installs the new version with a progress bar, then reopens Agentic OS and
-          checks {agent} answers. If anything fails, the previous version comes back on its own.
+          Updates build the new version in a folder of its own while {agent} keeps working, test it there, then
+          switch her over in under a minute and check she answers. The version she ran before stays on disk, so
+          Go back switches to it in seconds. Your own changes to Hermes come along to each new version.
         </p>
 
-        {status?.update?.available && !running && (
+        {upd?.available && !running && (
           <div className="flex items-center gap-2 rounded-md border border-[hsl(var(--accent-base)/0.4)] bg-[hsl(var(--accent-base)/0.12)] px-3 py-2 text-xs">
-            <Sparkles className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--accent-base))]" />
+            {waiting ? <Hourglass className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--accent-base))]" />
+              : <Sparkles className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--accent-base))]" />}
             <span className="flex-1">
-              <span className="font-medium text-[hsl(var(--fg-primary))]">Update available.</span>{" "}
-              {status.update.latest ? `${status.update.latest} is ready` : "A newer version is ready"}
-              {status.update.current ? ` (you have ${status.update.current})` : ""}
-              {status.update.behind ? `, ${status.update.behind.toLocaleString()} changes` : ""}.
+              <span className="font-medium text-[hsl(var(--fg-primary))]">{waiting ? "New release." : "Update ready."}</span>{" "}
+              {upd.latest ? `${upd.latest} is out` : "A newer version is out"}
+              {upd.current ? ` (you have ${upd.current})` : ""}.
+              {waiting && upd.wait_until
+                ? ` Waiting until ${day(upd.wait_until)} so early problems get found first. Update installs it now anyway.`
+                : ""}
             </span>
           </div>
         )}
 
         <div className="flex flex-wrap gap-2">
           <Btn onClick={() => ask("check")} disabled={running} icon={Search}>Check for update</Btn>
-          {confirmUpdate ? (
+          {confirm === "update" ? (
             <span className="flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-xs">
-              Agentic OS closes for a few minutes, then reopens.
+              {agent} keeps working while it builds; she pauses under a minute at the end.
               <Btn onClick={() => ask("update")} icon={Download} primary>Update now</Btn>
-              <button type="button" onClick={() => setConfirmUpdate(false)} className="opacity-70 hover:opacity-100"><X className="h-3.5 w-3.5" /></button>
+              <button type="button" onClick={() => setConfirm(null)} className="opacity-70 hover:opacity-100"><X className="h-3.5 w-3.5" /></button>
             </span>
           ) : (
-            <Btn onClick={() => setConfirmUpdate(true)} disabled={running} icon={Download} primary>Update {agent}</Btn>
+            <Btn onClick={() => setConfirm("update")} disabled={running} icon={Download} primary>Update {agent}</Btn>
           )}
+          {previous && (confirm === "rollback" ? (
+            <span className="flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-xs">
+              Switch back to the version from {previous.slice(0, 8).replace(/(\d{4})(\d{2})(\d{2})/, "$1-$2-$3")}?
+              <Btn onClick={() => ask("rollback")} icon={Undo2}>Go back</Btn>
+              <button type="button" onClick={() => setConfirm(null)} className="opacity-70 hover:opacity-100"><X className="h-3.5 w-3.5" /></button>
+            </span>
+          ) : (
+            <Btn onClick={() => setConfirm("rollback")} disabled={running} icon={Undo2}>Go back</Btn>
+          ))}
           <Btn onClick={() => ask("restart")} disabled={running} icon={RotateCw}>Restart {agent}</Btn>
         </div>
+
+        {settings && (
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
+            <label className="flex items-center gap-1.5">
+              <Hourglass className="h-3.5 w-3.5" />
+              Wait on brand-new releases
+              <select
+                value={settings.wait_days}
+                onChange={(e) => void setSetting({ wait_days: Number(e.target.value) })}
+                className="rounded border border-[hsl(var(--border-default))] bg-transparent px-1 py-0.5 text-xs text-[hsl(var(--fg-primary))]"
+              >
+                {WAIT_CHOICES.map((d) => <option key={d} value={d}>{d === 0 ? "no wait" : `${d} day${d > 1 ? "s" : ""}`}</option>)}
+              </select>
+            </label>
+            <label className="flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={settings.overnight}
+                onChange={(e) => void setSetting({ overnight: e.target.checked })}
+                className="accent-[hsl(var(--accent-base))]"
+              />
+              <Moon className="h-3.5 w-3.5" />
+              Install overnight ({settings.night_from}–{settings.night_to} AM) when {agent} is idle
+            </label>
+          </div>
+        )}
 
         {status && !status.tray && (
           <p className="flex items-start gap-1.5 text-xs text-amber-300">
@@ -123,14 +191,14 @@ export function CelesteCard({ token, agent }: { token: string; agent: string }) 
 
         {pending && job?.id !== pending && (
           <p className="flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" />
-            {pendingAction === "update" ? "Opening the updater. Agentic OS closes in a moment and reopens when the update is done." : "Starting…"}
+            {pendingAction === "update" || pendingAction === "rollback" ? "Opening the updater window…" : "Starting…"}
           </p>
         )}
 
         {showJob && job && job.id !== pending && (
           <div className="rounded-md border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-elevated))] p-3">
             <div className="mb-2 text-xs font-medium">
-              {job.state === "running" ? `${ACTION_LABEL[job.action]} ${agent}…` : `${ACTION_LABEL[job.action]} ${agent}`}
+              {job.state === "running" ? `${ACTION_LABEL[job.action] ?? "Working on"} ${agent}…` : `${ACTION_LABEL[job.action] ?? "Working on"} ${agent}`}
               {job.from_version && <span className="ml-2 font-mono text-[10px] text-muted-foreground">from {job.from_version}</span>}
             </div>
             <ol className="space-y-1">

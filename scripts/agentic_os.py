@@ -57,6 +57,7 @@ JOBS_DIR = APP_DIR / "requests"          # the Console drops Update/Restart Cele
 JOB_FILE = APP_DIR / "hermes-job.json"   # progress of the current or last job, read by Settings
 HEARTBEAT = APP_DIR / "tray-heartbeat.json"
 UPDATE_CHECK = APP_DIR / "hermes-update-check.json"  # last "is a Celeste update out?" answer
+UPDATER_SETTINGS = APP_DIR / "updater-settings.json"  # release wait, overnight install (Settings writes it)
 UPDATER_MUTEX = r"Local\AgenticOS-Updater"  # held by scripts/updater.py while it runs
 HERMES_CHECK_EVERY_S = 12 * 3600
 # An external Hermes update script drops this file while it owns Hermes: {"pid": n, "until": epoch, "why": "..."}.
@@ -101,6 +102,16 @@ def update_hold() -> str | None:
         if not alive:
             return None
     return str(h.get("why") or "Hermes update in progress")
+
+
+def updater_settings() -> dict:
+    """How Celeste updates: wait_days on brand-new releases; overnight auto-install between night_from and night_to."""
+    s = {"wait_days": 3, "overnight": False, "night_from": 2, "night_to": 5}
+    try:
+        s.update(json.loads(UPDATER_SETTINGS.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        pass
+    return s
 
 
 def read_config() -> dict:
@@ -810,8 +821,8 @@ class App:
         last = [l.strip() for l in tail.splitlines() if l.strip() and not l.startswith("====")]
         return (last[-1][:200] if last else "It exited without saying why.") + " (gateway.log)"
 
-    def start_gateway(self) -> bool:
-        if update_hold():
+    def start_gateway(self, ignore_hold: bool = False) -> bool:
+        if update_hold() and not ignore_hold:
             self.set_status(f"{update_hold()}. Not starting Hermes until it finishes.", gateway="updating")
             return False
         exe = profile_dir("default") / "hermes-agent" / "venv" / "Scripts" / "hermes.exe"
@@ -884,21 +895,22 @@ class App:
             self.start_job(str(req.get("action")), str(req.get("id") or int(time.time())))
 
     def start_job(self, action: str, jid: str) -> bool:
-        if action not in ("check", "restart", "update") or self.job_active or not self.gateway_on:
+        if action not in ("check", "restart", "update", "rollback") or self.job_active or not self.gateway_on:
             return False
-        if action == "update":
-            return self.launch_updater(jid)
+        if action in ("update", "rollback"):
+            return self.launch_updater(jid, ["--rollback"] if action == "rollback" else [])
         self.job_active = True
         threading.Thread(target=self.run_job, args=(action, jid), daemon=True).start()
         return True
 
-    def launch_updater(self, jid: str) -> bool:
-        """Updates run Steam-style: a small updater window closes Agentic OS, updates, and reopens it."""
+    def launch_updater(self, jid: str, extra: list[str] | None = None) -> bool:
+        """Updates run in their own small window (scripts/updater.py) that shows progress to the end."""
         exe = Path(sys.executable)
         pyw = exe.with_name("pythonw.exe") if exe.with_name("pythonw.exe").exists() else exe
         here = Path(__file__).resolve().parent
         try:
-            subprocess.Popen([str(pyw), str(here / "updater.py"), "--port", str(self.port), "--job", jid],
+            subprocess.Popen([str(pyw), str(here / "updater.py"), "--port", str(self.port), "--job", jid,
+                              *(extra or [])],
                              cwd=str(here), creationflags=DETACHED, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError as e:
@@ -966,7 +978,8 @@ class App:
     def hermes_exe(self) -> Path:
         return self.hermes_home() / "hermes-agent" / "venv" / "Scripts" / "hermes.exe"
 
-    def run_logged(self, args: list[str], timeout: int, cwd: Path | None = None) -> tuple[int, str]:
+    def run_logged(self, args: list[str], timeout: int, cwd: Path | None = None,
+                   env: dict | None = None) -> tuple[int, str]:
         """Run a command, appending its output to hermes-update.log and showing the latest line live."""
         out_lines: list[str] = []
         with open_log("hermes-update.log") as logf:
@@ -976,7 +989,8 @@ class App:
                 p = subprocess.Popen(args, cwd=cwd or (self.hermes_home() / "hermes-agent"), stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
                                      errors="replace", creationflags=NO_WINDOW,
-                                     env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", NO_COLOR="1"))
+                                     env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", NO_COLOR="1",
+                                              **(env or {})))
             except OSError as e:
                 logf.write(f"-> could not start: {e}\n")
                 return 127, str(e)
@@ -1130,14 +1144,15 @@ class App:
         log.info("set gateway.standalone: true in %s", cfg)
         return True
 
-    def bring_up_hermes(self) -> bool:
-        """Start the gateway and confirm it answers; applies the standalone fix once if newer Hermes needs it."""
-        if self.start_gateway() and self.wait_gateway():
+    def bring_up_hermes(self, ignore_hold: bool = False) -> bool:
+        """Start the gateway and confirm it answers; applies the standalone fix once if newer Hermes needs it.
+        ignore_hold: the updater starts Celeste itself while its hold keeps the watchdog's hands off."""
+        if self.start_gateway(ignore_hold) and self.wait_gateway():
             return True
         if "won't run a separate gateway" in self.gateway_failure_reason() and self.set_standalone():
             self.step("Turning on this Hermes version's setting for Celeste's own gateway")
             time.sleep(2)
-            return self.start_gateway() and self.wait_gateway()
+            return self.start_gateway(ignore_hold) and self.wait_gateway()
         return False
 
     def wait_gateway(self, seconds: int = 90) -> bool:
@@ -1157,7 +1172,10 @@ class App:
         text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out)
         r: dict = {"at": time.time(), "current": current, "available": None, "behind": None, "latest": None,
                    "text": text[-2000:], "code": code}
-        if re.search(r"up to date|already (on|at) the latest|no update|no newer release", text, re.I):
+        rel = re.search(r"Selected release available:\s*(\S+)\s+v(\d+\.\d+\.\d+)\s*\(([0-9a-f]{7,40})\)", text)
+        if rel:
+            r.update(available=True, channel=rel.group(1), latest=f"v{rel.group(2)}", release_sha=rel.group(3))
+        elif re.search(r"up to date|already (on|at) the latest|no update|no newer release", text, re.I):
             r["available"] = False
         elif code == 0 and re.search(r"available|behind|new version|commits?", text, re.I):
             r["available"] = True
@@ -1166,6 +1184,18 @@ class App:
             line = next((l for l in text.splitlines() if re.search(r"available|release", l, re.I)), "")
             latest = re.search(r"\bv(\d+\.\d+\.\d+)\b", line)
             r["latest"] = f"v{latest.group(1)}" if latest and f"v{latest.group(1)}" != current else None
+        # Brand-new releases wait a few days (Settings > Update Celeste) so early bugs get found first.
+        # "First seen" is when this machine first saw the release offered.
+        try:
+            seen = json.loads(UPDATE_CHECK.read_text(encoding="utf-8")).get("seen") or {}
+        except (OSError, ValueError):
+            seen = {}
+        if r["available"]:
+            key = r.get("latest") or r.get("release_sha") or f"behind-{r['behind']}"
+            seen.setdefault(key, time.time())
+            r["first_seen"] = seen[key]
+            r["wait_until"] = seen[key] + float(updater_settings()["wait_days"]) * 86400
+        r["seen"] = dict(sorted(seen.items(), key=lambda kv: kv[1])[-10:])
         try:
             UPDATE_CHECK.write_text(json.dumps({k: v for k, v in r.items() if k != "text"}), encoding="utf-8")
         except OSError:
@@ -1180,11 +1210,36 @@ class App:
         except Exception:
             log.exception("update check failed")
             return
-        if r["available"]:
+        if r["available"] and time.time() >= r.get("wait_until", 0):
             key = f"hermes-update:{r['latest'] or r['behind']}"
-            self.toast(key, "Celeste update available",
-                       (f"{r['latest']} is out. " if r["latest"] else "") +
-                       "Settings > Update Celeste installs it. Agentic OS closes for a few minutes and reopens.")
+            tonight = updater_settings()["overnight"]
+            self.toast(key, "Celeste update ready",
+                       (f"{r['latest']} has been out a few days with no trouble. " if r["latest"] else "") +
+                       ("It installs tonight while you're away." if tonight else
+                        "Settings > Update Celeste installs it while she keeps working."))
+
+    def maybe_install_overnight(self) -> None:
+        """Settings > Update Celeste > Install overnight: start the updater in the night window when
+        a release has waited out its days, nobody is mid-conversation, and we didn't already try today."""
+        s = updater_settings()
+        hour = time.localtime().tm_hour
+        if not s["overnight"] or not (int(s["night_from"]) <= hour < int(s["night_to"])):
+            return
+        try:
+            chk = json.loads(UPDATE_CHECK.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        now = time.time()
+        if (not chk.get("available") or now < chk.get("wait_until", 0) or now - chk.get("at", 0) > 13 * 3600
+                or now - float(s.get("last_auto_try", 0)) < 20 * 3600 or updater_running() or not self.gateway_idle()):
+            return
+        s["last_auto_try"] = now
+        try:
+            UPDATER_SETTINGS.write_text(json.dumps(s, indent=1), encoding="utf-8")
+        except OSError:
+            return
+        log.info("overnight: installing %s", chk.get("latest") or "the waiting Celeste update")
+        self.launch_updater(f"overnight-{int(now)}", ["--auto"])
 
     def job_check(self) -> None:
         self.step("Asking Hermes whether a newer version exists")
@@ -1365,6 +1420,8 @@ class App:
                 and time.time() - self.last_hermes_check > HERMES_CHECK_EVERY_S):
             self.last_hermes_check = time.time()
             threading.Thread(target=self.auto_check_hermes, daemon=True).start()
+        if self.gateway_on and not self.job_active and n % 30 == 15:
+            threading.Thread(target=self.maybe_install_overnight, daemon=True).start()
 
     def supervise(self) -> None:
         try:

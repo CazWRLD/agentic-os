@@ -10,7 +10,7 @@
  *   ~/.hermes/agentic-os/tray-heartbeat.json  { at, port, job_active } (tray writes every 2 s)
  */
 
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -18,7 +18,7 @@ import { getConfig } from "./config";
 
 const DIR = join(homedir(), ".hermes", "agentic-os");
 
-export type CelesteAction = "check" | "restart" | "update";
+export type CelesteAction = "check" | "restart" | "update" | "rollback";
 
 export type CelesteJob = {
   id: string;
@@ -40,10 +40,44 @@ export type CelesteJob = {
   latest?: string | null;
   whats_new?: string[];
   via?: "updater";
+  folder?: string;
 };
 
-/** The last "is a Celeste update out?" answer (the tray checks twice a day, and on Check for update). */
-export type UpdateCheck = { at: number; current: string; available: boolean | null; behind: number | null; latest: string | null };
+/** The last "is a Celeste update out?" answer (the tray checks twice a day, and on Check for update).
+ *  wait_until: a brand-new release waits this long before the overnight install takes it. */
+export type UpdateCheck = {
+  at: number; current: string; available: boolean | null; behind: number | null; latest: string | null;
+  first_seen?: number; wait_until?: number;
+};
+
+/** How Celeste updates (updater-settings.json; the tray reads it). */
+export type UpdaterSettings = { wait_days: number; overnight: boolean; night_from: number; night_to: number };
+const SETTINGS_DEFAULTS: UpdaterSettings = { wait_days: 3, overnight: false, night_from: 2, night_to: 5 };
+
+export function updaterSettings(): UpdaterSettings {
+  return { ...SETTINGS_DEFAULTS, ...(readJson<Partial<UpdaterSettings>>("updater-settings.json") ?? {}) };
+}
+
+export function saveUpdaterSettings(patch: Partial<UpdaterSettings>): UpdaterSettings {
+  const cur = { ...(readJson<Record<string, unknown>>("updater-settings.json") ?? {}), ...updaterSettings() };
+  if (typeof patch.wait_days === "number" && patch.wait_days >= 0 && patch.wait_days <= 30) cur.wait_days = Math.round(patch.wait_days);
+  if (typeof patch.overnight === "boolean") cur.overnight = patch.overnight;
+  mkdirSync(DIR, { recursive: true });
+  const tmp = join(DIR, "updater-settings.tmp");
+  writeFileSync(tmp, JSON.stringify(cur, null, 1));
+  renameSync(tmp, join(DIR, "updater-settings.json"));
+  return updaterSettings();
+}
+
+/** Side-by-side versions (hermes-versions.json, written by the updater): is there one to go back to? */
+export function versions(): { current: string | null; previous: string | null } {
+  const v = readJson<{ current?: string; previous?: string }>("hermes-versions.json");
+  const name = (p?: string) => (p ? p.split(/[\\/]/).pop() ?? null : null);
+  return {
+    current: name(v?.current),
+    previous: v?.previous && existsSync(v.previous) && v.previous !== v.current ? name(v.previous) : null,
+  };
+}
 
 export function lastUpdateCheck(): UpdateCheck | null {
   try {

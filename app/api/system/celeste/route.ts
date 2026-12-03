@@ -1,26 +1,34 @@
 import { NextRequest, NextResponse } from "next/server";
 import { validateToken } from "@/lib/auth";
 import { hermes } from "@/lib/hermes";
-import { currentJob, jobRunning, lastUpdateCheck, requestJob, trayAlive, type CelesteAction } from "@/lib/celeste-ops";
+import {
+  currentJob, jobRunning, lastUpdateCheck, requestJob, saveUpdaterSettings, trayAlive, updaterSettings, versions,
+  type CelesteAction, type UpdaterSettings,
+} from "@/lib/celeste-ops";
 
 export const dynamic = "force-dynamic";
 
 /**
- * GET  /api/system/celeste   { running, tray, job }    Hermes up? tray app up? last/current job
- * POST /api/system/celeste   { action: "check" | "restart" | "update" } → { id }
+ * GET  /api/system/celeste   { running, tray, job, update, settings, versions }
+ * POST /api/system/celeste   { action: "check" | "restart" | "update" | "rollback" } → { id }
+ * POST /api/system/celeste   { settings: { wait_days?, overnight? } } → { settings }
  *
  * The tray app runs the job (see lib/celeste-ops.ts); this route only asks and reports.
  */
 export async function GET(req: NextRequest) {
   if (!validateToken(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const status = await hermes().status();
-  return NextResponse.json({ running: status.running, tray: trayAlive(), job: currentJob(), update: lastUpdateCheck() });
+  return NextResponse.json({
+    running: status.running, tray: trayAlive(), job: currentJob(), update: lastUpdateCheck(),
+    settings: updaterSettings(), versions: versions(),
+  });
 }
 
 export async function POST(req: NextRequest) {
   if (!validateToken(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  const { action } = (await req.json().catch(() => ({}))) as { action?: string };
-  if (action !== "check" && action !== "restart" && action !== "update") {
+  const { action, settings } = (await req.json().catch(() => ({}))) as { action?: string; settings?: Partial<UpdaterSettings> };
+  if (settings && typeof settings === "object") return NextResponse.json({ settings: saveUpdaterSettings(settings) });
+  if (action !== "check" && action !== "restart" && action !== "update" && action !== "rollback") {
     return NextResponse.json({ error: "unknown action" }, { status: 400 });
   }
   if (!trayAlive()) {
