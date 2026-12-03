@@ -399,6 +399,7 @@ class Orb:
         self.bridge_seen = 0.0
         self.folding = 0.0
         self.win_fade: dict | None = None   # the OS window's own fade in/out around a flight
+        self.land_t = 0.0                    # when the orb last landed at its spot (ripple)
 
     # ---- prefs / state
 
@@ -942,6 +943,14 @@ class Orb:
         paint.paint_ring(c, cx, cy, s, self.accent, t, bool(label), self.agent, label if s >= 120 * d else "",
                          listening, self.hover and not self.dragging and not self.prefs.get("ghost"),
                          (1 + math.sin(t * 4)) / 2)
+        land = time.time() - self.land_t
+        if land < 0.7 and not self.fly:
+            # landing ripple: two rings spread out from the orb and fade
+            for lag in (0.0, 0.16):
+                k = max(0.0, min(1.0, (land - lag) / 0.5))
+                if 0 < k < 1:
+                    r = s / 2 * (0.92 + 0.22 * ease(k))
+                    c.circle(cx, cy, r, paint.argb(self.accent, 0.85 * (1 - k)), max(1.2, 3.2 * d * (1 - k)))
         if self.unread:
             u = s / 200
             c.circle(cx + 62 * u, cy - 62 * u, 9 * u, paint.argb("#04070b", 0.9))
@@ -994,6 +1003,8 @@ class Orb:
                 go()
             if el >= f["hold"] + f["dur"] + 0.04:
                 self.fly = None
+                if not f.get("done"):
+                    self.land_t = time.time()
                 if f.get("done"):
                     # landed inside the OS: the window comes back, the floating orb steps aside
                     self.face_alpha = 0

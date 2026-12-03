@@ -64,6 +64,9 @@ function prepareGrow() {
         transform: "scale(1)", opacity: "1", filter: "blur(0px)",
       });
       growTimer = window.setTimeout(() => setBody(null), GROW_MS + 60);
+      // the ring the orb just landed on flares once
+      const ring = document.querySelector<HTMLElement>("[data-aos-ring]");
+      if (ring) { ring.classList.remove("aos-ring-land"); void ring.offsetWidth; ring.classList.add("aos-ring-land"); }
     }));
   };
   const onVis = () => { if (document.visibilityState === "visible") grow(); };

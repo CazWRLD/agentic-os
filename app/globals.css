@@ -255,3 +255,5 @@
 [data-aos-orb] .aos-ring:hover { transform: scale(1.04); }
 [data-aos-orb] .aos-ring:active { transform: scale(0.96); }
 [data-aos-orb] .aos-ring:focus-visible { box-shadow: 0 0 0 2px rgba(52,211,153,.5); }
+.aos-ring-land { animation: aos-ring-land 900ms cubic-bezier(.2,.8,.2,1); }
+@keyframes aos-ring-land { 0% { filter: brightness(1.9) drop-shadow(0 0 22px rgba(52,211,153,.9)); transform: scale(1.08); } 100% { filter: none; transform: scale(1); } }
