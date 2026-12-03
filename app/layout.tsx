@@ -6,6 +6,7 @@ import { TopBar } from "@/components/top-bar";
 import { ThemeProvider } from "@/components/theme-provider";
 import { VoiceDock } from "@/components/voice/voice-dock";
 import { TaskNotifier } from "@/components/task-notifier";
+import { Autocorrect } from "@/components/autocorrect/autocorrect";
 import { getOrCreateToken } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
 import { profileSkills } from "@/lib/hermes-profile";
@@ -54,6 +55,7 @@ export default function RootLayout({
           </div>
           <VoiceDock token={getOrCreateToken()} agent={getConfig().agent_name || "Celeste"} />
           <TaskNotifier token={getOrCreateToken()} agent={getConfig().agent_name || "Celeste"} />
+          <Autocorrect agent={getConfig().agent_name || "Celeste"} />
         </ThemeProvider>
       </body>
     </html>
