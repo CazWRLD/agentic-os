@@ -433,13 +433,30 @@ export function BrainView({
     [sel, neighbors, byId],
   );
 
+  // What was focused before, so the panel can step back (most recent last, no repeats).
+  const [trailIds, setTrailIds] = useState<string[]>([]);
+  const lastSel = useRef<string | null>(null);
+  useEffect(() => {
+    const prev = lastSel.current;
+    lastSel.current = selected;
+    if (prev && prev !== selected) setTrailIds((t) => [...t.filter((id) => id !== prev && id !== selected), prev].slice(-8));
+  }, [selected]);
+  const trail = useMemo(() => trailIds.map((id) => byId.get(id)).filter((n): n is NonNullable<typeof n> => Boolean(n)), [trailIds, byId]);
+  const back = useCallback(() => {
+    const prev = trailIds[trailIds.length - 1];
+    if (!prev) return;
+    lastSel.current = prev; // stepping back doesn't add the node we left to the trail
+    setTrailIds((t) => t.slice(0, -1));
+    select(prev);
+  }, [trailIds, select]);
+
   // Brain's search, Find and Focus live in the one side panel (components/nav.tsx).
   useEffect(() => {
     setBrainPanel({
       agent: brain.agent, nodes: brain.nodes, linkCount: brain.links.length, hubs: brain.hubs,
-      sel, linked, colorOf, accent, select: (id) => select(id), colorMode, setColorMode,
+      sel, linked, colorOf, accent, select: (id) => select(id), trail, back, colorMode, setColorMode,
     });
-  }, [brain, sel, linked, colorOf, accent, select, colorMode]);
+  }, [brain, sel, linked, colorOf, accent, select, trail, back, colorMode]);
   useEffect(() => () => setBrainPanel(null), []);
   const ringState = voice.speaking ? "SPEAKING"
     : liveState !== "idle" ? liveState.toUpperCase()

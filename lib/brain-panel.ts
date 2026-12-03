@@ -17,6 +17,9 @@ export type BrainPanelState = {
   colorOf: Map<BrainType, string>;
   accent: string;
   select: (id: string | null) => void;
+  /** Nodes focused before this one, most recent last (for Back and Recent). */
+  trail: BrainNode[];
+  back: () => void;
   colorMode: "type" | "heat";
   setColorMode: (m: "type" | "heat") => void;
 };

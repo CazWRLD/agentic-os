@@ -2,7 +2,9 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Crosshair, ExternalLink, MessageSquare, Search, Settings, X } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { ArrowLeft, ChevronDown, ChevronRight, CornerDownLeft, Crosshair, ExternalLink, History, MessageSquare, Search, Settings, Sparkles, X, type LucideIcon } from "lucide-react";
+import { findSkills, runSkillPrompt } from "@/lib/skill-finder";
 import type { BrainNode, BrainType } from "@/lib/brain";
 import type { BrainPanelState } from "@/lib/brain-panel";
 import { cn } from "@/lib/cn";
@@ -33,8 +35,16 @@ const Dot = ({ color, small }: { color?: string; small?: boolean }) => (
   <span className={cn("shrink-0 rounded-full", small ? "h-1.5 w-1.5" : "h-2 w-2")} style={{ background: color }} />
 );
 
-/** Search the brain from the panel. "/" focuses it from anywhere on the Brain page. */
-export function BrainSearch({ b }: { b: BrainPanelState }) {
+export type SearchPage = { href: string; label: string; icon: LucideIcon; keywords?: string; group: string };
+export type SearchSkill = { name: string; suite: string; description: string };
+type Hit = { key: string; group: "Pages" | "Brain" | "Skills" | "Ask"; label: string; sub?: string; icon?: LucideIcon; dot?: string; run: () => void };
+
+/**
+ * One search box for the Brain page: pages, everything in the brain, and skills,
+ * with "Ask <agent>" as the last row. "/" focuses it from anywhere on the page.
+ */
+export function BrainSearch({ b, pages, skills }: { b: BrainPanelState; pages: SearchPage[]; skills: SearchSkill[] }) {
+  const router = useRouter();
   const [query, setQuery] = useState("");
   const [sel, setSel] = useState(0);
   const ref = useRef<HTMLInputElement>(null);
@@ -50,35 +60,46 @@ export function BrainSearch({ b }: { b: BrainPanelState }) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const matches = useMemo(() => {
+  const done = () => { setQuery(""); ref.current?.blur(); };
+  const hits = useMemo<Hit[]>(() => {
     const q = query.trim().toLowerCase();
     if (!q) return [];
-    return b.nodes
+    const pageHits = pages
+      .map((p) => {
+        const l = p.label.toLowerCase();
+        return { p, s: l.startsWith(q) ? 3 : l.includes(q) ? 2 : (p.keywords ?? "").includes(q) ? 1 : 0 };
+      })
+      .filter((x) => x.s > 0).sort((x, y) => y.s - x.s).slice(0, 3)
+      .map<Hit>(({ p }) => ({ key: `page:${p.href}`, group: "Pages", label: p.label, sub: p.group, icon: p.icon, run: () => { done(); router.push(p.href); } }));
+    const nodeHits = b.nodes
       .map((n) => {
         const t = n.title.toLowerCase();
-        const s = t === q ? 4 : t.startsWith(q) ? 3 : t.includes(q) ? 2 : n.excerpt.toLowerCase().includes(q) ? 1 : 0;
-        return { n, s };
+        return { n, s: t === q ? 4 : t.startsWith(q) ? 3 : t.includes(q) ? 2 : n.excerpt.toLowerCase().includes(q) ? 1 : 0 };
       })
-      .filter((x) => x.s > 0)
-      .sort((a, c) => c.s - a.s || c.n.degree - a.n.degree)
-      .slice(0, 8)
-      .map((x) => x.n);
-  }, [query, b.nodes]);
+      .filter((x) => x.s > 0).sort((x, y) => y.s - x.s || y.n.degree - x.n.degree).slice(0, 6)
+      .map<Hit>(({ n }) => ({ key: n.id, group: "Brain", label: n.title, sub: n.type, dot: b.colorOf.get(n.type), run: () => { b.select(n.id); done(); } }));
+    const inBrain = new Set(nodeHits.map((h) => h.label.toLowerCase()));
+    const skillHits = q.length < 2 ? [] : findSkills(skills, q)
+      .filter((k) => !inBrain.has(k.name.toLowerCase()) && (inBrain.add(k.name.toLowerCase()), true)).slice(0, 3)
+      .map<Hit>((k) => ({ key: `skill:${k.suite}/${k.name}`, group: "Skills", label: k.name, sub: "Run", icon: Sparkles,
+        run: () => { done(); router.push(`/chat?q=${encodeURIComponent(runSkillPrompt(k.name))}`); } }));
+    const ask: Hit = { key: "ask", group: "Ask", label: `Ask ${b.agent}: “${query.trim()}”`, icon: MessageSquare,
+      run: () => { const t = query.trim(); done(); router.push(`/chat?q=${encodeURIComponent(t)}`); } };
+    return [...pageHits, ...nodeHits, ...skillHits, ask];
+  }, [query, pages, skills, b, router]);
   useEffect(() => setSel(0), [query]);
-
-  const pick = (id: string) => { b.select(id); setQuery(""); ref.current?.blur(); };
 
   return (
     <div className="relative">
       <Search className={cn("pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2", dim)} />
       <input ref={ref} value={query} onChange={(e) => setQuery(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "ArrowDown") { e.preventDefault(); setSel((s) => Math.min(s + 1, matches.length - 1)); }
+          if (e.key === "ArrowDown") { e.preventDefault(); setSel((s) => Math.min(s + 1, hits.length - 1)); }
           else if (e.key === "ArrowUp") { e.preventDefault(); setSel((s) => Math.max(s - 1, 0)); }
-          else if (e.key === "Enter" && matches[sel]) pick(matches[sel].id);
-          else if (e.key === "Escape") { setQuery(""); ref.current?.blur(); }
+          else if (e.key === "Enter" && hits[sel]) { e.preventDefault(); hits[sel].run(); }
+          else if (e.key === "Escape") done();
         }}
-        placeholder="Search the brain…" aria-label="Search the brain" data-autocorrect="off"
+        placeholder="Search pages, brain, skills…" aria-label="Search pages, the brain and skills" data-autocorrect="off"
         className="w-full rounded-md border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-elevated))] py-1.5 pl-8 pr-7 text-xs text-[hsl(var(--fg-primary))] outline-none transition-colors placeholder:text-[hsl(var(--fg-dim))] focus:border-[hsl(var(--accent-base)/0.6)]" />
       {query ? (
         <button type="button" onClick={() => setQuery("")} aria-label="Clear search" className={cn("absolute right-2 top-1/2 -translate-y-1/2 hover:text-[hsl(var(--fg-primary))]", dim)}>
@@ -88,19 +109,25 @@ export function BrainSearch({ b }: { b: BrainPanelState }) {
         <kbd className={cn("pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded border border-[hsl(var(--border-default))] px-1 font-mono text-[9px]", dim)}>/</kbd>
       )}
       {query && (
-        <ul className="absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden rounded-md border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] py-1 shadow-2xl">
-          {matches.length === 0 && <li className={cn("px-3 py-2 text-[11px]", dim)}>Nothing in the brain matches “{query}”.</li>}
-          {matches.map((n, i) => (
-            <li key={n.id}>
-              <button type="button" onMouseEnter={() => setSel(i)} onClick={() => pick(n.id)}
-                className={cn("flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px]",
-                  i === sel ? "bg-[hsl(var(--accent-base)/0.10)] text-[hsl(var(--fg-primary))]" : "text-[hsl(var(--fg-secondary))]")}>
-                <Dot color={b.colorOf.get(n.type)} />
-                <span className="min-w-0 flex-1 truncate">{n.title}</span>
-                <span className={cn("font-mono text-[9px] uppercase", dim)}>{n.type}</span>
-              </button>
-            </li>
-          ))}
+        <ul className="absolute left-0 right-0 top-full z-20 mt-1 max-h-[60vh] overflow-y-auto rounded-md border border-[hsl(var(--border-default))] py-1 shadow-2xl" style={{ background: "hsl(var(--bg-surface))" }}>
+          {hits.map((h, i) => {
+            const Icon = h.icon;
+            const head = i === 0 || hits[i - 1].group !== h.group;
+            return (
+              <li key={h.key}>
+                {head && h.group !== "Ask" && <div className={cn(label, "px-3 pb-0.5 pt-1.5")}>{h.group}</div>}
+                {head && h.group === "Ask" && <div className="mx-2 my-1 border-t border-[hsl(var(--border-default))]" />}
+                <button type="button" onMouseEnter={() => setSel(i)} onClick={h.run}
+                  className={cn("flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px]",
+                    i === sel ? "bg-[hsl(var(--accent-base)/0.10)] text-[hsl(var(--fg-primary))]" : "text-[hsl(var(--fg-secondary))]")}>
+                  {Icon ? <Icon className={cn("h-3.5 w-3.5 shrink-0", h.group === "Pages" ? dim : "text-[hsl(var(--accent-base))]")} /> : <Dot color={h.dot} />}
+                  <span className={cn("min-w-0 flex-1 truncate", h.group === "Skills" && "font-mono text-[11.5px]")}>{h.label}</span>
+                  {h.sub && <span className={cn("shrink-0 font-mono text-[9px] uppercase", dim)}>{h.sub}</span>}
+                  {i === sel && <CornerDownLeft className={cn("h-3 w-3 shrink-0", dim)} />}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>
@@ -129,6 +156,7 @@ export function BrainFocus({ b }: { b: BrainPanelState }) {
             Start at the core
           </button>
         </div>
+        <Recent b={b} />
         <Hubs b={b} />
       </div>
     );
@@ -139,6 +167,12 @@ export function BrainFocus({ b }: { b: BrainPanelState }) {
     <div className="space-y-3 px-1">
       <section className="rounded-lg border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-elevated))] p-3">
         <div className="flex items-center gap-1.5">
+          {b.trail.length > 0 && (
+            <button type="button" onClick={b.back} title={`Back to ${b.trail[b.trail.length - 1].title}`} aria-label="Back"
+              className={cn("-ml-1 mr-0.5 rounded p-0.5 hover:bg-[hsl(var(--bg-surface))] hover:text-[hsl(var(--fg-primary))]", dim)}>
+              <ArrowLeft className="h-3.5 w-3.5" />
+            </button>
+          )}
           <Dot color={colorOf.get(sel.type)} />
           <span className={cn("font-mono text-[9px] uppercase tracking-wider", dim)}>{sel.type} · {sel.degree} links</span>
           <button type="button" onClick={() => select(null)} title="Clear focus" aria-label="Clear focus" className={cn("ml-auto hover:text-[hsl(var(--fg-primary))]", dim)}>
@@ -196,7 +230,28 @@ export function BrainFocus({ b }: { b: BrainPanelState }) {
           </div>
         </section>
       )}
+      <Recent b={b} />
     </div>
+  );
+}
+
+/** The last few nodes in focus, newest first. */
+function Recent({ b }: { b: BrainPanelState }) {
+  const items = [...b.trail].reverse().filter((n) => n.id !== b.sel?.id).slice(0, 5);
+  if (!items.length) return null;
+  return (
+    <section>
+      <div className={cn(label, "mb-1 flex items-center gap-1 px-1")}><History className="h-3 w-3" /> Recent</div>
+      <div className="flex flex-wrap gap-1 px-0.5">
+        {items.map((n) => (
+          <button key={n.id} type="button" onClick={() => b.select(n.id)} title={n.title}
+            className="flex max-w-full items-center gap-1.5 rounded-full border border-[hsl(var(--border-default))] px-2 py-0.5 text-[11px] text-[hsl(var(--fg-secondary))] hover:border-[hsl(var(--accent-base)/0.5)] hover:text-[hsl(var(--fg-primary))]">
+            <Dot color={b.colorOf.get(n.type)} small />
+            <span className="max-w-[150px] truncate">{n.title}</span>
+          </button>
+        ))}
+      </div>
+    </section>
   );
 }
 

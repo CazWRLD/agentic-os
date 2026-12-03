@@ -41,6 +41,7 @@ import { findSkills, findTasks, runSkillPrompt } from "@/lib/skill-finder";
 import { cn } from "@/lib/cn";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { useBrainPanel } from "@/lib/brain-panel";
+import { seenTasks, runKey, useRuns } from "@/lib/run-watch";
 import { BrainFind, BrainFocus, BrainSearch, BrainViewControls } from "@/components/brain/brain-panel";
 
 type NavItem = { href: string; label: string; icon: typeof Orbit; keywords?: string };
@@ -96,6 +97,20 @@ const groups: { name: string; items: NavItem[] }[] = [
 
 const allItems = groups.flatMap((g) => g.items);
 
+const BRAIN_FOLDED = ["Media", "System"];
+const SEARCH_PAGES = groups.flatMap((g) => g.items.map((i) => ({ ...i, group: g.name })));
+type Badge = { n: number; tone: "accent" | "live" | "warn"; title: string };
+const BADGE_PILL: Record<Badge["tone"], string> = {
+  accent: "bg-[hsl(var(--accent-base)/0.18)] text-[hsl(var(--accent-base))]",
+  live: "bg-[hsl(var(--status-ok)/0.15)] text-[hsl(var(--status-ok))]",
+  warn: "bg-amber-400/15 text-amber-500",
+};
+const BADGE_DOT: Record<Badge["tone"], string> = {
+  accent: "bg-[hsl(var(--accent-base))]",
+  live: "bg-[hsl(var(--status-ok))] animate-pulse",
+  warn: "bg-amber-500",
+};
+
 function isActive(path: string, href: string) {
   return path === href || (href !== "/" && path.startsWith(href));
 }
@@ -109,7 +124,7 @@ function readJSON<T>(key: string, fallback: T): T {
   }
 }
 
-export function Nav({ agent = "Celeste", skills = [] }: { agent?: string; skills?: PaletteSkill[] }) {
+export function Nav({ agent = "Celeste", skills = [], token }: { agent?: string; skills?: PaletteSkill[]; token?: string }) {
   const path = usePathname();
   const [open, setOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -125,6 +140,35 @@ export function Nav({ agent = "Celeste", skills = [] }: { agent?: string; skills
   const selId = brain?.sel?.id;
   useEffect(() => { if (selId) setBrainTab("focus"); }, [selId]);
   const showBrain = Boolean(brain) && !collapsed;
+  // On Brain the panel also holds the brain tools, so Media and System start folded there.
+  const [brainOpened, setBrainOpened] = useState<string[]>([]);
+  const isFolded = (name: string) =>
+    folded.includes(name) || (Boolean(brain) && BRAIN_FOLDED.includes(name) && !brainOpened.includes(name));
+
+  // Live badges: mail that needs you, chats still working, projects waiting on you.
+  const { runs } = useRuns(token);
+  const [inboxCount, setInboxCount] = useState(0);
+  useEffect(() => {
+    if (!token) return;
+    let stop = false;
+    const load = () => fetch("/api/inbox?count=1", { headers: { authorization: `Bearer ${token}` }, cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null)).then((d) => { if (!stop && d) setInboxCount(d.count ?? 0); }).catch(() => {});
+    void load();
+    const id = setInterval(load, 180_000);
+    return () => { stop = true; clearInterval(id); };
+  }, [token]);
+  const badges = useMemo(() => {
+    const seen = seenTasks();
+    const chatRunning = runs.filter((r) => r.status === "running" && !r.project).length;
+    const projRunning = runs.filter((r) => r.status === "running" && r.project).length;
+    const waiting = runs.filter((r) => r.project && r.asks && !seen.has(runKey(r))).length;
+    const out: Record<string, Badge> = {};
+    if (inboxCount) out["/inbox"] = { n: inboxCount, tone: "accent", title: `${inboxCount} ${inboxCount === 1 ? "email needs" : "emails need"} you` };
+    if (chatRunning) out["/chat"] = { n: chatRunning, tone: "live", title: `${chatRunning} ${chatRunning === 1 ? "chat is" : "chats are"} working` };
+    if (waiting) out["/projects"] = { n: waiting, tone: "warn", title: `${waiting} waiting on you` };
+    else if (projRunning) out["/projects"] = { n: projRunning, tone: "live", title: `${projRunning} working` };
+    return out;
+  }, [runs, inboxCount]);
 
   // The Brain graph fills the space beside the panel, so it follows the panel's width.
   useEffect(() => {
@@ -177,8 +221,13 @@ export function Nav({ agent = "Celeste", skills = [] }: { agent?: string; skills
 
   const togglePin = (href: string) =>
     setPins((p) => (p.includes(href) ? p.filter((h) => h !== href) : [...p, href]));
-  const toggleFold = (name: string) =>
+  const toggleFold = (name: string) => {
+    if (brain && BRAIN_FOLDED.includes(name) && !folded.includes(name)) {
+      setBrainOpened((o) => (o.includes(name) ? o.filter((n) => n !== name) : [...o, name]));
+      return;
+    }
     setFolded((f) => (f.includes(name) ? f.filter((n) => n !== name) : [...f, name]));
+  };
 
   const pinnedItems = pins
     .map((h) => allItems.find((i) => i.href === h))
@@ -214,6 +263,12 @@ export function Nav({ agent = "Celeste", skills = [] }: { agent?: string; skills
             )}
           />
           {!collapsed && <span className="text-[13px]">{label}</span>}
+          {badges[href] && (collapsed
+            ? <span title={badges[href].title} className={cn("absolute right-1 top-1 h-2 w-2 rounded-full", BADGE_DOT[badges[href].tone])} />
+            : <span title={badges[href].title} className={cn("ml-auto min-w-[18px] rounded-full px-1.5 text-center font-mono text-[10px] leading-[16px] transition-opacity group-hover:opacity-0", BADGE_PILL[badges[href].tone])}>
+                {badges[href].tone === "live" && <span className="mr-1 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-current align-middle" />}
+                {badges[href].n > 99 ? "99+" : badges[href].n}
+              </span>)}
         </Link>
         {!collapsed && (
           <button
@@ -253,7 +308,7 @@ export function Nav({ agent = "Celeste", skills = [] }: { agent?: string; skills
         <span>{name}</span>
         {foldable && (
           <ChevronDown
-            className={cn("h-3 w-3 transition-transform", folded.includes(name) && "-rotate-90")}
+            className={cn("h-3 w-3 transition-transform", isFolded(name) && "-rotate-90")}
           />
         )}
       </button>
@@ -367,7 +422,7 @@ export function Nav({ agent = "Celeste", skills = [] }: { agent?: string; skills
         )}
 
         {/* Quick jump trigger (desktop has it in the top bar; collapsed keeps the icon) */}
-        <div className={cn("px-2", !collapsed && "md:hidden")}>
+        <div className={cn("px-2", !collapsed && "md:hidden", showBrain && "hidden")}>
           <button
             onClick={() => {
               setOpen(false);
@@ -392,7 +447,7 @@ export function Nav({ agent = "Celeste", skills = [] }: { agent?: string; skills
         {/* Brain page: search the brain, and Find / Focus beside the page list */}
         {showBrain && brain && (
           <div className="space-y-2 px-2 pb-2">
-            <BrainSearch b={brain} />
+            <BrainSearch b={brain} pages={SEARCH_PAGES} skills={skills} />
             <div className="grid grid-cols-3 gap-0.5 rounded-md bg-[hsl(var(--bg-elevated))] p-0.5" role="tablist" aria-label="Panel">
               {([
                 { id: "pages", label: "Pages", icon: Compass },
@@ -432,9 +487,9 @@ export function Nav({ agent = "Celeste", skills = [] }: { agent?: string; skills
           {groups.map((g) => (
             <div key={g.name} className="flex flex-col gap-0.5">
               {sectionLabel(g.name, true)}
-              {(collapsed || !folded.includes(g.name) || g.items.some((i) => isActive(path, i.href))) &&
+              {(collapsed || !isFolded(g.name) || g.items.some((i) => isActive(path, i.href))) &&
                 g.items
-                  .filter((i) => collapsed || !folded.includes(g.name) || isActive(path, i.href))
+                  .filter((i) => collapsed || !isFolded(g.name) || isActive(path, i.href) || Boolean(badges[i.href]))
                   .map((item) => renderLink(item, ""))}
             </div>
           ))}

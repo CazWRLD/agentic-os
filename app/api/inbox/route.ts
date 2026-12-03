@@ -7,6 +7,7 @@ import { hermes } from "@/lib/hermes";
 /**
  * Inbox (scripts/inbox.py over Hermes' Gmail access) plus reply drafts from the assistant.
  *   GET  /api/inbox?view=needs|unread|inbox|starred     message list
+ *   GET  /api/inbox?count=1                            how many need you (cached 2 min)
  *   GET  /api/inbox?id=…                                one message with its text body
  *   POST /api/inbox { op: "act", id, what }             archive | read | unread | star | unstar
  *   POST /api/inbox { op: "draft", id, instruction? }   the assistant drafts a reply (nothing is sent)
@@ -37,6 +38,15 @@ export async function GET(req: NextRequest) {
       if (!ID.test(id)) return NextResponse.json({ error: "bad id" }, { status: 400 });
       return NextResponse.json(JSON.parse(await run(["get", id])));
     }
+    // The side panel's Inbox badge: mail that needs you, cached for two minutes.
+    if (sp.get("count") === "1") {
+      const g = globalThis as { __aosInboxCount?: { at: number; n: number } };
+      if (!g.__aosInboxCount || Date.now() - g.__aosInboxCount.at > 120_000) {
+        const d = JSON.parse(await run(["list", "--view", "needs", "--max", "40"])) as { items?: unknown[] };
+        g.__aosInboxCount = { at: Date.now(), n: d.items?.length ?? 0 };
+      }
+      return NextResponse.json({ count: g.__aosInboxCount.n });
+    }
     const view = sp.get("view") ?? "needs";
     if (!VIEWS.has(view)) return NextResponse.json({ error: "bad view" }, { status: 400 });
     return NextResponse.json(JSON.parse(await run(["list", "--view", view, "--max", "40"])));
@@ -52,6 +62,7 @@ export async function POST(req: NextRequest) {
   try {
     if (b.op === "act") {
       if (!b.what || !WHAT.has(b.what)) return NextResponse.json({ error: "bad action" }, { status: 400 });
+      (globalThis as { __aosInboxCount?: unknown }).__aosInboxCount = undefined;
       return NextResponse.json(JSON.parse(await run(["act", b.id, b.what])));
     }
     if (b.op === "send") {
