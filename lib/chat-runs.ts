@@ -22,6 +22,9 @@ import { modelErrorMessage, recordModelRun } from "./model-health";
 import { listProjects, projectInstructions, readProject } from "./projects";
 import { getConfig } from "./config";
 import { forgetPanelShot } from "./panel-shot";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync, renameSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 /** What a page receives, as NDJSON lines (see app/api/chat/route.ts). */
 export type RunEvent =
@@ -105,6 +108,92 @@ const queue: Map<string, Queued[]> = ((globalThis as unknown as { __aosQueue?: M
 const waiting: Map<string, Report[]> = ((globalThis as unknown as { __aosWaiting?: Map<string, Report[]> }).__aosWaiting ??= new Map());
 
 const KEEP_FINISHED_MS = 60 * 60_000;
+/**
+ * Offline outbox: messages sent while Hermes is down wait on disk and go out when it's back.
+ * An item leaves the file only once its reply finished (or you stopped it, or deleted/edited the
+ * message). A failed send stays and retries with backoff; a crash mid-send retries on restart.
+ * Delivery is at-least-once: a crash after Hermes answered but before the reply was saved resends.
+ */
+const OUTBOX_DIR = process.env.AGENTIC_OS_OUTBOX_DIR ?? join(process.env.LOCALAPPDATA || homedir(), "hermes", "agentic-os");
+const OUTBOX = join(OUTBOX_DIR, "chat-outbox.jsonl");
+export const OUTBOX_NOTE = "Queued — will send when Hermes reconnects.";
+
+type OutboxItem = { id: string; text: string; threadId: string; instructions: string; background: boolean; at: number; tries?: number; next?: number };
+function readOutbox(): OutboxItem[] {
+  let raw: string;
+  try { raw = readFileSync(OUTBOX, "utf8"); } catch { return []; }
+  const items: OutboxItem[] = [];
+  const bad: string[] = [];
+  for (const l of raw.split(/\r?\n/)) {
+    if (!l.trim()) continue;
+    try {
+      const x = JSON.parse(l) as OutboxItem;
+      if (x && typeof x.id === "string" && typeof x.text === "string" && typeof x.threadId === "string" && typeof x.at === "number") items.push(x);
+      else bad.push(l);
+    } catch { bad.push(l); }
+  }
+  // A damaged line is set aside (chat-outbox.jsonl.bad), never silently dropped.
+  if (bad.length) { try { appendFileSync(`${OUTBOX}.bad`, bad.join("\n") + "\n", "utf8"); writeOutbox(items); } catch { /* retried next read */ } }
+  return items;
+}
+function writeOutbox(items: OutboxItem[]) {
+  mkdirSync(OUTBOX_DIR, { recursive: true });
+  const tmp = `${OUTBOX}.tmp`;
+  writeFileSync(tmp, items.map((x) => JSON.stringify(x)).join("\n") + (items.length ? "\n" : ""), "utf8");
+  renameSync(tmp, OUTBOX);
+}
+function enqueueOutbox(item: OutboxItem) { const q = readOutbox(); q.push(item); writeOutbox(q); }
+function removeOutbox(id: string) { writeOutbox(readOutbox().filter((x) => x.id !== id)); }
+function deferOutbox(id: string) {
+  writeOutbox(readOutbox().map((x) => {
+    if (x.id !== id) return x;
+    const tries = (x.tries ?? 0) + 1;
+    return { ...x, tries, next: Date.now() + Math.min(10_000 * 2 ** tries, 10 * 60_000) };
+  }));
+}
+export function pendingOutbox() { return readOutbox().map(({ id, text, threadId, at }) => ({ id, text, thread_id: threadId, at })); }
+const isOutboxNote = (x: ChatTurn | undefined) =>
+  x?.role === "assistant" && x.parts.length === 1 && x.parts[0].kind === "text" && x.parts[0].text === OUTBOX_NOTE;
+
+const og = globalThis as unknown as { __aosOutboxFlushing?: boolean; __aosOutboxTimer?: ReturnType<typeof setInterval> };
+/** Send what's waiting, oldest first; one chat's messages keep their order. */
+export async function flushOutbox(): Promise<void> {
+  if (og.__aosOutboxFlushing || !existsSync(OUTBOX)) return;
+  og.__aosOutboxFlushing = true;
+  try {
+    if (!readOutbox().length) return;
+    if (!(await hermes().status().then((s) => s.running).catch(() => false))) return;
+    const held = new Set<string>(); // a chat whose earlier message is still waiting
+    for (const item of readOutbox()) {
+      if (held.has(item.threadId)) continue;
+      if ((item.next ?? 0) > Date.now() || activeRun(item.threadId)) { held.add(item.threadId); continue; }
+      const t = readThread(item.threadId);
+      if (!t) { removeOutbox(item.id); continue; } // the chat was deleted
+      const userIndex = t.turns.findIndex((x) => x.role === "user" && x.content === item.text && x.at === item.at);
+      if (userIndex < 0) { removeOutbox(item.id); continue; } // the message was edited or removed
+      const after = t.turns[userIndex + 1];
+      if (after?.role === "assistant" && after.status === "done" && !isOutboxNote(after)) { removeOutbox(item.id); continue; } // answered before a restart
+      if (after?.role === "assistant") t.turns.splice(userIndex + 1, 1); // the note, or an earlier attempt that failed or was cut off
+      const history = historyFor({ ...t, turns: t.turns.slice(0, userIndex) });
+      const now = Date.now();
+      const turn: Extract<ChatTurn, { role: "assistant" }> = { role: "assistant", parts: [], at: now, status: "streaming" };
+      t.turns.splice(userIndex + 1, 0, turn);
+      t.updated = now;
+      saveThread(t);
+      const live: Live = { threadId: t.id, title: t.title, project: t.project, background: item.background, reportTo: t.reportTo,
+        runId: null, status: "running", started: now, events: [], listeners: new Set(), turn, steps: [], stopRequested: false };
+      runs.set(t.id, live);
+      try { await drive(live, t, item.text, history, item.instructions); } catch { /* status below decides */ }
+      if (turn.status === "done" || turn.status === "stopped") removeOutbox(item.id);
+      else { deferOutbox(item.id); held.add(item.threadId); }
+    }
+  } finally { og.__aosOutboxFlushing = false; }
+}
+// Not during `next build`: that process must never send anything.
+if (process.env.NEXT_PHASE !== "phase-production-build" && !og.__aosOutboxTimer) {
+  og.__aosOutboxTimer = setInterval(() => { void flushOutbox(); }, 10_000);
+  og.__aosOutboxTimer.unref?.();
+}
 
 function prune() {
   const now = Date.now();
@@ -147,8 +236,22 @@ export function startTurn(opts: {
   edit?: { index: number; was: string };
   /** The browser panel's screenshot for this message (a data URL); kept in memory only, then forgotten (lib/panel-shot.ts). */
   image?: string;
+  /** Hermes is offline: save the message and its waiting note, and send it from the outbox later. */
+  outbox?: boolean;
 }): { ok: true; live: Live; queued?: false } | { ok: true; queued: true; threadId: string; position: number } | { ok: false; status: number; error: string } {
   prune();
+  if (opts.outbox) {
+    let thread = opts.threadId ? readThread(opts.threadId) : null;
+    if (opts.threadId && !thread) return { ok: false, status: 404, error: "thread not found" };
+    if (!thread) { const now = Date.now(); thread = { id: newThreadId(), title: titleFrom(opts.text).replace(/^\p{Ll}/u, (c) => c.toUpperCase()), created: now, updated: now, turns: [] }; }
+    const now = Date.now();
+    thread.turns.push({ role: "user", content: opts.text, at: now });
+    thread.turns.push({ role: "assistant", parts: [{ kind: "text", text: OUTBOX_NOTE }], at: now, status: "done" });
+    thread.updated = now;
+    saveThread(thread);
+    enqueueOutbox({ id: `${now}-${Math.random().toString(36).slice(2)}`, text: opts.text, threadId: thread.id, instructions: opts.instructions, background: !!opts.background, at: now });
+    return { ok: true, queued: true, threadId: thread.id, position: readOutbox().length };
+  }
   let thread: ChatThread | null = opts.threadId ? readThread(opts.threadId) : null;
   if (opts.threadId && !thread) return { ok: false, status: 404, error: "thread not found" };
   if (opts.edit && !thread) return { ok: false, status: 400, error: "Only a message in a saved chat can be edited." };

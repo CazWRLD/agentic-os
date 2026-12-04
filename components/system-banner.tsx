@@ -13,6 +13,7 @@ import { cn } from "@/lib/cn";
 type Health = {
   build?: { build_id: string | null };
   gateway?: { running: boolean };
+  outbox?: number;
   model?: { state: "ok" | "degraded" | "down" | "unknown"; summary: string; fix?: string };
   celeste_job?: { action: string; state: string; step?: string } | null;
 };
@@ -52,6 +53,7 @@ export function SystemBanner() {
       const r = await fetch("/api/health?full=1", { cache: "no-store" });
       if (!r.ok) throw new Error(String(r.status));
       const h = (await r.json()) as Health;
+      if (h.outbox !== undefined) window.dispatchEvent(new CustomEvent("aos:outbox", { detail: h.outbox }));
       const id = h.build?.build_id ?? null;
       if (buildRef.current && id && id !== buildRef.current) {
         // A page left on the old build runs old code against the new server (a new
@@ -79,7 +81,9 @@ export function SystemBanner() {
             key: "gateway",
             tone: "error",
             title: "Hermes isn't running, so Chat and skills can't answer.",
-            fix: "The Dark Horse tray app restarts it within a minute, or use Restart in Settings. No tray icon? Open Dark Horse from the Start menu.",
+            fix: h.outbox
+              ? `${h.outbox} message${h.outbox === 1 ? "" : "s"} saved on disk will send when it's back. The Dark Horse tray app restarts it within a minute, or use Restart in Settings.`
+              : "The Dark Horse tray app restarts it within a minute, or use Restart in Settings. Messages you send meanwhile wait on disk and send when it's back.",
           };
         } else if (h.model && (h.model.state === "down" || h.model.state === "degraded")) {
           next = {

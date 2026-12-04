@@ -98,6 +98,9 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   const speakAt = useRef<number | null>(null);
 
   const [threads, setThreads] = useState<ChatSummary[]>([]);
+  // Messages waiting on disk for Hermes to come back (the system banner reports the count from /api/health).
+  const [outboxCount, setOutboxCount] = useState(0);
+  useEffect(() => { const on = (e: globalThis.Event) => setOutboxCount(Number((e as CustomEvent<number>).detail) || 0); window.addEventListener("aos:outbox", on); return () => window.removeEventListener("aos:outbox", on); }, []);
   const [threadId, setThreadId] = useState<string | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const turnsRef = useRef<Turn[]>([]);
@@ -431,7 +434,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
       // queue: if a turn started here meanwhile (a queued message, a decision), this waits its turn instead of bouncing.
-      body: JSON.stringify({ text, thread_id: threadId ?? undefined, learn, queue: !!threadId, image: shot ?? undefined }),
+      body: JSON.stringify({ text, thread_id: threadId ?? undefined, learn, queue: !!threadId, image: shot ?? undefined, queue_offline: true }),
       signal: ctl.signal,
     }));
   }, [auth, running, threadId, openThread, beginVoice, learning, activeUrl, agent]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -538,7 +541,27 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       const r = await open();
       // It went in the queue: the chat was already busy. Show it waiting, and follow the turn that's running.
       if (r.ok && (r.headers.get("content-type") ?? "").includes("application/json")) {
-        const d = (await r.json().catch(() => ({}))) as { queued?: boolean; thread_id?: string };
+        const d = (await r.json().catch(() => ({}))) as { queued?: boolean; thread_id?: string; offline?: boolean };
+        // Hermes is offline: the message waits on disk (lib/chat-runs.ts outbox) and the chat shows it waiting.
+        if (d.queued && d.offline) {
+          const note: AssistantTurn = { role: "assistant", parts: [{ kind: "text", text: "Queued — will send when Hermes reconnects." }], at: Date.now(), status: "done" };
+          setTurns((ts) => (ts[ts.length - 1]?.role === "assistant" ? [...ts.slice(0, -1), note] : [...ts, note]));
+          const id = d.thread_id;
+          if (id && id !== threadIdRef.current) {
+            viewThread.current = id;
+            runWatch.thread = id;
+            setThreadId(id);
+            setCurrentChat(id);
+            const u = new URL(window.location.href);
+            u.searchParams.set("thread", id);
+            window.history.replaceState(null, "", u);
+            void loadThreads();
+          }
+          setError("Hermes offline — message saved to disk and will send when it reconnects.");
+          setOutboxCount((n) => n + 1);
+          window.dispatchEvent(new Event("aos:health"));
+          return;
+        }
         if (d.queued) {
           setTurns((ts) => {
             const user = ts[ts.length - 2];
@@ -999,6 +1022,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
                 )}
               </span>
             )}
+            {outboxCount > 0 && <span className="rounded bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200">{outboxCount} queued offline</span>}
             {(() => {
               const needs = rows.filter((r) => !r.resolved && r.state === "needs_you" && r.id !== threadId).length;
               const working = rows.filter((r) => r.state === "working" && r.id !== threadId).length;

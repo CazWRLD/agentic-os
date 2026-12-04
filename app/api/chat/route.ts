@@ -4,6 +4,7 @@ import { getConfig } from "@/lib/config";
 import { forPrompt, pageText } from "@/lib/page-text";
 import { clock, forPromptVideo, isVideoUrl, videoInfo } from "@/lib/video";
 import { startTurn, streamRun } from "@/lib/chat-runs";
+import { hermes } from "@/lib/hermes";
 import { PANEL_SHOT_NOTE, panelShot } from "@/lib/panel-shot";
 
 export const dynamic = "force-dynamic";
@@ -40,7 +41,7 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(req: NextRequest) {
   if (!validateToken(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  const body = (await req.json().catch(() => ({}))) as { text?: string; thread_id?: string; background?: boolean; learn?: { url?: string; at?: number }; project?: string; from?: "projects"; queue?: boolean; edit?: { index?: number; was?: string }; image?: string };
+  const body = (await req.json().catch(() => ({}))) as { text?: string; thread_id?: string; background?: boolean; learn?: { url?: string; at?: number }; project?: string; from?: "projects"; queue?: boolean; edit?: { index?: number; was?: string }; image?: string; queue_offline?: boolean };
   const text = body.text?.trim();
   if (!text) return NextResponse.json({ error: "empty" }, { status: 400 });
   // Editing a message you sent: it replaces the message at that index and the reply starts fresh from there.
@@ -52,15 +53,7 @@ export async function POST(req: NextRequest) {
   const image = !edit ? panelShot(body.image) : null;
   if (body.image && !edit && !image) return NextResponse.json({ error: "That screenshot is too big or not an image." }, { status: 400 });
 
-  const started = startTurn({
-    text,
-    threadId: body.thread_id,
-    background: body.background,
-    queue: edit ? false : body.queue,
-    edit,
-    image: image ?? undefined,
-    project: typeof body.project === "string" ? body.project : undefined,
-    instructions:
+  const instructions =
       (body.from === "projects"
         ? `You are ${agent}, talking with the user in one pane of the Projects page of Dark Horse, where they watch two or three projects side by side. ` +
           "Markdown renders here: use headings, lists, tables and fenced code where they help. The pane is narrow, so keep replies tight and tables small. " +
@@ -86,7 +79,25 @@ export async function POST(req: NextRequest) {
       "full link (https://www.youtube.com/watch?v=…) in your reply. It opens in a player beside the chat with sound. Never wait out ads or press play in your own browser." +
       (body.background ? " This one is a background task: the user isn't watching, so finish it fully on your own and end with a short summary of what you did." : "") +
       learning +
-      (image ? PANEL_SHOT_NOTE : ""),
+      (image ? PANEL_SHOT_NOTE : "");
+  // Hermes is down: a plain message (when the page asks for it) waits on disk and goes out once it's back.
+  if (!(await hermes().status()).running) {
+    if (!body.queue_offline || edit || body.project || body.from === "projects") return NextResponse.json({ error: "Hermes is offline. Try again once it reconnects.", offline: true }, { status: 503 });
+    // The screenshot isn't kept on disk, so its note doesn't go along either.
+    const queued = startTurn({ text, threadId: body.thread_id, instructions: image ? instructions.slice(0, -PANEL_SHOT_NOTE.length) : instructions, background: body.background, outbox: true });
+    if (!queued.ok) return NextResponse.json({ error: queued.error }, { status: queued.status });
+    if (!queued.queued) return NextResponse.json({ error: "Could not queue the message." }, { status: 500 });
+    return NextResponse.json({ queued: true, offline: true, thread_id: queued.threadId, position: queued.position });
+  }
+  const started = startTurn({
+    text,
+    threadId: body.thread_id,
+    background: body.background,
+    queue: edit ? false : body.queue,
+    edit,
+    image: image ?? undefined,
+    project: typeof body.project === "string" ? body.project : undefined,
+    instructions,
   });
   if (!started.ok) return NextResponse.json({ error: started.error }, { status: started.status });
   if (started.queued) return NextResponse.json({ queued: true, thread_id: started.threadId, position: started.position });

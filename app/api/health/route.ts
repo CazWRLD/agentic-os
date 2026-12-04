@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getConfig } from "@/lib/config";
 import { hermes } from "@/lib/hermes";
+import { pendingOutbox } from "@/lib/chat-runs";
 import { modelHealth, readBuildStamp } from "@/lib/model-health";
 import { currentJob } from "@/lib/celeste-ops";
 
@@ -30,6 +31,7 @@ export async function GET(req: NextRequest) {
   const job = currentJob();
   return NextResponse.json({
     ...base,
+    outbox: pendingOutbox().length,
     gateway: {
       running: status.running,
       state: status.gateway_state ?? null,
