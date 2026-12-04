@@ -38,18 +38,68 @@ export type ChatTurn =
       status: "streaming" | "done" | "stopped" | "error";
       error?: string;
       usage?: { input_tokens: number; output_tokens: number };
-      /** A report relayed from a project's chat (the lead chat collects these). */
-      from?: { project: string; thread: string; title: string; /** It ends by asking the user something. */ asks?: boolean };
+      /** A report relayed from a thread (Main collects these). `project` is set for a project's chat. */
+      from?: { project?: string; thread: string; title: string; /** It ends by asking the user something. */ asks?: boolean };
     };
 
 export type ChatThread = {
   id: string; title: string; created: number; updated: number; turns: ChatTurn[];
   /** The project this chat belongs to (lib/projects.ts). None: a general chat. */
   project?: string;
-  /** A project chat started by a handoff: the general chat it reports back to (else the lead chat). */
+  /** A thread started by a handoff or a forward: the chat it reports back to (else Main). */
   reportTo?: string;
+  /** How the thread started: Celeste spun it off, you forwarded something, or you opened it. */
+  origin?: "assistant" | "forward" | "you";
+  /** Put away: hidden from the thread list until it's opened again. */
+  resolved?: boolean;
 };
-export type ChatSummary = { id: string; title: string; updated: number; turns: number; project?: string };
+
+/**
+ * Where a thread stands, from its last reply (a running turn shows as working,
+ * which the run registry knows, not the file).
+ */
+export type ThreadState = "working" | "needs_you" | "done" | "failed" | "stopped" | "new";
+
+export type ChatSummary = {
+  id: string; title: string; updated: number; turns: number; project?: string;
+  state: ThreadState; reportTo?: string; origin?: ChatThread["origin"]; resolved?: boolean;
+  /** The gist of the last reply, for the thread list. */
+  preview?: string;
+  /** This is Main. */
+  main?: boolean;
+};
+
+/** A reply that ends with a question for the user. */
+export function asksUser(text: string): boolean {
+  const last = text.trim().split(/\n\s*\n/).pop() ?? "";
+  return /\?\s*[)*_"'”]*\s*$/.test(last) || /```decision/.test(text);
+}
+
+export function replyText(turn: ChatTurn | undefined): string {
+  if (!turn || turn.role !== "assistant") return "";
+  return turn.parts.filter((p): p is { kind: "text"; text: string } => p.kind === "text").map((p) => p.text).join("").trim();
+}
+
+export function threadState(t: ChatThread): ThreadState {
+  const last = [...t.turns].reverse().find((x) => x.role === "user" || !x.from);
+  if (!last) return "new";
+  if (last.role === "user") return "stopped";
+  if (last.status === "streaming") return "stopped"; // cut off (the registry overrides while it runs)
+  if (last.status === "error") return "failed";
+  if (last.status === "stopped") return "stopped";
+  return asksUser(replyText(last)) ? "needs_you" : "done";
+}
+
+/** One line on how a reply ended: its last real paragraph (tables, code and decision blocks don't read as a line). */
+export function gist(text: string, max = 160): string | undefined {
+  const paras = text.replace(/```[\s\S]*?```/g, "\n\n").split(/\n\s*\n/)
+    .map((p) => p.split("\n").filter((l) => !/^\s*\|/.test(l)).join(" ").replace(/[#*_`>]/g, "").replace(/\s+/g, " ").trim())
+    .filter((p) => p.length > 2);
+  const pick = paras[paras.length - 1] ?? "";
+  return (pick.length < 40 && paras.length > 1 ? `${paras[paras.length - 2]} ${pick}` : pick).slice(0, max) || undefined;
+}
+
+const previewOf = (t: ChatThread) => gist(replyText([...t.turns].reverse().find((x) => x.role === "assistant" && !x.from)));
 
 const DIR = process.env.AGENTIC_OS_CHATS_DIR ?? join(homedir(), ".hermes", "agentic-os", "chats");
 const ID = /^[a-z0-9]{6,32}$/;
@@ -97,13 +147,17 @@ export function deleteThread(id: string): boolean {
  */
 export function listThreads(limit = 100, project?: string | null): ChatSummary[] {
   if (!existsSync(DIR)) return [];
+  const mainId = leadThreadId();
   const out: ChatSummary[] = [];
   for (const f of readdirSync(DIR)) {
     if (!f.endsWith(".json")) continue;
     const t = readThread(f.slice(0, -5));
     if (!t) continue;
     if (project === null ? !!t.project : project !== undefined && t.project !== project) continue;
-    out.push({ id: t.id, title: t.title, updated: t.updated, turns: t.turns.length, project: t.project });
+    out.push({
+      id: t.id, title: t.title, updated: t.updated, turns: t.turns.length, project: t.project,
+      state: threadState(t), main: t.id === mainId || undefined, reportTo: t.reportTo, origin: t.origin, resolved: t.resolved, preview: previewOf(t),
+    });
   }
   return out.sort((a, b) => b.updated - a.updated).slice(0, limit);
 }
@@ -116,7 +170,7 @@ export function historyFor(t: ChatThread, maxTurns = 20): Array<{ role: "user" |
         ? { role: "user" as const, content: turn.content }
         : {
             role: "assistant" as const,
-            content: (turn.from ? `[Report from ${projectLabel(turn.from.project)}, chat “${turn.from.title}”] ` : "") + turn.parts.filter((p): p is { kind: "text"; text: string } => p.kind === "text").map((p) => p.text).join(""),
+            content: (turn.from ? `[Report from ${turn.from.project ? `${projectLabel(turn.from.project)}, chat` : "thread"} “${turn.from.title}” (${turn.from.thread})] ` : "") + turn.parts.filter((p): p is { kind: "text"; text: string } => p.kind === "text").map((p) => p.text).join(""),
           },
     )
     .filter((m) => m.content.trim())
@@ -125,10 +179,17 @@ export function historyFor(t: ChatThread, maxTurns = 20): Array<{ role: "user" |
 }
 
 /**
- * The lead chat: one general chat where reports from every project land, each
- * labelled with the project chat it came from. Created the first time a project
- * reports; its id is kept in lead.json next to the chats.
+ * Main: the one chat where you talk to the assistant as your coordinator. It
+ * answers quick asks itself, starts a thread for real work, and every thread
+ * and project task reports back here. Its id is kept in lead.json next to the
+ * chats (it began as the lead chat for project reports).
  */
+export const MAIN_TITLE = "Main";
+
+export function mainThreadId(): string {
+  return leadThreadId(true)!;
+}
+
 const LEAD = join(DIR, "lead.json");
 
 export function leadThreadId(create = false): string | null {
@@ -138,13 +199,13 @@ export function leadThreadId(create = false): string | null {
   } catch { /* none yet */ }
   if (!create) return null;
   const now = Date.now();
-  const t: ChatThread = { id: newThreadId(), title: "Lead: project reports", created: now, updated: now, turns: [] };
+  const t: ChatThread = { id: newThreadId(), title: MAIN_TITLE, created: now, updated: now, turns: [] };
   saveThread(t);
   writeFileSync(LEAD, JSON.stringify({ id: t.id }), { mode: 0o600 });
   return t.id;
 }
 
-export type Report = { project: string; thread: string; title: string; text: string; ok: boolean; asks?: boolean };
+export type Report = { project?: string; thread: string; title: string; text: string; ok: boolean; asks?: boolean };
 
 /**
  * Add a project's report to a general chat: the one that handed the task off,

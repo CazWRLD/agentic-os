@@ -13,12 +13,13 @@
 
 import { hermes, type ApprovalChoice } from "./hermes";
 import {
-  historyFor, newThreadId, readThread, relayReport, saveThread, titleFrom, type Report,
+  asksUser, gist, historyFor, leadThreadId, listThreads, mainThreadId, newThreadId, readThread, relayReport, replyText, saveThread, titleFrom, type Report,
   type ChatPart, type ChatStep, type ChatThread, type ChatTurn,
 } from "./chats";
 import { isHousekeeping, isPlanStep, planFrom, stepDoing } from "./chat-steps";
 import { modelErrorMessage, recordModelRun } from "./model-health";
 import { listProjects, projectInstructions, readProject } from "./projects";
+import { getConfig } from "./config";
 
 /** What a page receives, as NDJSON lines (see app/api/chat/route.ts). */
 export type RunEvent =
@@ -45,7 +46,9 @@ type Live = {
   title: string;
   /** The project the chat belongs to, if any. */
   project?: string;
-  /** Started as a background task (from "Run in background" or moved there). */
+  /** The chat this one reports back to when a turn ends. */
+  reportTo?: string;
+  /** Nobody is watching this turn: a thread started from Main, a forward, or a handoff. */
   background: boolean;
   runId: string | null;
   status: Status;
@@ -72,6 +75,12 @@ export type RunSummary = {
   status: Status;
   started: number;
   ended?: number;
+  /** The chat it reports back to (Main, or the chat that handed it off). */
+  report_to?: string;
+  /** A command is waiting for the user's yes. */
+  approval?: boolean;
+  /** Follow-up messages waiting for this turn to finish. */
+  queued?: number;
   /** "Step 2 of 4: Search for competitors", or what it's doing right now. */
   doing?: string;
   plan?: { done: number; total: number };
@@ -85,6 +94,10 @@ export type RunSummary = {
 // One registry per server process (kept on globalThis so dev reloads don't lose runs).
 const g = globalThis as unknown as { __aosRuns?: Map<string, Live> };
 const runs: Map<string, Live> = (g.__aosRuns ??= new Map());
+
+/** Messages sent to a chat while it was mid-turn: each starts its own turn once the current one ends. */
+type Queued = { text: string; instructions: string; background: boolean };
+const queue: Map<string, Queued[]> = ((globalThis as unknown as { __aosQueue?: Map<string, Queued[]> }).__aosQueue ??= new Map());
 
 /** Project reports waiting for a chat that was mid-turn when they arrived. */
 const waiting: Map<string, Report[]> = ((globalThis as unknown as { __aosWaiting?: Map<string, Report[]> }).__aosWaiting ??= new Map());
@@ -116,20 +129,38 @@ export function startTurn(opts: {
   background?: boolean;
   /** For a new chat: the project it belongs to. An existing chat keeps its own. */
   project?: string;
-  /** For a new project chat: the general chat it reports back to. */
+  /** For a new chat: the chat it reports back to when a turn ends (Main, or the chat that handed it off). */
   reportTo?: string;
-}): { ok: true; live: Live } | { ok: false; status: number; error: string } {
+  /** For a new chat: its name (else the start of the request). */
+  title?: string;
+  /** For a new chat: how it started. */
+  origin?: ChatThread["origin"];
+  /** The chat is mid-turn: queue this to run as soon as that turn ends, instead of refusing it. */
+  queue?: boolean;
+}): { ok: true; live: Live; queued?: false } | { ok: true; queued: true; threadId: string; position: number } | { ok: false; status: number; error: string } {
   prune();
   let thread: ChatThread | null = opts.threadId ? readThread(opts.threadId) : null;
   if (opts.threadId && !thread) return { ok: false, status: 404, error: "thread not found" };
-  if (thread && activeRun(thread.id)) return { ok: false, status: 409, error: "This chat is still working on your last message. Stop it, or start a new chat." };
+  if (thread && activeRun(thread.id)) {
+    if (!opts.queue) return { ok: false, status: 409, error: "This chat is still working on your last message. Stop it, or start a new chat." };
+    const q = [...(queue.get(thread.id) ?? []), { text: opts.text, instructions: opts.instructions, background: !!opts.background }];
+    queue.set(thread.id, q);
+    return { ok: true, queued: true, threadId: thread.id, position: q.length };
+  }
   const now = Date.now();
   if (!thread) {
     if (opts.project && !readProject(opts.project)) return { ok: false, status: 404, error: "project not found" };
-    thread = { id: newThreadId(), title: titleFrom(opts.text), created: now, updated: now, turns: [], ...(opts.project ? { project: opts.project } : {}), ...(opts.project && opts.reportTo ? { reportTo: opts.reportTo } : {}) };
+    const title = opts.title?.replace(/\s+/g, " ").trim().slice(0, 70);
+    thread = {
+      id: newThreadId(), title: title || titleFrom(opts.text).replace(/^\p{Ll}/u, (c) => c.toUpperCase()), created: now, updated: now, turns: [],
+      ...(opts.project ? { project: opts.project } : {}), ...(opts.reportTo ? { reportTo: opts.reportTo } : {}), ...(opts.origin ? { origin: opts.origin } : {}),
+    };
   }
+  if (thread.resolved) thread.resolved = false; // a new message brings a put-away thread back
   // A project's chat carries that project's brief, folder and memory (read fresh each turn), and nothing from the others.
-  const instructions = opts.instructions + (thread.project ? projectInstructions(thread.project) : projectsOverview());
+  // Main is the coordinator: it sees every thread and project. A thread sees the projects, and knows it's a thread.
+  const isMain = thread.id === leadThreadId();
+  const instructions = opts.instructions + (thread.project ? projectInstructions(thread.project) : isMain ? coordinatorBrief() : threadBrief(thread));
 
   const history = historyFor(thread);
   thread.turns.push({ role: "user", content: opts.text, at: now });
@@ -140,7 +171,7 @@ export function startTurn(opts: {
   saveThread(thread);
 
   const live: Live = {
-    threadId: thread.id, title: thread.title, project: thread.project, background: !!opts.background, runId: null, status: "running",
+    threadId: thread.id, title: thread.title, project: thread.project, background: !!opts.background, reportTo: thread.reportTo, runId: null, status: "running",
     started: now, events: [], listeners: new Set(), turn, steps: [], stopRequested: false,
   };
   runs.set(thread.id, live);
@@ -153,7 +184,7 @@ export function startTurn(opts: {
  * stands, so the assistant can answer "how's the podcast going?" and point at them.
  * References written as [Name](project:<id>) show as live chips with a status card.
  */
-function projectsOverview(): string {
+function projectsOverview(handoff = true): string {
   const ps = listProjects();
   if (!ps.length) return "";
   const live = summaries();
@@ -169,10 +200,48 @@ function projectsOverview(): string {
   });
   return "\n\nTHE USER'S PROJECTS: they run separate projects with you, each in its own workspace on the Projects page. This chat is outside all of them. " +
     "When you mention a project or one of its tasks, write it exactly as the link below, for example [Name](project:<id>): it shows as a chip the user can hover for live status. " +
-    "Don't do a project's work yourself in this chat. To hand work to a project, end your reply with one block per task, exactly like this:\n" +
+    (handoff ? "" : "Projects are handed work from Main, not from here.\n" + lines.join("\n")) + (!handoff ? "" : "Don't do a project's work yourself in this chat. To hand work to a project, end your reply with one block per task, exactly like this:\n" +
     "```handoff\nproject: <project id>\ntask: <the full request, written so it stands on its own>\n```\n" +
     "The Console starts each task in that project's own chat right away (up to three per reply), and the project reports back here when it's done. " +
-    "Say in a sentence what you handed off; don't promise results. Only hand off when the user asked for the work or agreed to it.\n" + lines.join("\n");
+    "Say in a sentence what you handed off; don't promise results. Only hand off when the user asked for the work or agreed to it.\n" + lines.join("\n"));
+}
+
+const STATE_WORD: Record<string, string> = { working: "working", needs_you: "NEEDS THE USER", done: "done", failed: "failed", stopped: "stopped", new: "not started" };
+
+/**
+ * Main's standing brief: it is the coordinator. Quick asks it answers itself;
+ * real work becomes a named thread that runs on its own and reports back here.
+ */
+function coordinatorBrief(): string {
+  const live = summaries();
+  const threads = listThreads(40, null).filter((t) => t.id !== leadThreadId() && !t.resolved).slice(0, 25);
+  const rows = threads.map((t) => {
+    const r = live.find((x) => x.thread_id === t.id && x.status === "running");
+    const st = r ? (r.approval ? "NEEDS THE USER (approval)" : `working${r.plan ? `, step ${Math.min(r.plan.done + 1, r.plan.total)} of ${r.plan.total}` : ""}: ${r.doing ?? ""}`) : STATE_WORD[t.state];
+    return `- [${t.title.replace(/[[\]]/g, "")}](chat:${t.id}) (${st})${!r && t.preview ? `: ${t.preview.slice(0, 120)}` : ""}`;
+  });
+  return "\n\nYOU ARE IN MAIN, the user's home base with you. Here you are their coordinator, like a chief of staff who runs a team of threads. " +
+    "Answer quick asks yourself, right here: a fact, an opinion, a short draft, a status check, a single quick action. " +
+    "Anything that is real work (research, building, writing something long, several steps, browsing many pages, anything over a minute or two) becomes its own THREAD. " +
+    "A thread is a separate chat where you work on that one piece on your own while the user keeps talking to you here; it reports back to Main when it finishes or needs them. " +
+    "To start threads, end your reply with one block per thread, exactly like this:\n" +
+    "```thread\ntitle: <3 to 6 words, sentence case, leads with a verb, e.g. Research podcast hosting options>\ntask: <the full request, written so it stands on its own, with everything the thread needs from this conversation>\n```\n" +
+    "Up to four per reply. Before the blocks, say in ONE short line what you started (the blocks show as live cards with the thread's name, so don't repeat the task). " +
+    "Split separate pieces of work into separate threads so they run in parallel. Never do a thread's work in Main, and don't promise results. " +
+    "To send more instructions to a thread that already exists, use the same block with `to: <thread id>` instead of `title:`. " +
+    "When a report from a thread lands here (it starts with [Report from thread …]) and the user asks about it, answer from it. " +
+    "When the user asks how things are going, lead with what needs them, then what's working, then what's done, linking each thread as [Title](chat:<id>). " +
+    "When you need the user to choose, end with a decision block: ```decision\nquestion: <the question>\n- <option> (recommended)\n- <option>\n``` (2 to 4 options, mark one recommended).\n" +
+    (rows.length ? `THE USER'S OPEN THREADS:\n${rows.join("\n")}\n` : "The user has no open threads yet.\n") +
+    projectsOverview();
+}
+
+/** A thread's standing brief: one piece of work, reported back to Main. */
+function threadBrief(t: ChatThread): string {
+  return `\n\nYOU ARE IN A THREAD titled “${t.title}”: one piece of work, separate from the user's Main chat. ` +
+    (t.reportTo ? "When each turn ends, its last paragraphs go back to Main as a report, so end with a short summary: what you did, where the results are (full file paths or links), and anything you need from the user. " : "") +
+    "Stay on this thread's task. If you need the user to choose, end with a decision block: ```decision\nquestion: <the question>\n- <option> (recommended)\n- <option>\n```." +
+    projectsOverview(false);
 }
 
 function emit(live: Live, ev: RunEvent) {
@@ -297,11 +366,13 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
       ? { type: "done", usage: turn.usage }
       : turn.status === "stopped" ? { type: "stopped" } : { type: "error", message: turn.error ?? "Something went wrong." });
     live.listeners.clear();
-    // A project's task reports back to the lead chat, labelled with where it came from.
-    if (live.project && !live.discarded && turn.status !== "stopped") {
+    // A thread (or a project's task) reports back to Main or the chat that handed it off, labelled with where it came from.
+    // A thread reports back only for turns nobody watched start (started from Main, a forward, an answer sent from Main): a reply you typed in the thread stays there.
+    const reports = !live.discarded && turn.status !== "stopped" && (live.project || (live.background && t.reportTo && t.reportTo !== t.id));
+    if (reports) {
       try {
         const text = reportOf(turn);
-        const report: Report = { project: live.project, thread: t.id, title: t.title, text, ok: turn.status === "done", asks: turn.status === "done" && asksUser(text) };
+        const report: Report = { ...(live.project ? { project: live.project } : {}), thread: t.id, title: t.title, text, ok: turn.status === "done", asks: turn.status === "done" && asksUser(replyText(turn)) };
         const r = relayReport(report, t.reportTo, (id) => !!activeRun(id));
         if (r && !r.done) waiting.set(r.to, [...(waiting.get(r.to) ?? []), report]);
       } catch { /* the project chat still has the reply */ }
@@ -312,14 +383,23 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
       waiting.delete(t.id);
       for (const q of queued) try { relayReport(q, t.id, () => false); } catch { /* dropped */ }
     }
+    // Messages sent while this turn ran: the next one starts now.
+    const next = queue.get(t.id);
+    if (next?.length && !live.discarded && turn.status !== "stopped") {
+      const [first, ...rest] = next;
+      if (rest.length) queue.set(t.id, rest); else queue.delete(t.id);
+      setTimeout(() => { try { startTurn({ text: first.text, threadId: t.id, instructions: first.instructions, background: first.background, queue: true }); } catch { /* dropped */ } }, 300);
+    } else if (next && turn.status === "stopped") queue.delete(t.id); // Stop clears what was waiting too
   }
 }
 
-/** A reply that ends with a question for the user. */
-export function asksUser(text: string): boolean {
-  const last = text.trim().split(/\n\s*\n/).pop() ?? "";
-  return /\?\s*[)*_"'”]*\s*$/.test(last);
+/** What's waiting to run in a chat after its current turn. */
+export function queuedFor(threadId: string): string[] {
+  return (queue.get(threadId) ?? []).map((q) => q.text);
 }
+export function clearQueue(threadId: string) { queue.delete(threadId); }
+
+export { asksUser };
 
 const HANDOFF = /```handoff[^\n]*\n([\s\S]*?)```/g;
 
@@ -345,9 +425,86 @@ export function handOff(turn: Extract<ChatTurn, { role: "assistant" }>, from: st
       });
       if (!res.ok) return block;
       started++;
+      if (res.queued) return block;
       return "```handoff\nproject: " + project + "\nchat: " + res.live.threadId + "\ntask: " + task + "\n```";
     });
   }
+  spinOff(turn, from);
+}
+
+const THREAD_BLOCK = /```thread[^\n]*\n([\s\S]*?)```/g;
+
+/** How a thread started from Main is told to work. */
+export function threadInstructions(agent: string, from: string, how: "assistant" | "forward" = "assistant") {
+  return `You are ${agent}, working in a thread of Dark Horses. ` +
+    (how === "forward" ? "The user forwarded something into this thread for you to work on. " : "You started this thread from the user's Main chat to do one piece of work. ") +
+    "The user isn't watching it live, so finish the task fully on your own, then end with a short summary of what you did, where the results are, and anything you need from them. " +
+    "Use your todo_list tool to plan anything with more than a couple of steps. Markdown renders. " +
+    `(Reports back to chat ${from}.)`;
+}
+
+/**
+ * Start the threads a Main reply asked for (```thread blocks, up to four), or
+ * send more work to a thread that exists (`to: <id>`). Each block gets a
+ * `chat:` line with the thread's id, so its card shows the thread live.
+ */
+export function spinOff(turn: Extract<ChatTurn, { role: "assistant" }>, from: string) {
+  let started = 0;
+  const agent = agentName();
+  for (const part of turn.parts) {
+    if (part.kind !== "text" || !part.text.includes("```thread")) continue;
+    part.text = part.text.replace(THREAD_BLOCK, (block, body: string) => {
+      const field = (k: string) => new RegExp(`^\\s*${k}\\s*:\\s*(.+)$`, "mi").exec(body)?.[1]?.trim();
+      if (field("chat") || started >= 4) return block;
+      const to = field("to")?.replace(/^chat:/, "");
+      const title = field("title");
+      const task = body.replace(/^\s*(title|to|chat)\s*:.*$/gim, "").replace(/^\s*task\s*:\s*/im, "").trim();
+      if (!task) return block;
+      const res = to && readThread(to)
+        ? startTurn({ text: task, threadId: to, background: true, queue: true, instructions: threadInstructions(agent, from) })
+        : startTurn({ text: task, title, background: true, reportTo: from, origin: "assistant", instructions: threadInstructions(agent, from) });
+      if (!res.ok) return block;
+      started++;
+      const id = res.queued ? res.threadId : res.live.threadId;
+      const name = readThread(id)?.title ?? title ?? titleFrom(task);
+      return "```thread\n" + (to ? `to: ${id}\n` : "") + `title: ${name}\nchat: ${id}\ntask: ${task}\n` + "```";
+    });
+  }
+}
+
+function agentName(): string {
+  try { return getConfig().agent_name || "your assistant"; } catch { return "your assistant"; }
+}
+
+export type ForwardTarget = { kind: "thread" } | { kind: "project"; id: string } | { kind: "chat"; id: string };
+
+/**
+ * Forward something (a reply, a message, a whole chat's gist) to a new thread,
+ * into a project, or to a thread that's already going. The note says what to
+ * do with it. Returns the chat it landed in.
+ */
+export function forward(opts: { text: string; note?: string; title?: string; from?: string; target: ForwardTarget }):
+  { ok: true; threadId: string; queued: boolean } | { ok: false; status: number; error: string } {
+  const agent = agentName();
+  const from = opts.from && readThread(opts.from) ? readThread(opts.from)! : null;
+  const quote = opts.text.trim().slice(0, 12_000);
+  if (!quote && !opts.note?.trim()) return { ok: false, status: 400, error: "Nothing to forward." };
+  const ask = (opts.note?.trim() || "Take this and run with it: work out what it needs, do it, and report back.") +
+    (quote ? `\n\nForwarded${from ? ` from “${from.title}”` : ""}:\n${quote.split("\n").map((l) => `> ${l}`).join("\n")}` : "");
+  const reportTo = from && !from.project ? (from.reportTo && from.id !== leadThreadId() ? from.reportTo : from.id) : mainThreadId();
+  const t = opts.target;
+  // A name that reads well in the list: the one you gave, a short note, or where it came from.
+  const note = opts.note?.trim().replace(/\s+/g, " ").replace(/[.!]+$/, "") ?? "";
+  const title = opts.title?.trim() || (note ? (note.length <= 60 ? note : undefined) : from && from.id !== mainThreadId() ? `Follow-up: ${from.title}` : undefined);
+  const res = t.kind === "chat"
+    ? startTurn({ text: ask, threadId: t.id, queue: true, background: true, instructions: threadInstructions(agent, reportTo, "forward") })
+    : startTurn({
+        text: ask, title, background: true, reportTo, origin: "forward",
+        ...(t.kind === "project" ? { project: t.id } : {}),
+        instructions: threadInstructions(agent, reportTo, "forward"),
+      });
+  if (!res.ok) return res;
+  return res.queued ? { ok: true, threadId: res.threadId, queued: true } : { ok: true, threadId: res.live.threadId, queued: false };
 }
 
 /** The gist of a finished reply for the lead chat: its last paragraphs, about 700 characters. */
@@ -455,13 +612,16 @@ export function summaries(): RunSummary[] {
       project: r.project,
       project_name: r.project ? readProject(r.project)?.name : undefined,
       background: r.background,
+      report_to: r.reportTo,
+      approval: r.status === "running" && !!r.approval ? true : undefined,
+      queued: queue.get(r.threadId)?.length || undefined,
       status: r.status,
       started: r.started,
       ended: r.ended,
       doing: r.status !== "running" ? undefined : r.approval ? "Waiting for your approval" : current ? current.content : step ? stepDoing(step) : text ? "Writing the reply" : "Thinking",
       plan: total ? { done, total } : undefined,
-      preview: text ? text.replace(/[#*_`>|]/g, "").replace(/\s+/g, " ").slice(0, 220) : undefined,
-      asks: r.status === "done" && asksUser(text) ? true : undefined,
+      preview: text ? gist(text, 220) : undefined,
+      asks: r.status === "done" && asksUser(replyText(r.turn)) ? true : undefined,
       error: r.turn.error,
     };
   });

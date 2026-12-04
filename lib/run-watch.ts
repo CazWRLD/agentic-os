@@ -20,6 +20,9 @@ export type RunSummary = {
   project?: string;
   project_name?: string;
   background: boolean;
+  report_to?: string;
+  approval?: boolean;
+  queued?: number;
   status: "running" | "done" | "stopped" | "error";
   started: number;
   ended?: number;
@@ -78,4 +81,19 @@ export function useRuns(token?: string) {
   }, [refresh]);
 
   return { runs, refresh };
+}
+
+/** When you last looked at each thread (its `updated` time then): a thread that changed since is new to you. */
+const LOOKED_KEY = "aos.threads.looked";
+export function lookedAt(): Record<string, number> {
+  try { return JSON.parse(localStorage.getItem(LOOKED_KEY) ?? "{}") as Record<string, number>; } catch { return {}; }
+}
+export function markLooked(id: string, at = Date.now()) {
+  try {
+    const m = lookedAt();
+    m[id] = Math.max(m[id] ?? 0, at);
+    const keep = Object.entries(m).sort((a, b) => b[1] - a[1]).slice(0, 400);
+    localStorage.setItem(LOOKED_KEY, JSON.stringify(Object.fromEntries(keep)));
+    window.dispatchEvent(new Event("aos:looked"));
+  } catch { /* not remembered */ }
 }

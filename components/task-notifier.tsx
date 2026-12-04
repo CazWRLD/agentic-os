@@ -38,7 +38,7 @@ export function TaskNotifier({ token, agent }: { token: string; agent: string })
     const key = runKey(r);
     setToasts((t) => [...t.filter((x) => x.key !== key), { key, run: r }].slice(-3));
     const ok = r.status === "done";
-    const title = ok ? `${agent} finished: ${r.title}` : `${agent} couldn't finish: ${r.title}`;
+    const title = r.asks ? `${agent} needs you: ${r.title}` : ok ? `${agent} finished: ${r.title}` : `${agent} couldn't finish: ${r.title}`;
     try {
       if (document.visibilityState !== "visible" && "Notification" in window && Notification.permission === "granted") {
         const n = new Notification(title, { body: (ok ? r.preview : r.error) ?? "", tag: key });
@@ -46,7 +46,7 @@ export function TaskNotifier({ token, agent }: { token: string; agent: string })
       }
     } catch { /* notifications not supported */ }
     const where = r.project_name ? ` in ${r.project_name}` : "";
-    speak(ok ? `Heads up, I finished ${r.title}${where}.` : `Heads up, I couldn't finish ${r.title}${where}.`);
+    speak(r.asks ? `Heads up, ${r.title}${where} needs you.` : ok ? `Heads up, I finished ${r.title}${where}.` : `Heads up, I couldn't finish ${r.title}${where}.`);
   }
 
   function speak(text: string) {
@@ -93,12 +93,12 @@ export function TaskNotifier({ token, agent }: { token: string; agent: string })
     <div className="pointer-events-none fixed right-4 top-16 z-50 flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2">
       {toasts.map(({ key, run: r }) => (
         <div key={key} role="status" className="pointer-events-auto flex w-80 max-w-full items-start gap-2 rounded-xl border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-elevated))] p-3 shadow-lg">
-          {r.status === "done"
+          {r.status === "done" && !r.asks
             ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[hsl(var(--status-ok))]" />
             : <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[hsl(var(--status-warn,var(--fg-dim)))]" />}
           <button type="button" onClick={() => open(r)} className="min-w-0 flex-1 text-left">
             <span className="block text-xs font-medium text-[hsl(var(--fg-primary))]">
-              {r.status === "done" ? `${agent} finished a task` : `${agent} couldn't finish a task`}
+              {r.asks ? `${agent} needs you in a thread` : r.status === "done" ? `${agent} finished a thread` : `${agent} couldn't finish a thread`}
             </span>
             <span className="block truncate text-xs text-[hsl(var(--fg-secondary,var(--fg-primary)))]">{r.project_name ? `${r.project_name} · ` : ""}{r.title}</span>
             <span className="mt-0.5 line-clamp-2 text-[11px] text-[hsl(var(--fg-dim))]">{(r.status === "done" ? r.preview : r.error) ?? "Open the chat to see it."}</span>
@@ -115,7 +115,7 @@ export function TaskNotifier({ token, agent }: { token: string; agent: string })
           title={working.map((r) => r.title).join("\n")}>
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[hsl(var(--accent-base))]" />
           <span className="truncate">
-            {working.length === 1 ? `${agent} is working on “${working[0].title}”` : `${agent} is working on ${working.length} tasks`}
+            {working.length === 1 ? `${agent} is working on “${working[0].title}”` : `${agent} is working on ${working.length} threads`}
           </span>
           <Layers className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--fg-dim))]" />
         </button>

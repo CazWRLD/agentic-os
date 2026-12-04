@@ -2,22 +2,23 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowUp, AudioLines, CalendarCheck, Check, CheckCircle2, ChevronRight, CircleDashed, CircleSlash, Film, Globe, ImagePlus, Inbox, Loader2, Mic, Orbit, ListChecks, PanelLeftClose, PanelLeftOpen,
-  PanelRightClose, PanelRightOpen, Plus, Search, Sparkles, Square, Trash2, Volume2, VolumeX, Wrench, X, GraduationCap, BookOpen, Layers, ShieldAlert,
+  Archive, ArchiveRestore, ArrowUp, AudioLines, CalendarCheck, Check, CheckCircle2, ChevronRight, CircleDashed, CircleSlash, Clock3, Film, Forward, Globe, ImagePlus, Inbox, Loader2, Mic, Orbit, ListChecks, MessageSquarePlus, PanelLeftOpen,
+  PanelRightClose, PanelRightOpen, Plus, Search, Sparkles, Square, Volume2, VolumeX, Wrench, X, GraduationCap, BookOpen, Layers, ShieldAlert,
 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useLearning, hostOf } from "./use-learning";
 import { LearnBar, LearnEmpty, LiveThoughts, ReaderView, SaveNoteButton } from "./learn-station";
 import { useWatch } from "./use-watch";
-import { TasksPanel } from "./tasks-panel";
-import { askNotify, runWatch, useRuns } from "@/lib/run-watch";
+import { ThreadList, StateIcon, stateLabel, useRows, type Row } from "./thread-list";
+import { ForwardDialog, type ForwardItem } from "./forward-dialog";
+import { askNotify, lookedAt, markLooked, runWatch, useRuns } from "@/lib/run-watch";
 
 /** A turn this page follows. `detached` means we stopped watching on purpose; the turn keeps going. */
 type Ctl = AbortController & { detached?: boolean };
 import { findSkills, type FindableSkill } from "@/lib/skill-finder";
 import { isHousekeeping, isPlanStep, planFrom, planProgress, stepsByPlanItem, stepsSummary, stepFailed, stepDetail, stepDoing, stepLabel, type PlanItem } from "@/lib/chat-steps";
 import { Markdown } from "./markdown";
-import { FromLabel, WorkingStrip, linkProjects, setRefToken, useRefs } from "./ref-chip";
+import { DecideIn, DecisionAnswered, FromLabel, WorkingStrip, linkProjects, refreshRefs, setRefToken, useRefs } from "./ref-chip";
 import { BrowserPanel, useBrowser } from "./browser-panel";
 import { useReplyVoice } from "./use-reply-voice";
 import { useTalkMode } from "./use-talk-mode";
@@ -62,7 +63,11 @@ const PANEL_KEY = "aos.chat.panel";
 type Attachment = { key: string; name: string; kind: "image" | "video"; preview: string; status: "uploading" | "ready" | "error"; id?: string; path?: string };
 const ATTACH_NOTE = "(Open the attached files from the paths above with your tools, vision for images, before you answer.)";
 const ATTACH_RE = /^\[Attached (image|video) #([\w-]+): (.+)\]$/;
-const SLASH_COMMANDS = [{ cmd: "/new", what: "Start a fresh chat" }];
+const SLASH_COMMANDS = [
+  { cmd: "/thread", what: "Start a thread: type the task after it, it runs on its own and reports back" },
+  { cmd: "/new", what: "Open a blank thread to work in yourself" },
+  { cmd: "/main", what: "Back to Main" },
+];
 /** Learning Station messages note the page that was open: "[Reading: https://…]". */
 const READING_RE = /^\[Reading: (https?:\/\/\S+)\]$/;
 
@@ -102,11 +107,34 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   const viewThread = useRef<string | null>(null);
   const threadIdRef = useRef<string | null>(null);
   threadIdRef.current = threadId;
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; open?: string } | null>(null);
   const [approval, setApproval] = useState<Approval | null>(null);
   const runs = useRuns(token);
-  // A project task finishing sends a report to the lead chat: if that's the chat on screen, show it.
-  const projectDone = runs.runs.filter((r) => r.project && r.status !== "running").map((r) => r.thread_id + r.status).join();
+  /** Main: the coordinator chat. */
+  const [mainId, setMainId] = useState<string | null>(null);
+  const mainRef = useRef<string | null>(null);
+  mainRef.current = mainId;
+  /** Messages sent to this chat while it works: they run, in order, as soon as the turn ends. */
+  const [queued, setQueued] = useState<string[]>([]);
+  const queuedRef = useRef<string[]>([]);
+  queuedRef.current = queued;
+  const [forwarding, setForwarding] = useState<ForwardItem | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const rows = useRows(threads, runs.runs, mainId);
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  const onMain = !!mainId && threadId === mainId;
+  const here = threadId ? rows.find((r) => r.id === threadId) : undefined;
+  // Reports that reached Main since you last looked at it.
+  const [lookedTick, setLookedTick] = useState(0);
+  useEffect(() => { const on = () => setLookedTick((n) => n + 1); window.addEventListener("aos:looked", on); return () => window.removeEventListener("aos:looked", on); }, []);
+  const mainUnread = useMemo(() => {
+    if (!mainId) return 0;
+    const seen = lookedAt()[mainId] ?? 0;
+    return runs.runs.filter((r) => r.report_to === mainId && r.status !== "running" && (r.ended ?? 0) > seen).length;
+  }, [runs.runs, mainId, lookedTick]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A thread or project task finishing sends a report back (to Main, or the chat that started it): if that chat is on screen, show it.
+  const projectDone = runs.runs.filter((r) => r.status !== "running").map((r) => r.thread_id + r.status + (r.ended ?? 0)).join();
   const firstDone = useRef(true);
   useEffect(() => {
     if (firstDone.current) { firstDone.current = false; return; }
@@ -150,13 +178,19 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   const loadThreads = useCallback(async () => {
     try {
       const r = await fetch("/api/chat/threads?project=none", { headers: auth });
-      if (r.ok) setThreads(((await r.json()) as { threads: ChatSummary[] }).threads);
+      if (!r.ok) return;
+      const list = ((await r.json()) as { threads: ChatSummary[] }).threads;
+      setThreads(list);
+      const main = list.find((t) => t.main)?.id;
+      if (main) setMainId(main);
     } catch { /* list stays as is */ }
   }, [auth]);
 
   const openThread = useCallback(async (id: string | null, quiet = false) => {
-    // Switching chats while one is working: it keeps going on the server (see Tasks).
+    // Switching chats while one is working: it keeps going on the server (it shows as Working in the thread list).
     if (abort.current) detachRef.current();
+    setQueued([]);
+    setRenaming(null);
     viewThread.current = id;
     runWatch.thread = id; // the chat on screen: no heads-up for a reply you're looking at
     setError(null);
@@ -168,12 +202,15 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     if (!id) { setTurns([]); box.current?.focus(); return; }
     try {
       const r = await fetch(`/api/chat/threads/${id}`, { headers: auth });
-      if (r.status === 404 && quiet) { void openThreadRef.current(null); return; } // remembered chat was deleted
+      // The remembered chat was deleted: go to Main (or a blank thread until Main is known; its lookup opens it then).
+      if (r.status === 404 && quiet) { void openThreadRef.current(mainRef.current); return; }
       if (!r.ok) throw new Error(r.status === 404 ? "That chat no longer exists." : `load ${r.status}`);
       const t = (await r.json()) as ChatThread;
       if (viewThread.current !== id) return; // you clicked another chat meanwhile
       stick.current = true;
       setTurns(t.turns);
+      setQueued((t as ChatThread & { queued?: string[] }).queued ?? []);
+      markLooked(id, Math.max(Date.now(), t.updated));
       // Still working on the last message: catch up and follow it live.
       const last = t.turns[t.turns.length - 1];
       if (last?.role === "assistant" && last.status === "streaming") void attachRef.current(id);
@@ -197,10 +234,49 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   }, []);
 
   const removeThread = useCallback(async (id: string) => {
+    const t = threads.find((x) => x.id === id);
+    if (!window.confirm(`Delete “${t?.title ?? "this thread"}” for good? Put it away instead if you might want it later.`)) return;
     await fetch(`/api/chat/threads/${id}`, { method: "DELETE", headers: auth }).catch(() => {});
-    if (id === threadId) void openThread(null);
+    if (id === threadId) void openThread(mainRef.current);
+    void loadThreads();
+  }, [auth, threadId, threads, openThread, loadThreads]);
+
+  /** Put a thread away (or bring it back): it leaves the list but keeps everything. */
+  const resolveThread = useCallback(async (id: string, resolved: boolean) => {
+    await fetch(`/api/chat/threads/${id}`, { method: "PATCH", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ resolved }) }).catch(() => {});
+    if (resolved && id === threadId) { setNotice({ text: "Put away. Find it under Put away in the thread list." }); void openThread(mainRef.current); }
     void loadThreads();
   }, [auth, threadId, openThread, loadThreads]);
+
+  const renameThread = useCallback(async (id: string, title: string) => {
+    setRenaming(null);
+    if (!title.trim()) return;
+    await fetch(`/api/chat/threads/${id}`, { method: "PATCH", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ title }) }).catch(() => {});
+    void loadThreads();
+    void runs.refresh();
+  }, [auth, loadThreads]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** A thread from the list or a card: a project's chat opens in its project, any other right here. */
+  const openRow = useCallback((r: { id: string; project?: string }) => {
+    const p = r.project ?? runs.runs.find((x) => x.thread_id === r.id)?.project;
+    if (p) window.location.assign(`/projects?project=${encodeURIComponent(p)}&thread=${encodeURIComponent(r.id)}`);
+    else void openThread(r.id);
+  }, [runs.runs, openThread]);
+
+  // Thread cards and live chips link to /chat?thread=…: open those in place instead of reloading the page.
+  useEffect(() => {
+    const on = (e: MouseEvent) => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
+      const a = (e.target as HTMLElement).closest?.("a[href^='/chat?thread=']") as HTMLAnchorElement | null;
+      if (!a) return;
+      const id = new URL(a.href).searchParams.get("thread");
+      if (!id) return;
+      e.preventDefault();
+      void openThreadRef.current(id);
+    };
+    document.addEventListener("click", on);
+    return () => document.removeEventListener("click", on);
+  }, []);
 
   useEffect(() => {
     void loadThreads();
@@ -218,11 +294,18 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       here.searchParams.delete("q");
       window.history.replaceState(null, "", here);
       void sendRef.current(q);
-    } else {
-      // No thread in the URL: pick up the conversation the Brain view text box was in.
-      if (id) void openThread(id);
-      else { const last = getCurrentChat(); if (last) void openThread(last, true); }
+    } else if (id) void openThread(id);
+    else {
+      // No thread in the URL: the conversation the Brain view text box was in, else Main.
+      const last = getCurrentChat();
+      if (last) void openThread(last, true);
     }
+    void fetch("/api/chat/main", { headers: auth }).then(async (r) => {
+      if (!r.ok) return;
+      const { id: main } = (await r.json()) as { id: string };
+      setMainId(main);
+      if (!viewThread.current && !q && !new URL(window.location.href).searchParams.get("thread")) void openThreadRef.current(main);
+    }).catch(() => {});
     try {
       const s = JSON.parse(localStorage.getItem(PANEL_KEY) ?? "{}") as { w?: number; threads?: boolean };
       if (typeof s.w === "number") setPanelW(Math.min(70, Math.max(25, s.w)));
@@ -278,8 +361,29 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   const send = useCallback(async (raw: string) => {
     const typed = raw.trim();
     const files = attRef.current;
-    if (running) return;
     if (typed === "/new" || typed === "/clear") { setInput(""); void openThread(null); return; }
+    if (typed === "/main") { setInput(""); void openThread(mainRef.current); return; }
+    const spin = /^\/thread(?:\s+|$)([\s\S]*)$/.exec(typed);
+    if (spin) {
+      if (!spin[1].trim()) { setInput("/thread "); return; }
+      setInput("");
+      void startThread(spin[1].trim());
+      return;
+    }
+    // Busy here: it waits its turn and runs as soon as this one ends.
+    if (running) {
+      const id = viewThread.current;
+      if (!id || files.length) { setNotice({ text: `${agent} is mid-reply here. Send photos once it's done, or say /thread and the task to start it on its own.` }); return; }
+      setInput("");
+      try {
+        const r = await fetch("/api/chat", { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ text: typed, thread_id: id, queue: true }) });
+        const d = (await r.json().catch(() => ({}))) as { queued?: boolean; error?: string };
+        if (!r.ok || !d.queued) throw new Error(d.error ?? `chat ${r.status}`);
+        setQueued((q) => [...q, typed]);
+        void runs.refresh();
+      } catch (e) { setInput(typed); setError((e as Error).message); }
+      return;
+    }
     if (files.some((a) => a.status === "uploading")) { setError("One moment: a file is still uploading."); return; }
     const ready = files.filter((a) => a.status === "ready");
     if (!typed && !ready.length) return;
@@ -305,10 +409,31 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     await watchRun(ctl, () => fetch("/api/chat", {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
-      body: JSON.stringify({ text, thread_id: threadId ?? undefined, learn }),
+      // queue: if a turn started here meanwhile (a queued message, a decision), this waits its turn instead of bouncing.
+      body: JSON.stringify({ text, thread_id: threadId ?? undefined, learn, queue: !!threadId }),
       signal: ctl.signal,
     }));
-  }, [auth, running, threadId, openThread, beginVoice, learning, activeUrl]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [auth, running, threadId, openThread, beginVoice, learning, activeUrl, agent]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /**
+   * Start a thread: a chat of its own where the work runs while you keep
+   * talking here. It reports back to Main (or to the thread you're in).
+   */
+  const startThread = useCallback(async (task: string, title?: string) => {
+    askNotify();
+    setError(null);
+    try {
+      const r = await fetch("/api/chat/forward", {
+        method: "POST", headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({ text: "", note: task, title, from: viewThread.current ?? mainRef.current ?? undefined, target: { kind: "thread" } }),
+      });
+      const d = (await r.json().catch(() => ({}))) as { thread_id?: string; error?: string };
+      if (!r.ok || !d.thread_id) throw new Error(d.error ?? `thread ${r.status}`);
+      setNotice({ text: `Started a thread: “${title ?? (task.length > 60 ? `${task.slice(0, 57)}…` : task)}”. It reports back to Main when it's done or needs you.`, open: d.thread_id });
+      void loadThreads();
+      void runs.refresh();
+    } catch (e) { setError((e as Error).message); }
+  }, [auth, loadThreads]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
    * Follow a turn that runs on the server: read its events into the open chat.
@@ -319,6 +444,20 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     abort.current = ctl;
     try {
       const r = await open();
+      // It went in the queue: the chat was already busy. Show it waiting, and follow the turn that's running.
+      if (r.ok && (r.headers.get("content-type") ?? "").includes("application/json")) {
+        const d = (await r.json().catch(() => ({}))) as { queued?: boolean; thread_id?: string };
+        if (d.queued) {
+          setTurns((ts) => {
+            const user = ts[ts.length - 2];
+            if (user?.role === "user") setQueued((q) => [...q, user.content]);
+            return ts.slice(0, -2);
+          });
+          const id = d.thread_id ?? viewThread.current;
+          if (id) setTimeout(() => { if (viewThread.current === id && !abort.current) void attachRef.current(id); }, 50);
+          return;
+        }
+      }
       if (!r.ok || !r.body) {
         const d = (await r.json().catch(() => ({}))) as { error?: string };
         throw new Error(d.error ?? `chat ${r.status}`);
@@ -365,6 +504,18 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
           } else if (ev.type !== "start") {
             apply(ev);
             if (ev.type === "text") said += ev.text;
+            // Threads (and project handoffs) it started: the saved reply now links each card to its live thread.
+            if (ev.type === "done" && /```(thread|handoff)/.test(said)) {
+              const id = viewThread.current;
+              if (id) void fetch(`/api/chat/threads/${id}`, { headers: auth }).then(async (r) => {
+                if (!r.ok || viewThread.current !== id) return;
+                const t = (await r.json()) as ChatThread;
+                setTurns(t.turns);
+                void loadThreads();
+                void runs.refresh();
+                void refreshRefs(true);
+              }).catch(() => {});
+            }
             // "Play / put on / watch …": the video goes in the player beside the chat, where you can hear it.
             if (ev.type === "done" && /\b(play|put on|watch|show me)\b/i.test(lastAsk.current)) {
               const video = said.match(/https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?[^\s)\]"'<>]*v=|live\/|shorts\/)|youtu\.be\/)[\w-]{6,}[^\s)\]"'<>]*/)?.[0];
@@ -392,6 +543,11 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       if (abort.current === ctl) { abort.current = null; setRunning(false); setApproval(null); }
       void loadThreads();
       void runs.refresh();
+      // What you sent while it worked starts now on the server: follow it here.
+      const id = viewThread.current;
+      if (!ctl.detached && id && queuedRef.current.length && !ctl.signal.aborted) {
+        setTimeout(() => { if (viewThread.current === id && !abort.current) void openThreadRef.current(id); }, 900);
+      }
     }
   };
 
@@ -428,46 +584,29 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   const attachRef = useRef(attach);
   attachRef.current = attach;
 
-  /**
-   * Run in the background: start a new chat with this request and leave it
-   * to it. You stay where you are and can keep talking.
-   */
-  const sendBackground = useCallback(async (raw: string) => {
-    const text = raw.trim();
-    if (!text) return;
-    askNotify();
-    setInput("");
-    setError(null);
-    try {
-      const ctl = new AbortController();
-      const r = await fetch("/api/chat", {
-        method: "POST",
-        headers: { ...auth, "content-type": "application/json" },
-        body: JSON.stringify({ text, background: true }),
-        signal: ctl.signal,
-      });
-      if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error ?? `chat ${r.status}`);
-      ctl.abort(); // only needed to know it started
-      setNotice(`Started in the background: “${text.length > 60 ? `${text.slice(0, 57)}…` : text}”. Keep talking; you'll hear when it's done.`);
-      void loadThreads();
-      void runs.refresh();
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, [auth, loadThreads]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A choice on a decision card answers in the chat it's in (queued if the chat is mid-turn).
+  useEffect(() => {
+    const on = (e: globalThis.Event) => {
+      const d = (e as CustomEvent<{ text: string; thread: string | null }>).detail;
+      if (!d?.text) return;
+      if (!d.thread || d.thread === viewThread.current) { void sendRef.current(d.text); return; }
+      // A choice on a report in Main goes to the thread that asked; you stay where you are.
+      void fetch("/api/chat", {
+        method: "POST", headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({ text: d.text, thread_id: d.thread, queue: true, background: true }),
+      }).then(async (r) => {
+        if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error ?? `chat ${r.status}`);
+        void r.body?.cancel().catch(() => {});
+        setNotice({ text: `Sent your answer to “${rowsRef.current.find((x) => x.id === d.thread)?.title ?? "the thread"}”. It carries on from there.`, open: d.thread! });
+        void runs.refresh();
+      }).catch((err: Error) => setError(err.message));
+    };
+    window.addEventListener("aos:decide", on);
+    return () => window.removeEventListener("aos:decide", on);
+  }, [auth]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /** Keep the turn in this chat going as a background task, and open a fresh chat to keep talking. */
-  const moveToBackground = useCallback(() => {
-    const id = viewThread.current;
-    if (!id) return;
-    askNotify();
-    void fetch(`/api/chat/runs/${id}`, { method: "PATCH", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ background: true }) });
-    detach();
-    voice.stop();
-    setNotice("That keeps going in the background. You'll hear when it's done.");
-    void openThreadRef.current(null);
-    void runs.refresh();
-  }, [auth, detach, voice]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Looking at a chat marks what's in it as seen (Ready threads turn Done, Main's new-report count clears).
+  useEffect(() => { if (threadId && turns.length) markLooked(threadId); }, [threadId, turns.length]);
 
   // Talk mode: hands-free conversation. Speak, pause, and it sends; the reply is read aloud, then it listens again.
   const talk = useTalkMode({
@@ -644,6 +783,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   const pickSlash = (i: number) => {
     const it = slashItems[i];
     if (!it) return;
+    if (it.label === "/thread") { setInput("/thread "); box.current?.focus(); return; }
     if (!it.skill) { void send(it.label); return; }
     setInput(`Use your ${it.skill} skill to `);
     box.current?.focus();
@@ -656,13 +796,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") { e.preventDefault(); pickSlash(slashSel); return; }
       if (e.key === "Escape") { e.preventDefault(); setInput(""); return; }
     }
-    // Ctrl+Enter: run it as a background task and keep talking here.
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) { e.preventDefault(); void sendBackground(input); }
-    else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
-      if (running && input.trim()) setNotice(`${agent} is still on your last message here. Ctrl+Enter sends this as a background task, or click Background below to move that one aside.`);
-      else void send(input);
-    }
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(input); }
     else if (e.key === "ArrowUp" && !input && lastUser) { e.preventDefault(); setInput(lastUser); }
   };
 
@@ -711,41 +845,12 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     <div className="flex h-[calc(100dvh-3.5rem)] min-h-0 md:h-[calc(100dvh-3rem)]">
       {/* Threads */}
       {(showThreads || mobileList) && (
-        <aside aria-label="Chats" onClick={(e) => { if ((e.target as HTMLElement).closest("button")) setMobileList(false); }}
-          className={`${mobileList ? "fixed inset-0 z-40 flex bg-[hsl(var(--background))]" : "hidden"} w-full shrink-0 flex-col border-r border-[hsl(var(--border-default))] md:static md:z-auto md:w-60 md:bg-[hsl(var(--bg-surface))] ${showThreads ? "md:flex" : "md:hidden"}`}>
-          <div className="flex items-center gap-1 p-2">
-            <button type="button" onClick={() => void openThread(null)}
-              className="flex flex-1 items-center gap-2 rounded-md bg-[hsl(var(--accent-base))] px-2.5 py-1.5 text-xs font-medium text-white shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50">
-              <Plus className="h-3.5 w-3.5" /> New chat
-            </button>
-            <button type="button" onClick={() => { setShowThreads(false); setMobileList(false); }} title="Hide chats" aria-label="Hide chats"
-              className="rounded-md p-1.5 text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40"><PanelLeftClose className="h-4 w-4" /></button>
-          </div>
-          <TasksPanel runs={runs.runs} agent={agent} current={running ? threadId : null}
-            onOpen={(id) => {
-              // A project's chat opens in its project, with its own folder and memory.
-              const p = runs.runs.find((r) => r.thread_id === id)?.project;
-              if (p) window.location.assign(`/projects?project=${encodeURIComponent(p)}&thread=${encodeURIComponent(id)}`);
-              else void openThread(id);
-            }}
+        <aside aria-label="Threads" onClick={(e) => { if ((e.target as HTMLElement).closest("nav button, aside > div > button")) setMobileList(false); }}
+          className={`${mobileList ? "fixed inset-0 z-40 flex bg-[hsl(var(--background))]" : "hidden"} w-full shrink-0 flex-col border-r border-[hsl(var(--border-default))] md:static md:z-auto md:w-64 md:bg-[hsl(var(--bg-surface))] ${showThreads ? "md:flex" : "md:hidden"}`}>
+          <ThreadList rows={rows} current={threadId} mainId={mainId} mainUnread={mainUnread} agent={agent} mobile={mobileList}
+            onOpen={openRow} onNew={() => void openThread(null)} onHide={() => { setShowThreads(false); setMobileList(false); }}
+            onResolve={(id, r) => void resolveThread(id, r)} onDelete={(id) => void removeThread(id)}
             onStop={(id) => void fetch("/api/chat/stop", { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ thread_id: id }) }).then(() => runs.refresh())} />
-          <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-            {threads.length === 0 && <p className="px-2 py-3 text-xs text-[hsl(var(--fg-dim))]">Your chats show up here.</p>}
-            {threads.map((t) => (
-              <div key={t.id} className={`group flex items-center rounded-md ${t.id === threadId ? "bg-[hsl(var(--accent-base)/0.10)] text-[hsl(var(--fg-primary))]" : "text-[hsl(var(--fg-secondary))] hover:bg-[hsl(var(--bg-elevated))]"}`}>
-                <button type="button" onClick={() => void openThread(t.id)} title={t.title}
-                  className="min-w-0 flex-1 px-2.5 py-1.5 text-left">
-                  <span className="flex items-center gap-1.5 truncate text-xs">
-                    {runs.runs.some((r) => r.thread_id === t.id && r.status === "running") && <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[hsl(var(--accent-base))]" aria-label="Working" />}
-                    <span className="truncate">{t.title}</span>
-                  </span>
-                  <span className="block font-mono text-[10px] text-[hsl(var(--fg-dim))]">{ago(t.updated)}</span>
-                </button>
-                <button type="button" onClick={() => void removeThread(t.id)} title="Delete chat" aria-label={`Delete ${t.title}`}
-                  className="mr-1 rounded p-1 text-[hsl(var(--fg-dim))] opacity-0 hover:text-[hsl(var(--status-err))] group-hover:opacity-100 focus:opacity-100"><Trash2 className="h-3.5 w-3.5" /></button>
-              </div>
-            ))}
-          </nav>
         </aside>
       )}
 
@@ -764,19 +869,72 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
           <header className="flex h-10 shrink-0 items-center gap-2 border-b border-[hsl(var(--border-default))] px-3 text-xs">
             <button type="button" onClick={() => { setShowThreads(true); setMobileList(true); }} title="Show chats" aria-label="Show chats"
               className={`rounded-md p-1 text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 ${showThreads ? "md:hidden" : ""}`}><PanelLeftOpen className="h-4 w-4" /></button>
-            <span className="min-w-0 flex-1 truncate font-medium">
-              {threadId ? threads.find((t) => t.id === threadId)?.title ?? "Chat" : `New chat with ${agent}`}
-            </span>
+            {onMain ? (
+              <span className="flex min-w-0 flex-1 items-center gap-2">
+                <span className="font-semibold">Main</span>
+                <span className="hidden truncate text-[11px] text-[hsl(var(--fg-dim))] sm:inline">{agent} answers quick asks here and starts threads for real work</span>
+              </span>
+            ) : threadId && renaming !== null ? (
+              <form className="flex min-w-0 flex-1" onSubmit={(e) => { e.preventDefault(); void renameThread(threadId, renaming); }}>
+                <input autoFocus value={renaming} onChange={(e) => setRenaming(e.target.value)} onBlur={() => void renameThread(threadId, renaming)}
+                  onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setRenaming(null); } }} aria-label="Thread name" maxLength={70}
+                  className="min-w-0 flex-1 rounded-md border border-[hsl(var(--accent-base)/0.6)] bg-[hsl(var(--bg-page))] px-2 py-0.5 font-medium outline-none" />
+              </form>
+            ) : (
+              <span className="flex min-w-0 flex-1 items-center gap-2">
+                {mainId && (
+                  <button type="button" onClick={() => void openThread(mainId)} title="Back to Main"
+                    className="hidden shrink-0 items-center gap-1 rounded-md px-1 py-0.5 text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))] sm:flex">
+                    Main <ChevronRight className="h-3 w-3" />
+                  </button>
+                )}
+                {threadId ? (
+                  <button type="button" onClick={() => setRenaming(here?.title ?? threads.find((t) => t.id === threadId)?.title ?? "")} title="Rename this thread"
+                    className="min-w-0 truncate rounded px-0.5 text-left font-medium hover:bg-[hsl(var(--border-default))]/40">
+                    {here?.title ?? threads.find((t) => t.id === threadId)?.title ?? "Thread"}
+                  </button>
+                ) : <span className="truncate font-medium">New thread</span>}
+                {here && (
+                  <span className={`flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                    here.state === "needs_you" ? "bg-amber-400/15 text-amber-400" : here.state === "working" ? "bg-[hsl(var(--accent-base)/0.12)] text-[hsl(var(--accent-base))]"
+                      : here.state === "failed" ? "bg-[hsl(var(--status-err-dim))] text-[hsl(var(--status-err))]" : "bg-[hsl(var(--border-default))]/50 text-[hsl(var(--fg-dim))]"}`}>
+                    <StateIcon state={here.state} className="h-3 w-3" /> {stateLabel(here.state)}
+                  </span>
+                )}
+              </span>
+            )}
             {(() => {
-              const working = runs.runs.filter((r) => r.status === "running" && r.thread_id !== threadId).length;
-              return working > 0 && !showThreads ? (
-                <button type="button" onClick={() => setShowThreads(true)} title="Show what's running"
-                  className="flex items-center gap-1 rounded-md bg-[hsl(var(--accent-base)/0.10)] px-1.5 py-1 text-[11px] text-[hsl(var(--accent-base))]">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> {working} {working === 1 ? "task" : "tasks"} running
+              const needs = rows.filter((r) => !r.resolved && r.state === "needs_you" && r.id !== threadId).length;
+              const working = rows.filter((r) => r.state === "working" && r.id !== threadId).length;
+              return (needs || working) && !showThreads ? (
+                <button type="button" onClick={() => setShowThreads(true)} title="Show threads"
+                  className={`flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] ${needs ? "bg-amber-400/10 text-amber-400" : "bg-[hsl(var(--accent-base)/0.10)] text-[hsl(var(--accent-base))]"}`}>
+                  {needs ? <>{needs} need{needs === 1 ? "s" : ""} you</> : <><Loader2 className="h-3.5 w-3.5 animate-spin" /> {working} working</>}
                 </button>
               ) : null;
             })()}
-            <button type="button" onClick={() => void openThread(null)} title="New chat" aria-label="New chat"
+            {threadId && !onMain && (
+              <>
+                <button type="button" title="Forward this thread to a new thread, a project, or another thread" aria-label="Forward this thread"
+                  onClick={() => {
+                    const last = [...turns].reverse().find((t): t is AssistantTurn => t.role === "assistant" && !t.from);
+                    const firstAsk = turns.find((t): t is Extract<Turn, { role: "user" }> => t.role === "user")?.content ?? "";
+                    const reply = last ? last.parts.flatMap((p) => (p.kind === "text" ? [p.text] : [])).join("").trim() : "";
+                    setForwarding({ text: [`The thread “${here?.title ?? "this thread"}” was asked: ${firstAsk.slice(0, 1500)}`, reply && `Where it got to:\n${reply.slice(-6000)}`].filter(Boolean).join("\n\n"), from: threadId, label: "this thread" });
+                  }}
+                  className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
+                  <Forward className="h-4 w-4" /><span className="hidden text-[11px] lg:inline">Forward</span>
+                </button>
+                {here && !here.project && (
+                  <button type="button" onClick={() => void resolveThread(threadId, !here.resolved)} title={here.resolved ? "Bring this thread back to the list" : "Put this thread away. It keeps everything."}
+                    aria-label={here.resolved ? "Bring back" : "Put away"}
+                    className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
+                    {here.resolved ? <ArchiveRestore className="h-4 w-4" /> : <Archive className="h-4 w-4" />}
+                  </button>
+                )}
+              </>
+            )}
+            <button type="button" onClick={() => void openThread(null)} title="New thread" aria-label="New thread"
               className="rounded-md p-1 text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 disabled:opacity-50 md:hidden"><Plus className="h-4 w-4" /></button>
             <button type="button" onClick={() => { if (!talk.on && !voice.enabled) voice.toggle(); talk.toggle(); }} aria-pressed={talk.on}
               title={talk.on ? `Talk mode on: just speak to ${agent}. Click to stop (Alt+T).` : `Talk to ${agent} hands-free (Alt+T)`}
@@ -815,11 +973,16 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
             <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 py-6">
               {turns.length === 0 && (learning.on
                 ? <LearnEmpty agent={agent} onPick={(s) => void send(s)} onTopic={(t) => { learning.setTopic(t); browser.openUrl(t, "you"); }} />
-                : <Empty agent={agent} onPick={(s) => void send(s)} onLearn={() => enterLearn()} />)}
-              {turns.map((t, i) =>
-                t.role === "user"
-                  ? <UserBubble key={i} text={t.content} token={token} onLink={openLink} />
-                  : <AssistantBlock key={i} turn={t} live={running && i === turns.length - 1} agent={agent} onLink={openLink} onSpeak={voice.readAloud}
+                : <Empty agent={agent} main={onMain} onPick={(s) => void send(s)} onLearn={() => enterLearn()} />)}
+              {groupTurns(turns).map((g) =>
+                g.kind === "reports"
+                  ? <ReportStack key={g.at} reports={g.turns} agent={agent} live={(id) => rows.find((r) => r.id === id)} onLink={openLink} onOpen={(id, project) => openRow({ id, project })}
+                      onForward={(t) => setForwarding({ text: replyOf(t), from: threadId ?? undefined, label: "this report", title: t.from?.title })} />
+                  : g.turn.role === "user"
+                  ? <UserBubble key={g.at} text={g.turn.content} token={token} onLink={openLink} />
+                  : <AssistantBlock key={g.at} turn={g.turn} live={running && g.at === turns.length - 1} agent={agent} onLink={openLink} onSpeak={voice.readAloud}
+                      answered={(turns.slice(g.at + 1).find((x) => x.role === "user") as Extract<Turn, { role: "user" }> | undefined)?.content}
+                      onForward={(t) => setForwarding({ text: replyOf(t), from: threadId ?? undefined, label: "this reply" })}
                       onSave={learning.on ? (text) => learning.save(`Notes: ${noteTitle}`, text) : undefined} />,
               )}
               {error && <p className="rounded-md border border-[hsl(var(--status-err)/0.3)] bg-[hsl(var(--status-err-dim))] px-3 py-2 text-xs text-[hsl(var(--status-err))]">{error}</p>}
@@ -858,13 +1021,28 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
             {notice && (
               <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2 rounded-xl border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-page))] px-3 py-2 text-xs text-[hsl(var(--fg-secondary))] shadow-lg" role="status">
                 <Layers className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--accent-base))]" />
-                <span className="min-w-0 flex-1">{notice}</span>
+                <span className="min-w-0 flex-1">{notice.text}</span>
+                {notice.open && (
+                  <button type="button" onClick={() => { const id = notice.open!; setNotice(null); openRow({ id, project: runs.runs.find((r) => r.thread_id === id)?.project }); }}
+                    className="dense shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[hsl(var(--accent-base))] hover:bg-[hsl(var(--accent-base)/0.10)]">Open</button>
+                )}
                 <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss" className="dense rounded p-0.5 text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-primary))]"><X className="h-3 w-3" /></button>
               </div>
             )}
             {running && approval && <ApprovalCard approval={approval} agent={agent} onAnswer={(c) => void answer(c)} />}
             {!learning.on && <WorkingStrip />}
-            {running && <NowBar turn={turns[turns.length - 1]} agent={agent} onStop={() => { stop(); voice.stop(); }} onBackground={moveToBackground} />}
+            {running && <NowBar turn={turns[turns.length - 1]} agent={agent} onStop={() => { stop(); voice.stop(); }} />}
+            {queued.length > 0 && (
+              <div className="mx-auto mb-2 max-w-3xl space-y-1" aria-label="Waiting to send">
+                {queued.map((q, i) => (
+                  <div key={i} className="flex items-center gap-2 rounded-xl border border-dashed border-[hsl(var(--border-strong))] bg-[hsl(var(--bg-page))] px-3 py-1.5 text-xs">
+                    <Clock3 className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--fg-dim))]" />
+                    <span className="min-w-0 flex-1 truncate text-[hsl(var(--fg-secondary))]">{q}</span>
+                    <span className="shrink-0 font-mono text-[10px] text-[hsl(var(--fg-dim))]">{i === 0 ? "sends next" : `#${i + 1} in line`}</span>
+                  </div>
+                ))}
+              </div>
+            )}
             {!running && voice.speaking && (
               <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2.5 rounded-xl border border-[hsl(var(--accent-base)/0.35)] bg-[hsl(var(--bg-page))] px-3 py-2 text-xs shadow-lg" aria-live="polite">
                 <Volume2 className="h-3.5 w-3.5 shrink-0 animate-pulse text-[hsl(var(--accent-base))]" />
@@ -938,7 +1116,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
                 onKeyDown={onKeyDown}
                 rows={1}
                 autoFocus
-                placeholder={listening ? "Listening…" : running ? `${agent} is working. Esc to stop.` : `Message ${agent}`}
+                placeholder={listening ? "Listening…" : running ? `${agent} is working. Anything you send now goes next.` : onMain ? `Message ${agent}. Real work becomes its own thread.` : threadId ? "Reply in this thread" : `Start a thread with ${agent}`}
                 aria-label={`Message ${agent}`}
                 className="max-h-60 min-h-[36px] flex-1 resize-none bg-transparent px-2 py-2 text-sm outline-none placeholder:text-[hsl(var(--fg-dim))]"
               />
@@ -946,12 +1124,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
                 className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg hover:bg-[hsl(var(--border-default))]/40 ${listening ? "text-red-400" : "text-[hsl(var(--fg-dim))]"}`}>
                 <Mic className="h-4 w-4" />
               </button>
-              <button type="button" onClick={() => void sendBackground(input)} disabled={!input.trim()}
-                title={`Run in the background (Ctrl+Enter): ${agent} works on it in its own chat while you keep talking here`} aria-label="Run in the background"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))] disabled:opacity-40">
-                <Layers className="h-4 w-4" />
-              </button>
-              {running ? (
+              {running && !input.trim() ? (
                 <button type="button" onClick={stop} title="Stop (Esc)" aria-label="Stop"
                   className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[hsl(var(--fg-secondary))] text-[hsl(var(--background))]">
                   <Square className="h-3.5 w-3.5 fill-current" />
@@ -965,7 +1138,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               </div>
             </div>
             <p className="mx-auto mt-1.5 max-w-3xl px-1 text-[10px] text-[hsl(var(--fg-dim))]">
-              Enter to send · Ctrl+Enter runs it in the background · <span className="font-mono">/</span> picks a skill · paste or drop a photo · Esc stops a turn
+              Enter to send{running ? " (it goes next)" : ""} · <span className="font-mono">/thread</span> starts work on its own · <span className="font-mono">/</span> picks a skill · paste or drop a photo · Esc stops a turn
             </p>
           </form>
         </section>
@@ -983,20 +1156,30 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               } : undefined} agent={agent} onAgentOpen={(url) => {
                 const ask = `Open ${url} in your browser and tell me in a sentence or two what's on it.`;
                 browser.showScreen();
-                // Busy here: run it alongside as a background task so the current turn keeps going.
-                if (abort.current) void sendBackground(ask); else void sendRef.current(ask);
+                // Busy here: it waits its turn, right after the current reply.
+                void sendRef.current(ask);
               }} />
             </div>
           </>
         )}
       </div>
+      {forwarding && (
+        <ForwardDialog item={forwarding} rows={rows} token={token} agent={agent} onClose={() => setForwarding(null)}
+          onDone={(r) => {
+            setForwarding(null);
+            setNotice({ text: r.queued ? `Forwarded to ${r.where}. It picks it up as soon as it finishes what it's on.` : `Forwarded to ${r.where}. ${agent} is on it and reports back to Main.`, open: r.threadId });
+            void loadThreads();
+            void runs.refresh();
+          }} />
+      )}
     </div>
   );
 }
 
 // ---- pieces ------------------------------------------------------------------
 
-function Empty({ agent, onPick, onLearn }: { agent: string; onPick: (s: string) => void; onLearn: () => void }) {
+function Empty({ agent, main, onPick, onLearn }: { agent: string; main?: boolean; onPick: (s: string) => void; onLearn: () => void }) {
+  if (main) return <MainEmpty agent={agent} onPick={onPick} />;
   const picks: { icon: typeof Globe; title: string; prompt: string }[] = [
     { icon: CalendarCheck, title: "Plan my day", prompt: "What's on my plate today?" },
     { icon: Globe, title: "Check a page", prompt: "Pull up localhost:3000 and tell me what you see" },
@@ -1006,9 +1189,9 @@ function Empty({ agent, onPick, onLearn }: { agent: string; onPick: (s: string) 
   return (
     <div className="py-14 text-center">
       <AgentMark size="lg" />
-      <p className="mt-4 text-xl font-semibold tracking-tight">What are we working on?</p>
+      <p className="mt-4 text-xl font-semibold tracking-tight">A new thread</p>
       <p className="mx-auto mt-1.5 max-w-md text-sm text-[hsl(var(--fg-dim))]">
-        Every tool {agent} uses shows up as a step you can open. Pages it visits open in the browser panel.
+        Work with {agent} on one thing here. Every tool it uses shows up as a step you can open, and pages it visits open in the browser panel.
       </p>
       <div className="mx-auto mt-8 grid max-w-xl gap-2 text-left sm:grid-cols-2">
         {picks.map(({ icon: Icon, title, prompt }) => (
@@ -1032,6 +1215,155 @@ function Empty({ agent, onPick, onLearn }: { agent: string; onPick: (s: string) 
           <span className="block text-xs text-[hsl(var(--fg-dim))]">Browse the web side by side with {agent}. Ask about any page, get quizzed, keep notes.</span>
         </span>
       </button>
+    </div>
+  );
+}
+
+/** Main before anything's been said: what it's for, and a few ways in. */
+function MainEmpty({ agent, onPick }: { agent: string; onPick: (s: string) => void }) {
+  const picks: { icon: typeof Globe; title: string; prompt: string }[] = [
+    { icon: CalendarCheck, title: "Plan my day", prompt: "What's on my plate today?" },
+    { icon: Search, title: "Research, in parallel", prompt: "Research my top three competitors, one thread each, and tell me where we can win" },
+    { icon: Inbox, title: "Triage inbox", prompt: "Go through my inbox and tell me what needs a reply" },
+    { icon: Layers, title: "Where do things stand?", prompt: "How are my threads going? Lead with anything that needs me." },
+  ];
+  return (
+    <div className="py-12 text-center">
+      <AgentMark size="lg" />
+      <p className="mt-4 text-xl font-semibold tracking-tight">Main</p>
+      <p className="mx-auto mt-1.5 max-w-md text-sm text-[hsl(var(--fg-dim))]">
+        Talk to {agent} here like a chief of staff. Quick asks get answered right away. Real work becomes its own thread that runs in parallel and reports back here.
+      </p>
+      <ol className="mx-auto mt-6 grid max-w-xl gap-2 text-left text-xs text-[hsl(var(--fg-secondary))] sm:grid-cols-3">
+        {[
+          ["Ask", "Say what you need, as many things as you like."],
+          ["It splits the work", `${agent} starts a named thread for each real piece.`],
+          ["Threads report back", "Results and questions land here. Needs you comes first."],
+        ].map(([t, d], i) => (
+          <li key={t} className="rounded-xl border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] p-3">
+            <span className="font-mono text-[10px] text-[hsl(var(--accent-base))]">0{i + 1}</span>
+            <span className="mt-0.5 block font-medium text-[hsl(var(--fg-primary))]">{t}</span>
+            <span className="block text-[hsl(var(--fg-dim))]">{d}</span>
+          </li>
+        ))}
+      </ol>
+      <div className="mx-auto mt-4 grid max-w-xl gap-2 text-left sm:grid-cols-2">
+        {picks.map(({ icon: Icon, title, prompt }) => (
+          <button key={prompt} type="button" onClick={() => onPick(prompt)}
+            className="group flex items-start gap-3 rounded-xl border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] p-3 text-left transition-colors hover:border-[hsl(var(--accent-base)/0.4)] hover:bg-[hsl(var(--accent-base)/0.04)]">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[hsl(var(--bg-elevated))] text-[hsl(var(--fg-dim))] transition-colors group-hover:text-[hsl(var(--accent-base))]">
+              <Icon className="h-4 w-4" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-sm font-medium text-[hsl(var(--fg-primary))]">{title}</span>
+              <span className="block text-xs text-[hsl(var(--fg-dim))]">{prompt}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+type TurnGroup = { kind: "turn"; turn: Turn; at: number } | { kind: "reports"; turns: AssistantTurn[]; at: number };
+
+/** Reports from threads that land back to back read as one status update. */
+function groupTurns(turns: Turn[]): TurnGroup[] {
+  const out: TurnGroup[] = [];
+  turns.forEach((t, i) => {
+    const last = out[out.length - 1];
+    if (t.role === "assistant" && t.from) {
+      if (last?.kind === "reports") last.turns.push(t);
+      else out.push({ kind: "reports", turns: [t], at: i });
+    } else out.push({ kind: "turn", turn: t, at: i });
+  });
+  return out;
+}
+
+const replyOf = (t: AssistantTurn) => t.parts.flatMap((p) => (p.kind === "text" ? [p.text] : [])).join("").trim();
+
+/**
+ * Threads reporting back to Main. Several at once read as one status post,
+ * with what needs you first; each opens its thread, and long ones fold.
+ */
+function ReportStack({ reports, agent, live, onLink, onOpen, onForward }: {
+  reports: AssistantTurn[]; agent: string; onLink: (u: string) => void;
+  /** Where each thread stands now: a report that asked something may have been answered since. */
+  live: (id: string) => Row | undefined;
+  onOpen: (id: string, project?: string) => void; onForward: (t: AssistantTurn) => void;
+}) {
+  const stateOf = (t: AssistantTurn) => reportState(t, t.from ? live(t.from.thread) : undefined).state;
+  const rank = (t: AssistantTurn) => ({ needs_you: 0, failed: 1, working: 2 } as Record<string, number>)[stateOf(t)] ?? 3;
+  const sorted = [...reports].sort((a, b) => rank(a) - rank(b) || a.at - b.at);
+  const needs = reports.filter((t) => stateOf(t) === "needs_you").length;
+  const failed = reports.filter((t) => stateOf(t) === "failed").length;
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center gap-2">
+        <AgentMark />
+        <span className="text-xs font-medium text-[hsl(var(--fg-secondary))]">{agent}</span>
+        <span className="text-[11px] text-[hsl(var(--fg-dim))]">
+          {reports.length === 1 ? "· a thread reported back" : `· ${reports.length} threads reported back${needs ? `, ${needs} need${needs === 1 ? "s" : ""} you` : ""}${failed ? `, ${failed} didn't finish` : ""}`}
+        </span>
+      </div>
+      <div className="overflow-hidden rounded-xl border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))]">
+        {sorted.map((t, i) => <ReportRow key={`${t.from?.thread}-${t.at}`} t={t} now={t.from ? live(t.from.thread) : undefined} first={i === 0} onLink={onLink} onOpen={onOpen} onForward={onForward} />)}
+      </div>
+    </div>
+  );
+}
+
+/** Where a report stands: one that asked something may have been answered since, and its thread moved on. */
+function reportState(t: AssistantTurn, now?: Row): { movedOn: boolean; state: Row["state"] } {
+  const f = t.from;
+  const movedOn = !!f?.asks && !!now && now.state !== "needs_you" && now.updated > t.at + 1000;
+  const state: Row["state"] = movedOn ? now!.state : f?.asks ? "needs_you" : t.status === "error" ? "failed" : "done";
+  return { movedOn, state };
+}
+
+function ReportRow({ t, now, first, onLink, onOpen, onForward }: {
+  t: AssistantTurn; now?: Row; first: boolean; onLink: (u: string) => void; onOpen: (id: string, project?: string) => void; onForward: (t: AssistantTurn) => void;
+}) {
+  const text = replyOf(t);
+  const long = text.length > 420;
+  const [open, setOpen] = useState(!long || !!t.from?.asks);
+  const { projects } = useRefs();
+  const f = t.from!;
+  const project = f.project ? projects.find((p) => p.id === f.project) : undefined;
+  const { movedOn, state } = reportState(t, now);
+  return (
+    <div className={`${first ? "" : "border-t border-[hsl(var(--border-default))]"} ${state === "needs_you" ? "bg-amber-400/[0.04]" : ""}`}>
+      <div className="flex items-center gap-2 px-3 pt-2.5">
+        <StateIcon state={state} />
+        <button type="button" onClick={() => onOpen(f.thread, f.project)} className="min-w-0 truncate text-left text-[13px] font-semibold text-[hsl(var(--fg-primary))] hover:underline">
+          {f.title}
+        </button>
+        {project && <span className="shrink-0 truncate text-[10px] text-[hsl(var(--fg-dim))]">in {project.name}</span>}
+        <span className={`shrink-0 rounded-full px-1.5 py-px text-[9.5px] font-medium ${state === "needs_you" ? "bg-amber-400/15 text-amber-400" : state === "failed" ? "bg-[hsl(var(--status-err-dim))] text-[hsl(var(--status-err))]" : state === "working" ? "bg-[hsl(var(--accent-base)/0.12)] text-[hsl(var(--accent-base))]" : "bg-[hsl(var(--status-ok)/0.12)] text-[hsl(var(--status-ok))]"}`}>
+          {stateLabel(state)}
+        </span>
+        <span className="ml-auto flex shrink-0 items-center gap-0.5">
+          <button type="button" onClick={() => onForward(t)} title="Forward this report" aria-label="Forward this report"
+            className="rounded p-1 text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]"><Forward className="h-3.5 w-3.5" /></button>
+          <button type="button" onClick={() => onOpen(f.thread, f.project)}
+            className="dense flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[hsl(var(--accent-base))] hover:bg-[hsl(var(--accent-base)/0.10)]">
+            {state === "needs_you" ? "Reply in thread" : "Open thread"} <ChevronRight className="h-3 w-3" />
+          </button>
+        </span>
+      </div>
+      <div className="px-3 pb-2.5 pl-9 pt-1">
+        {text ? (
+          <div className={open ? "" : "relative max-h-24 overflow-hidden"}>
+            <DecideIn.Provider value={f.thread}><DecisionAnswered.Provider value={movedOn ? "__thread" : null}><Markdown text={text} onLink={onLink} /></DecisionAnswered.Provider></DecideIn.Provider>
+            {!open && <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-[hsl(var(--bg-surface))] to-transparent" />}
+          </div>
+        ) : <p className="text-xs text-[hsl(var(--fg-dim))]">{t.error ?? "No summary came back."}</p>}
+        {long && (
+          <button type="button" onClick={() => setOpen((o) => !o)} className="mt-1 text-[11px] text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-primary))]">
+            {open ? "Show less" : "Show the whole report"}
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -1086,8 +1418,12 @@ export function UserBubble({ text, token, onLink }: { text: string; token: strin
   );
 }
 
-export function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave }: {
+export function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave, onForward, answered }: {
   turn: AssistantTurn; live: boolean; agent: string; onLink: (u: string) => void; onSpeak?: (text: string) => void;
+  /** What you said next, so a decision card in this reply shows how you answered. */
+  answered?: string;
+  /** Send this reply on: to a new thread, a project, or another thread. */
+  onForward?: (turn: AssistantTurn) => void;
   /** Learning Station: keep this reply as a note in Memory. */
   onSave?: (text: string) => Promise<void>;
 }) {
@@ -1116,7 +1452,7 @@ export function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave }: {
       {plan && <PlanCard plan={plan} live={streaming} work={work} onLink={onLink} />}
       {groups.map((g) =>
         g.kind === "text"
-          ? <Markdown key={g.at} text={linkProjects(g.text, projects)} onLink={onLink} />
+          ? <DecisionAnswered.Provider key={g.at} value={answered ?? null}><Markdown text={linkProjects(g.text, projects)} onLink={onLink} /></DecisionAnswered.Provider>
           : (
             // A run of back-to-back tool calls reads as one list instead of a stack of cards.
             <StepGroup key={g.at} steps={g.steps} live={live} streaming={streaming} onLink={onLink} />
@@ -1129,12 +1465,18 @@ export function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave }: {
         </p>
       )}
       {streaming && lastIsText && <span aria-hidden className="h-3 w-1.5 animate-pulse bg-[hsl(var(--accent-base))]" />}
-      {!streaming && lastIsText && (onSpeak || onSave) && (
+      {!streaming && lastIsText && (onSpeak || onSave || onForward) && (
         <div className="flex items-center gap-1">
           {onSpeak && (
             <button type="button" onClick={() => onSpeak(turn.parts.flatMap((p) => (p.kind === "text" ? [p.text] : [])).join("\n\n"))}
               className="dense flex w-fit items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
               <Volume2 className="h-3 w-3" /> Read aloud
+            </button>
+          )}
+          {onForward && (
+            <button type="button" onClick={() => onForward(turn)} title="Forward this reply to a new thread, a project, or another thread"
+              className="dense flex w-fit items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
+              <Forward className="h-3 w-3" /> Forward
             </button>
           )}
           {onSave && (
@@ -1266,7 +1608,7 @@ function ApprovalCard({ approval, agent, onAnswer }: { approval: Approval; agent
 }
 
 /** Pinned above the text box while a turn runs: where the assistant is in its plan, and what it is doing right now. */
-function NowBar({ turn, agent, onStop, onBackground }: { turn?: Turn; agent: string; onStop: () => void; onBackground: () => void }) {
+function NowBar({ turn, agent, onStop }: { turn?: Turn; agent: string; onStop: () => void }) {
   if (!turn || turn.role !== "assistant") return null;
   const steps = turn.parts.flatMap((p) => (p.kind === "step" ? [p.step] : []));
   const plan = planFrom(steps);
@@ -1293,10 +1635,6 @@ function NowBar({ turn, agent, onStop, onBackground }: { turn?: Turn; agent: str
           <span className="block h-full rounded-full bg-[hsl(var(--accent-base))] transition-all" style={{ width: `${(prog.done / prog.total) * 100}%` }} />
         </span>
       )}
-      <button type="button" onClick={onBackground} title={`${agent} keeps going on this while you talk in a new chat. You'll hear when it's done.`}
-        className="dense flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[hsl(var(--fg-secondary))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
-        <Layers className="h-3 w-3" /> Background
-      </button>
       <button type="button" onClick={onStop} className="dense shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
         Stop <kbd className="font-mono text-[10px]">Esc</kbd>
       </button>

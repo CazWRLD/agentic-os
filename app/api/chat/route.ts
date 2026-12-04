@@ -8,7 +8,10 @@ import { startTurn, streamRun } from "@/lib/chat-runs";
 export const dynamic = "force-dynamic";
 
 /**
- * POST /api/chat  { text, thread_id?, background?, learn?, project? }
+ * POST /api/chat  { text, thread_id?, learn?, project?, queue? }
+ *
+ * `queue`: the chat is mid-turn, so run this as soon as that turn ends. The
+ * answer is then JSON { queued: true, thread_id, position } instead of a stream.
  *
  * `project` starts a new chat inside that project (lib/projects.ts): its turns
  * carry the project's brief, working folder and memory.
@@ -28,7 +31,7 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(req: NextRequest) {
   if (!validateToken(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  const body = (await req.json().catch(() => ({}))) as { text?: string; thread_id?: string; background?: boolean; learn?: { url?: string; at?: number }; project?: string; from?: "projects" };
+  const body = (await req.json().catch(() => ({}))) as { text?: string; thread_id?: string; background?: boolean; learn?: { url?: string; at?: number }; project?: string; from?: "projects"; queue?: boolean };
   const text = body.text?.trim();
   if (!text) return NextResponse.json({ error: "empty" }, { status: 400 });
   const learning = body.learn ? await learningContext(body.learn.url, typeof body.learn.at === "number" ? body.learn.at : undefined) : "";
@@ -38,6 +41,7 @@ export async function POST(req: NextRequest) {
     text,
     threadId: body.thread_id,
     background: body.background,
+    queue: body.queue,
     project: typeof body.project === "string" ? body.project : undefined,
     instructions:
       (body.from === "projects"
@@ -53,8 +57,8 @@ export async function POST(req: NextRequest) {
       "with one plain-language item per part (under ten words each, no jargon). Work through the items one at a time: set an item " +
       "in_progress before you start it and completed as soon as it is done, so the checklist ticks off as you go. " +
       "Skip the plan only for a quick question or a single action. " +
-      "You can work on several chats at once: the user may start a task, leave it running in the background, and keep talking to you in another chat. " +
-      "Your work keeps going when they leave the page. " +
+      "You work in several chats at once: Main, where the user talks to you as their coordinator, and threads, each doing one piece of work on its own. " +
+      "Your work keeps going when they leave the page, and they can send more messages while you work (they run right after the current turn). " +
       "When you use your own browser, the user watches it live in the panel beside the chat, so browse with purpose: " +
       "go straight to the most specific address (a search results URL such as https://www.youtube.com/results?search_query=… " +
       "or https://duckduckgo.com/?q=…, or the exact page) instead of clicking through home pages, and do each page in as few browser calls as you can. " +
@@ -67,6 +71,7 @@ export async function POST(req: NextRequest) {
       learning,
   });
   if (!started.ok) return NextResponse.json({ error: started.error }, { status: started.status });
+  if (started.queued) return NextResponse.json({ queued: true, thread_id: started.threadId, position: started.position });
   return streamRun(req.signal, started.live);
 }
 

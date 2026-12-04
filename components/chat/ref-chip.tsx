@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AlertCircle, ArrowUpRight, CheckCircle2, FolderKanban, Loader2, MessageSquare } from "lucide-react";
 import type { RunSummary } from "@/lib/run-watch";
 
@@ -14,11 +14,12 @@ import type { RunSummary } from "@/lib/run-watch";
  */
 
 type ProjectRef = { id: string; name: string; hue: number; brief: string; folder: string; chats: number; last_active: number };
-type Snapshot = { projects: ProjectRef[]; runs: RunSummary[]; at: number };
+type ThreadRef = { id: string; title: string; state: "needs_you" | "done" | "failed" | "stopped" | "new"; preview?: string; updated: number };
+type Snapshot = { projects: ProjectRef[]; runs: RunSummary[]; threads: ThreadRef[]; at: number };
 
 // One shared copy of projects and runs for every chip on the page.
 const store: { token: string | null; snap: Snapshot; listeners: Set<() => void>; loading: Promise<void> | null } = {
-  token: null, snap: { projects: [], runs: [], at: 0 }, listeners: new Set(), loading: null,
+  token: null, snap: { projects: [], runs: [], threads: [], at: 0 }, listeners: new Set(), loading: null,
 };
 
 /** The page's API token (the Chat and Projects pages set it). */
@@ -36,8 +37,9 @@ export function refreshRefs(force = false): Promise<void> {
   store.loading = Promise.all([
     fetch("/api/projects", { headers: auth, cache: "no-store" }).then((r) => (r.ok ? r.json() : { projects: [] })).catch(() => ({ projects: [] })),
     fetch("/api/chat/runs", { headers: auth, cache: "no-store" }).then((r) => (r.ok ? r.json() : { runs: [] })).catch(() => ({ runs: [] })),
-  ]).then(([p, r]) => {
-    store.snap = { projects: (p as { projects: ProjectRef[] }).projects ?? [], runs: (r as { runs: RunSummary[] }).runs ?? [], at: Date.now() };
+    fetch("/api/chat/threads?project=none", { headers: auth, cache: "no-store" }).then((r) => (r.ok ? r.json() : { threads: [] })).catch(() => ({ threads: [] })),
+  ]).then(([p, r, t]) => {
+    store.snap = { projects: (p as { projects: ProjectRef[] }).projects ?? [], runs: (r as { runs: RunSummary[] }).runs ?? [], threads: (t as { threads: ThreadRef[] }).threads ?? [], at: Date.now() };
     store.listeners.forEach((fn) => fn());
   }).finally(() => { store.loading = null; });
   return store.loading;
@@ -187,22 +189,22 @@ export function RefChip({ href, children, plain }: { href: string; children: Rea
 }
 
 /** The label over a report a project chat sent to the lead chat: ⤷ Project · chat title, with the live card on hover. */
-export function FromLabel({ from }: { from: { project: string; thread: string; title: string; asks?: boolean } }) {
+export function FromLabel({ from }: { from: { project?: string; thread: string; title: string; asks?: boolean } }) {
   const { projects } = useRefs();
-  const name = projects.find((p) => p.id === from.project)?.name;
+  const name = from.project ? projects.find((p) => p.id === from.project)?.name : undefined;
   return (
     <div className="-mb-1 flex min-w-0 items-center gap-1 text-[hsl(var(--fg-dim))]">
       <svg aria-hidden viewBox="0 0 16 12" className="h-3 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
         <path d="M2 11 C2 5 4 3 10 3" /><path d="M8 1 L10.5 3 L8 5" />
       </svg>
       <RefChip href={`chat:${from.thread}`} plain>{name ? `${name} · ${from.title}` : from.title}</RefChip>
-      {from.asks && <span className="shrink-0 rounded-full bg-amber-400/15 px-1.5 py-px text-[10px] font-medium text-amber-400">Waiting on you</span>}
+      {from.asks && <span className="shrink-0 rounded-full bg-amber-400/15 px-1.5 py-px text-[10px] font-medium text-amber-400">Needs you</span>}
     </div>
   );
 }
 
 function fieldOf(body: string, k: string): string | undefined {
-  return new RegExp(`^\s*${k}\s*:\s*(.+)$`, "mi").exec(body)?.[1]?.trim();
+  return new RegExp(`^\\s*${k}\\s*:\\s*(.+)$`, "mi").exec(body)?.[1]?.trim();
 }
 
 /** A ```handoff block: the task the assistant gave a project, with live status once it's started. */
@@ -250,6 +252,141 @@ export function WorkingStrip() {
         );
       })}
       {working.length > 4 && <span>+{working.length - 4} more</span>}
+    </div>
+  );
+}
+
+/**
+ * A ```thread block: a thread the assistant started from Main (or sent more
+ * work to), shown live: its name, where it stands, and a way in.
+ */
+export function ThreadCard({ body }: { body: string }) {
+  const { runs, threads } = useRefs();
+  const chat = fieldOf(body, "chat");
+  const to = fieldOf(body, "to");
+  const title = fieldOf(body, "title");
+  const task = body.replace(/^\s*(title|to|chat)\s*:.*$/gim, "").replace(/^\s*task\s*:\s*/im, "").trim();
+  const run = chat ? runs.find((r) => r.thread_id === chat) : undefined;
+  useEffect(() => {
+    if (!chat) return;
+    const t = setInterval(() => void refreshRefs(), 4000);
+    return () => clearInterval(t);
+  }, [chat]);
+  const saved = chat ? threads.find((t) => t.id === chat) : undefined;
+  const state = !chat ? "starting" : !run ? (saved ? ({ needs_you: "needs", done: "done", failed: "failed", stopped: "stopped", new: "idle" } as const)[saved.state] : "idle") : run.status === "running" ? (run.approval ? "needs" : "working") : run.status === "done" ? (run.asks ? "needs" : "done") : run.status === "stopped" ? "stopped" : "failed";
+  const label = { starting: "Starting", idle: "Thread", working: "Working", needs: "Needs you", done: "Done", stopped: "Stopped", failed: "Didn't finish" }[state];
+  const tone = state === "working" || state === "starting" ? "text-[hsl(var(--accent-base))]" : state === "needs" ? "text-amber-400" : state === "done" ? "text-[hsl(var(--status-ok))]" : state === "failed" ? "text-[hsl(var(--status-err))]" : "text-[hsl(var(--fg-dim))]";
+  const href = chat ? `/chat?thread=${encodeURIComponent(chat)}` : undefined;
+  return (
+    <div className="group/thread relative overflow-hidden rounded-xl border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] text-xs transition-colors hover:border-[hsl(var(--accent-base)/0.45)]">
+      <div className="flex items-start gap-2.5 px-3 py-2.5">
+        <span className={`mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-md bg-[hsl(var(--bg-elevated))] ${tone}`}>
+          {state === "working" || state === "starting" ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            : state === "done" ? <CheckCircle2 className="h-3.5 w-3.5" />
+            : state === "needs" || state === "failed" ? <AlertCircle className="h-3.5 w-3.5" />
+            : <MessageSquare className="h-3.5 w-3.5" />}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="flex min-w-0 items-center gap-2">
+            {href
+              ? <a href={href} className="min-h-0 truncate text-[13px] font-semibold text-[hsl(var(--fg-primary))] no-underline hover:underline">{title ?? "New thread"}</a>
+              : <span className="truncate text-[13px] font-semibold text-[hsl(var(--fg-primary))]">{title ?? "New thread"}</span>}
+            <span className={`shrink-0 rounded-full bg-[hsl(var(--bg-elevated))] px-1.5 py-px text-[10px] font-medium ${tone}`}>{to ? `Follow-up · ${label}` : label}</span>
+          </p>
+          <p className="mt-0.5 truncate text-[hsl(var(--fg-dim))]">
+            {run?.status === "running"
+              ? <>{run.plan ? `Step ${Math.min(run.plan.done + 1, run.plan.total)} of ${run.plan.total} · ` : ""}{run.doing ?? "Working"}</>
+              : run?.preview ?? saved?.preview ?? task}
+          </p>
+          {run?.status === "running" && run.plan && (
+            <span className="mt-1.5 block h-0.5 overflow-hidden rounded-full bg-[hsl(var(--border-default))]">
+              <span className="block h-full rounded-full bg-[hsl(var(--accent-base))] transition-all duration-500" style={{ width: `${(run.plan.done / Math.max(1, run.plan.total)) * 100}%` }} />
+            </span>
+          )}
+        </div>
+        {href && (
+          <a href={href} aria-label={`Open ${title ?? "thread"}`}
+            className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-[hsl(var(--fg-secondary))] no-underline hover:bg-[hsl(var(--border-default))]/50 hover:text-[hsl(var(--fg-primary))]">
+            Open <ArrowUpRight className="h-3 w-3" />
+          </a>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A ```decision block: a choice the assistant needs from you, as buttons, with
+ * its recommendation marked. A click answers in the chat it came from.
+ */
+/** The thread a decision card answers in, when it's shown somewhere else (a report in Main). */
+export const DecideIn = createContext<string | null>(null);
+
+/** What you said next in the chat, when a decision card's reply wasn't the last word. */
+export const DecisionAnswered = createContext<string | null>(null);
+
+const PICKS = "aos.decisions";
+function rememberedPick(key: string): string | null {
+  try { return (JSON.parse(localStorage.getItem(PICKS) ?? "{}") as Record<string, string>)[key] ?? null; } catch { return null; }
+}
+function rememberPick(key: string, pick: string) {
+  try {
+    const all = Object.entries(JSON.parse(localStorage.getItem(PICKS) ?? "{}") as Record<string, string>).slice(-200);
+    localStorage.setItem(PICKS, JSON.stringify(Object.fromEntries([...all, [key, pick]])));
+  } catch { /* storage full or off: the card just forgets */ }
+}
+
+export function DecisionCard({ body }: { body: string }) {
+  const thread = useContext(DecideIn);
+  const question = fieldOf(body, "question") ?? "Your call";
+  const options = body.split("\n").map((l) => /^\s*[-*]\s+(.+)$/.exec(l)?.[1]?.trim()).filter((x): x is string => !!x).slice(0, 5)
+    .map((o) => ({ text: o.replace(/\s*\((recommended|my pick|recommend)\)\s*$/i, "").trim(), rec: /\((recommended|my pick|recommend)\)\s*$/i.test(o) }));
+  // Answered already (a later message in the chat): show which way it went.
+  const later = useContext(DecisionAnswered);
+  // A pick made on this card is remembered, so it still shows after the card re-renders or the page reloads.
+  const key = `${thread ?? ""}|${question}|${options.map((o) => o.text).join("|")}`;
+  const remembered = rememberedPick(key);
+  const answeredWith = later && later !== "__thread" ? options.find((o) => later.toLowerCase().includes(o.text.toLowerCase()))?.text ?? "__other" : later ? remembered ?? "__other" : remembered;
+  const [pickedNow, setPicked] = useState<string | null>(null);
+  const picked = pickedNow ?? answeredWith;
+  const [other, setOther] = useState<string | null>(null);
+  const choose = (text: string) => {
+    if (picked) return;
+    setPicked(text);
+    rememberPick(key, options.some((o) => o.text === text) ? text : "__other");
+    window.dispatchEvent(new CustomEvent("aos:decide", { detail: { text: `${question.replace(/\?*$/, "?")} ${text}`, thread } }));
+  };
+  return (
+    <div className="rounded-xl border border-amber-400/40 bg-[hsl(var(--bg-surface))] p-3 text-xs" role="group" aria-label={question}>
+      <p className="mb-2 flex items-start gap-2 text-[13px] font-medium text-[hsl(var(--fg-primary))]">
+        <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-md bg-amber-400/15 text-amber-400"><AlertCircle className="h-3 w-3" /></span>
+        {question}
+      </p>
+      <div className="flex flex-col gap-1.5">
+        {options.map((o) => (
+          <button key={o.text} type="button" onClick={() => choose(o.text)} disabled={!!picked}
+            className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors disabled:cursor-default ${picked === o.text
+              ? "border-[hsl(var(--accent-base))] bg-[hsl(var(--accent-base)/0.12)] text-[hsl(var(--fg-primary))]"
+              : picked ? "border-[hsl(var(--border-default))] opacity-50"
+              : o.rec ? "border-[hsl(var(--accent-base)/0.5)] hover:bg-[hsl(var(--accent-base)/0.08)]" : "border-[hsl(var(--border-default))] hover:bg-[hsl(var(--bg-elevated))]"}`}>
+            {picked === o.text ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--accent-base))]" /> : <span className="h-3.5 w-3.5 shrink-0 rounded-full border border-[hsl(var(--border-strong))]" />}
+            <span className="min-w-0 flex-1 text-[hsl(var(--fg-primary))]">{o.text}</span>
+            {o.rec && <span className="shrink-0 rounded-full bg-[hsl(var(--accent-base)/0.15)] px-1.5 py-px text-[9.5px] font-medium text-[hsl(var(--accent-base))]">Recommended</span>}
+          </button>
+        ))}
+        {picked === "__other" && later && (
+          <p className="truncate px-1 text-[11px] text-[hsl(var(--fg-dim))]">{later === "__thread" ? "Answered in the thread." : <>You answered: “{later.replace(/\s+/g, " ").slice(0, 120)}”</>}</p>
+        )}
+        {!picked && (other === null
+          ? <button type="button" onClick={() => setOther("")} className="self-start rounded-md px-1.5 py-0.5 text-[11px] text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-primary))]">Something else…</button>
+          : (
+            <form onSubmit={(e) => { e.preventDefault(); if (other.trim()) choose(other.trim()); }} className="flex gap-1.5">
+              <input autoFocus value={other} onChange={(e) => setOther(e.target.value)} placeholder="Say what you want instead"
+                className="min-w-0 flex-1 rounded-lg border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-page))] px-2.5 py-1.5 outline-none focus:border-[hsl(var(--accent-base)/0.6)]" />
+              <button type="submit" className="rounded-lg bg-[hsl(var(--accent-base))] px-2.5 text-[11px] font-medium text-white">Send</button>
+            </form>
+          ))}
+      </div>
     </div>
   );
 }

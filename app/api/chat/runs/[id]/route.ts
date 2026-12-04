@@ -13,7 +13,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   const { id } = await params;
   const live = activeRun(id);
   if (!live) return NextResponse.json({ error: "not running" }, { status: 404 });
-  setBackground(id, false);
+  // Watching a thread doesn't change whether its turn reports back to Main: you may only be glancing at it.
   return streamRun(req.signal, live);
 }
 
