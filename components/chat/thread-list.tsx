@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
-  AlertCircle, Archive, ArchiveRestore, CheckCircle2, ChevronRight, CircleDot, FolderKanban, Hand, Loader2, Orbit, PanelLeftClose, Plus, Search, Sparkles, Square, Trash2, X,
+  AlertCircle, ArchiveRestore, CheckCircle2, ChevronRight, CircleDot, FolderKanban, Hand, Loader2, Orbit, PanelLeftClose, Plus, Search, Sparkles, Square, Trash2, X,
 } from "lucide-react";
 import type { ChatSummary } from "@/lib/chats";
 import { lookedAt, type RunSummary } from "@/lib/run-watch";
@@ -10,8 +10,8 @@ import { lookedAt, type RunSummary } from "@/lib/run-watch";
 /**
  * The left rail of the Chat page: Main on top (where you talk to the assistant
  * as your coordinator), then every thread grouped by where it stands, the way
- * a team lead reads a board: what needs you first, then what's working, what
- * just finished, what broke, and what's done.
+ * a team lead reads a board: Working (what needs you first, then what's
+ * running), Idle (finished, stopped or broken, not yet resolved) and Resolved.
  */
 
 export type Row = {
@@ -29,13 +29,19 @@ export type Row = {
   queued?: number;
 };
 
-const GROUPS: { key: Row["state"][]; label: string; tone: string }[] = [
-  { key: ["needs_you"], label: "Needs you", tone: "text-amber-400" },
-  { key: ["working"], label: "Working", tone: "text-[hsl(var(--accent-base))]" },
-  { key: ["ready"], label: "Ready for you", tone: "text-[hsl(var(--status-ok))]" },
-  { key: ["failed"], label: "Didn't finish", tone: "text-[hsl(var(--status-err))]" },
-  { key: ["done", "stopped", "new"], label: "Done", tone: "text-[hsl(var(--fg-dim))]" },
+/**
+ * The three dividers in the list. Threads waiting on you sit at the top of
+ * Working (with the hand icon); finished, stopped and failed ones are Idle
+ * until you resolve them.
+ */
+type GroupKey = "working" | "idle" | "resolved";
+const GROUPS: { key: GroupKey; label: string; has: (r: Row) => boolean }[] = [
+  { key: "working", label: "Working", has: (r) => !r.resolved && (r.state === "working" || r.state === "needs_you") },
+  { key: "idle", label: "Idle", has: (r) => !r.resolved && r.state !== "working" && r.state !== "needs_you" },
+  { key: "resolved", label: "Resolved", has: (r) => !!r.resolved },
 ];
+const FOLDED_KEY = "aos.threads.folded";
+const FOLDED_DEFAULT: Record<GroupKey, boolean> = { working: false, idle: false, resolved: true };
 
 /** Merge saved threads with what's running right now into one list of rows. */
 export function useRows(threads: ChatSummary[], runs: RunSummary[], mainId: string | null): Row[] {
@@ -119,12 +125,20 @@ export function ThreadList({ rows, current, mainId, mainUnread, agent, mobile, o
   onStop: (id: string) => void;
 }) {
   const [q, setQ] = useState("");
-  const [showAllDone, setShowAllDone] = useState(false);
-  const [showPutAway, setShowPutAway] = useState(false);
+  const [showAllIdle, setShowAllIdle] = useState(false);
+  // Which dividers are folded; remembered on this device.
+  const [folded, setFolded] = useState<Record<GroupKey, boolean>>(FOLDED_DEFAULT);
+  useEffect(() => {
+    try { setFolded({ ...FOLDED_DEFAULT, ...(JSON.parse(localStorage.getItem(FOLDED_KEY) ?? "{}") as Partial<Record<GroupKey, boolean>>) }); } catch { /* defaults */ }
+  }, []);
+  const fold = (k: GroupKey) => setFolded((f) => {
+    const next = { ...f, [k]: !f[k] };
+    try { localStorage.setItem(FOLDED_KEY, JSON.stringify(next)); } catch { /* not remembered */ }
+    return next;
+  });
   const needle = q.trim().toLowerCase();
   const match = (r: Row) => !needle || r.title.toLowerCase().includes(needle) || (r.sub ?? "").toLowerCase().includes(needle) || (r.projectName ?? "").toLowerCase().includes(needle);
   const open = rows.filter((r) => !r.resolved && match(r));
-  const putAway = rows.filter((r) => r.resolved && match(r));
   const counts = { needs: open.filter((r) => r.state === "needs_you").length, working: open.filter((r) => r.state === "working").length };
   const onMain = current === mainId || (!current && !!mainId);
 
@@ -176,44 +190,38 @@ export function ThreadList({ rows, current, mainId, mainUnread, agent, mobile, o
           </div>
         )}
         {GROUPS.map((g) => {
-          let list = open.filter((r) => g.key.includes(r.state)).sort((a, b) => b.updated - a.updated);
+          const list = rows.filter((r) => g.has(r) && match(r))
+            // Threads waiting on you come first in Working; otherwise newest first.
+            .sort((a, b) => Number(b.state === "needs_you") - Number(a.state === "needs_you") || b.updated - a.updated);
           if (!list.length) return null;
-          const isDone = g.label === "Done";
           const total = list.length;
-          if (isDone && !showAllDone && !needle) list = list.slice(0, 12);
+          const isOpen = !folded[g.key] || !!needle; // a search opens every divider
+          const shown = g.key === "idle" && !showAllIdle && !needle ? list.slice(0, 12) : list;
           return (
-            <section key={g.label} className="mt-2.5" aria-label={g.label}>
-              <p className={`flex items-center gap-1.5 px-2 pb-1 font-mono text-[9.5px] uppercase tracking-[0.16em] ${g.tone}`}>
-                {g.label}<span className="text-[hsl(var(--fg-dim))]">{total}</span>
-              </p>
-              <ul className="space-y-px">
-                {list.map((r) => (
-                  <ThreadRow key={r.id} r={r} active={r.id === current} onOpen={onOpen} onResolve={onResolve} onDelete={onDelete} onStop={onStop} />
-                ))}
-              </ul>
-              {isDone && total > list.length && (
-                <button type="button" onClick={() => setShowAllDone(true)} className="mt-1 w-full rounded-md px-2 py-1 text-left text-[11px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--bg-elevated))] hover:text-[hsl(var(--fg-primary))]">
-                  Show {total - list.length} more
-                </button>
+            <section key={g.key} className="mt-3" aria-label={g.label}>
+              <button type="button" onClick={() => fold(g.key)} aria-expanded={isOpen}
+                className="flex w-full items-center gap-1 rounded-md px-2 pb-1 text-left text-[11.5px] font-semibold text-[hsl(var(--fg-secondary))] hover:text-[hsl(var(--fg-primary))]">
+                <span>{g.label}</span>
+                <span className="font-normal text-[hsl(var(--fg-dim))]">· {total}</span>
+                <ChevronRight className={`h-3 w-3 text-[hsl(var(--fg-dim))] transition-transform ${isOpen ? "rotate-90" : ""}`} />
+              </button>
+              {isOpen && (
+                <>
+                  <ul className={`space-y-px ${g.key === "resolved" ? "opacity-80" : ""}`}>
+                    {shown.map((r) => (
+                      <ThreadRow key={r.id} r={r} active={r.id === current} onOpen={onOpen} onResolve={onResolve} onDelete={onDelete} onStop={onStop} />
+                    ))}
+                  </ul>
+                  {total > shown.length && (
+                    <button type="button" onClick={() => setShowAllIdle(true)} className="mt-1 w-full rounded-md px-2 py-1 text-left text-[11px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--bg-elevated))] hover:text-[hsl(var(--fg-primary))]">
+                      Show {total - shown.length} more
+                    </button>
+                  )}
+                </>
               )}
             </section>
           );
         })}
-        {putAway.length > 0 && (
-          <section className="mt-3" aria-label="Put away">
-            <button type="button" onClick={() => setShowPutAway((s) => !s)} aria-expanded={showPutAway || !!needle}
-              className="flex w-full items-center gap-1 px-2 pb-1 font-mono text-[9.5px] uppercase tracking-[0.16em] text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-primary))]">
-              <ChevronRight className={`h-3 w-3 transition-transform ${showPutAway || needle ? "rotate-90" : ""}`} /> Put away <span>{putAway.length}</span>
-            </button>
-            {(showPutAway || !!needle) && (
-              <ul className="space-y-px opacity-80">
-                {putAway.sort((a, b) => b.updated - a.updated).map((r) => (
-                  <ThreadRow key={r.id} r={r} active={r.id === current} onOpen={onOpen} onResolve={onResolve} onDelete={onDelete} onStop={onStop} />
-                ))}
-              </ul>
-            )}
-          </section>
-        )}
       </nav>
       {mobile && <span className="sr-only">Tap a thread to open it.</span>}
     </>
@@ -259,9 +267,9 @@ function ThreadRow({ r, active, onOpen, onResolve, onDelete, onStop }: {
             className="rounded p-1 text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--status-err))]"><Square className="h-3 w-3 fill-current" /></button>
         ) : !r.project && (
           <>
-            <button type="button" onClick={() => onResolve(r.id, !r.resolved)} title={r.resolved ? "Bring back" : "Put away"} aria-label={r.resolved ? `Bring back ${r.title}` : `Put away ${r.title}`}
+            <button type="button" onClick={() => onResolve(r.id, !r.resolved)} title={r.resolved ? "Move back to Idle" : "Mark resolved"} aria-label={r.resolved ? `Move ${r.title} back to Idle` : `Mark ${r.title} resolved`}
               className="rounded p-1 text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-primary))]">
-              {r.resolved ? <ArchiveRestore className="h-3.5 w-3.5" /> : <Archive className="h-3.5 w-3.5" />}
+              {r.resolved ? <ArchiveRestore className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
             </button>
             <button type="button" onClick={() => onDelete(r.id)} title="Delete thread" aria-label={`Delete ${r.title}`}
               className="rounded p-1 text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--status-err))]"><Trash2 className="h-3.5 w-3.5" /></button>

@@ -266,7 +266,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   /** Put a thread away (or bring it back): it leaves the list but keeps everything. */
   const resolveThread = useCallback(async (id: string, resolved: boolean) => {
     await fetch(`/api/chat/threads/${id}`, { method: "PATCH", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ resolved }) }).catch(() => {});
-    if (resolved && id === threadId) { setNotice({ text: "Put away. Find it under Put away in the thread list." }); void openThread(mainRef.current); }
+    if (resolved && id === threadId) { setNotice({ text: "Resolved. Find it under Resolved in the thread list." }); void openThread(mainRef.current); }
     void loadThreads();
   }, [auth, threadId, openThread, loadThreads]);
 
@@ -1085,8 +1085,8 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
                   <Forward className="h-4 w-4" /><span className="hidden text-[11px] lg:inline">Forward</span>
                 </button>
                 {here && !here.project && (
-                  <button type="button" onClick={() => void resolveThread(threadId, !here.resolved)} title={here.resolved ? "Bring this thread back to the list" : "Put this thread away. It keeps everything."}
-                    aria-label={here.resolved ? "Bring back" : "Put away"}
+                  <button type="button" onClick={() => void resolveThread(threadId, !here.resolved)} title={here.resolved ? "Move this thread back to Idle" : "Mark this thread resolved. It keeps everything."}
+                    aria-label={here.resolved ? "Move back to Idle" : "Mark resolved"}
                     className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
                     {here.resolved ? <ArchiveRestore className="h-4 w-4" /> : <Archive className="h-4 w-4" />}
                   </button>

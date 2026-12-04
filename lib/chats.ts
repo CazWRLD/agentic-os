@@ -61,7 +61,7 @@ export type ChatThread = {
   reportTo?: string;
   /** How the thread started: Celeste spun it off, you forwarded something, or you opened it. */
   origin?: "assistant" | "forward" | "you";
-  /** Put away: hidden from the thread list until it's opened again. */
+  /** Resolved: listed under Resolved, folded away until it's opened again. */
   resolved?: boolean;
 };
 
