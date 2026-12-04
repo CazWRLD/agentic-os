@@ -18,12 +18,24 @@ import { PACES, type Watch } from "./use-watch";
 
 // ---- Reader view (inside the browser panel) ----------------------------------
 
-export function ReaderView({ learning, tab, onLink, onAsk }: {
+/** How a video view talks to the panel when YouTube won't play the video inside it. */
+export type PlayerHooks = {
+  /** Where the real window should sit (the player's spot), read by the panel. */
+  slot: React.MutableRefObject<(() => DOMRect | null) | null>;
+  /** YouTube refused the embed player. */
+  onRefused: () => void;
+  /** Open (or bring back) the video's real window. */
+  onOpen: () => void;
+};
+
+export function ReaderView({ learning, tab, onLink, onAsk, player }: {
   learning: Learning;
   tab: BrowserTab;
   onLink: (url: string) => void;
   onAsk: (quote: string, prompt?: string) => void;
+  player?: PlayerHooks;
 }) {
+  const windowed = player && tab.noEmbed ? { hooks: player, popped: tab.popped } : undefined;
   const box = useRef<HTMLDivElement | null>(null);
   const [sel, setSel] = useState<{ text: string; x: number; y: number } | null>(null);
   const [kept, setKept] = useState(false);
@@ -48,7 +60,7 @@ export function ReaderView({ learning, tab, onLink, onAsk }: {
     const pending = !page || page.loading ? "Getting the transcript…" : (page.error ?? "There's no transcript for this one.");
     return (
       <div className="relative h-full w-full overflow-y-auto bg-[hsl(var(--bg-page))]">
-        <VideoView video={{ id: ytId, url: tab.url, title: "", chapters: [], transcript: [], youtube: ytId }} learning={learning} pending={pending} autoplay={tab.by === "agent"} />
+        <VideoView video={{ id: ytId, url: tab.url, title: "", chapters: [], transcript: [], youtube: ytId }} learning={learning} pending={pending} autoplay={tab.by === "agent"} player={player} windowed={windowed} />
       </div>
     );
   }
@@ -76,7 +88,7 @@ export function ReaderView({ learning, tab, onLink, onAsk }: {
   const minutes = Math.max(1, Math.round(p.words / 230));
   return (
     <div ref={box} onMouseUp={onUp} onKeyUp={onUp} className="relative h-full w-full overflow-y-auto bg-[hsl(var(--bg-page))]">
-      {page.video ? <VideoView video={page.video} learning={learning} autoplay={tab.by === "agent"} /> : (
+      {page.video ? <VideoView video={page.video} learning={learning} autoplay={tab.by === "agent"} player={player} windowed={windowed} /> : (
       <article className="mx-auto max-w-[68ch] px-6 py-6">
         <p className="mb-1 flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.14em] text-[hsl(var(--fg-dim))]">
           <span className="truncate">{hostOf(p.url).split("/")[0]}</span>·<span className="flex shrink-0 items-center gap-1"><Clock className="h-3 w-3" />{minutes} min read</span>
@@ -112,10 +124,60 @@ export function ReaderView({ learning, tab, onLink, onAsk }: {
   );
 }
 
+// ---- A video in its own window ----------------------------------------------------
+/**
+ * The player's spot, for a video YouTube won't play inside the panel. The real window is laid
+ * exactly over it (title bar, YouTube's top bar, then the player), and the transcript stays below.
+ */
+function WindowSlot({ hooks, popped }: { hooks: PlayerHooks; popped?: boolean | "opening" }) {
+  const el = useRef<HTMLDivElement | null>(null);
+  const [h, setH] = useState(360);
+  useEffect(() => {
+    const box = el.current;
+    if (!box) return;
+    // The window's title bar (~32px) and YouTube's top bar (~56px) sit above a 16:9 player.
+    const size = () => setH(Math.round(box.clientWidth * 9 / 16 + 90));
+    size();
+    const ro = new ResizeObserver(size);
+    ro.observe(box);
+    const get = () => el.current?.getBoundingClientRect() ?? null;
+    hooks.slot.current = get;
+    return () => { ro.disconnect(); if (hooks.slot.current === get) hooks.slot.current = null; };
+  }, [hooks.slot]);
+  // Coming back to the video: open its window again if it isn't open, once per visit.
+  const opened = useRef(false);
+  const open = hooks.onOpen;
+  useEffect(() => {
+    if (opened.current || popped) return;
+    opened.current = true;
+    open();
+  }, [popped, open]);
+  return (
+    <div ref={el} style={{ height: h }} className="sticky top-0 z-[5] flex items-center justify-center bg-black px-6 text-center text-xs text-zinc-400">
+      {popped === true ? (
+        <span>YouTube won&apos;t play this video inside the panel, so it&apos;s playing in its own window right here.</span>
+      ) : popped === "opening" ? (
+        <span className="flex items-center gap-2"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Opening the video…</span>
+      ) : (
+        <button type="button" onClick={open} className="inline-flex items-center gap-1.5 rounded-md bg-cyan-500/15 px-3 py-1.5 text-cyan-300 hover:bg-cyan-500/25">
+          <Film className="h-3.5 w-3.5" /> YouTube won&apos;t play this one here. Play it in its own window
+        </button>
+      )}
+    </div>
+  );
+}
+
 // ---- Video view: player, chapters, live transcript ----------------------------
 
-function VideoView({ video, learning, pending, autoplay }: { video: LearnVideo; learning: Learning; pending?: string; autoplay?: boolean }) {
+function VideoView({ video, learning, pending, autoplay, player, windowed }: {
+  video: LearnVideo; learning: Learning; pending?: string; autoplay?: boolean;
+  player?: PlayerHooks;
+  /** YouTube won't play this one in the panel: it plays in a real window laid over the player's spot. */
+  windowed?: { hooks: PlayerHooks; popped?: boolean | "opening" };
+}) {
   const frame = useRef<HTMLIFrameElement | null>(null);
+  const refused = useRef(player?.onRefused);
+  refused.current = player?.onRefused;
   const list = useRef<HTMLOListElement | null>(null);
   const [at, setAt] = useState(0);
   const [follow, setFollow] = useState(true);
@@ -127,8 +189,13 @@ function VideoView({ video, learning, pending, autoplay }: { video: LearnVideo; 
     const onMsg = (e: MessageEvent) => {
       if (!/youtube(-nocookie)?\.com$/.test(new URL(e.origin).hostname)) return;
       try {
-        const d = (typeof e.data === "string" ? JSON.parse(e.data) : e.data) as { event?: string; info?: { currentTime?: number } };
-        const t = d.info?.currentTime;
+        const d = (typeof e.data === "string" ? JSON.parse(e.data) : e.data) as { event?: string; info?: unknown };
+        // YouTube won't play it inside another page (music videos often refuse): hand it to a real window.
+        if (d.event === "onError" && e.source === frame.current?.contentWindow && [2, 5, 100, 101, 150, 152, 153].includes(Number(d.info))) {
+          refused.current?.();
+          return;
+        }
+        const t = (d.info as { currentTime?: number } | undefined)?.currentTime;
         if (typeof t === "number") { videoAt.current = t; setAt(t); }
       } catch { /* not the player */ }
     };
@@ -149,7 +216,9 @@ function VideoView({ video, learning, pending, autoplay }: { video: LearnVideo; 
   const seek = (t: number) => seekRef.current?.(t);
   return (
     <div className="flex min-h-full flex-col">
-      {video.youtube ? (
+      {windowed ? (
+        <WindowSlot {...windowed} />
+      ) : video.youtube ? (
         <div className="sticky top-0 z-[5] bg-black">
           <iframe ref={frame} title={video.title} className="aspect-video w-full border-0"
             src={`https://www.youtube-nocookie.com/embed/${video.youtube}?enablejsapi=1&rel=0&modestbranding=1${autoplay ? "&autoplay=1" : ""}&origin=${encodeURIComponent(typeof window === "undefined" ? "" : window.location.origin)}`}
@@ -162,7 +231,7 @@ function VideoView({ video, learning, pending, autoplay }: { video: LearnVideo; 
       )}
       <div className="px-5 py-4">
         <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-[hsl(var(--fg-dim))]">
-          {video.channel ?? "Video"}{video.duration ? ` · ${clock(video.duration)}` : ""}{video.youtube ? ` · at ${clock(at)}` : ""}
+          {video.channel ?? "Video"}{video.duration ? ` · ${clock(video.duration)}` : ""}{video.youtube && !windowed ? ` · at ${clock(at)}` : ""}
         </p>
         <h1 className="mt-1 text-lg font-semibold leading-snug tracking-tight text-[hsl(var(--fg-primary))]">{video.title}</h1>
         {video.chapters.length > 0 && (

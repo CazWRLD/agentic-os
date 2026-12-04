@@ -1152,7 +1152,8 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               <BrowserPanel b={browser} learn={learning.on ? {
                 reader: learning.reader,
                 setReader: learning.setReader,
-                renderReader: (tab) => <ReaderView learning={learning} tab={tab} onLink={(u) => browser.navigate(tab.id, u)} onAsk={askAbout} />,
+                renderReader: (tab) => <ReaderView learning={learning} tab={tab} onLink={(u) => browser.navigate(tab.id, u)} onAsk={askAbout}
+                  player={{ slot: browser.slotRef, onRefused: () => browser.refuseVideo(tab.id, false), onOpen: () => void browser.focusWindow(tab.id) }} />,
               } : undefined} agent={agent} onAgentOpen={(url) => {
                 const ask = `Open ${url} in your browser and tell me in a sentence or two what's on it.`;
                 browser.showScreen();

@@ -57,6 +57,22 @@ export function normalizeUrl(raw: string): string | null {
 
 let nextId = 1;
 
+// YouTube videos that refused the embed player (music videos often do), remembered so going
+// back to one opens its real window straight away instead of flashing "This video is unavailable".
+const REFUSED_KEY = "darkhorses.youtube.refused";
+function refusedIds(): string[] {
+  try { return JSON.parse(localStorage.getItem(REFUSED_KEY) ?? "[]") as string[]; } catch { return []; }
+}
+export function videoRefused(url: string): boolean {
+  const id = youtubeId(url);
+  return !!id && refusedIds().includes(id);
+}
+function rememberRefused(url: string) {
+  const id = youtubeId(url);
+  if (!id) return;
+  try { localStorage.setItem(REFUSED_KEY, JSON.stringify([...refusedIds().filter((x) => x !== id), id].slice(-200))); } catch { /* no storage */ }
+}
+
 /** Tab state for the panel; lives in the Chat page so replies and tool steps can open tabs. */
 export function useBrowser(token: string) {
   const [tabs, setTabs] = useState<BrowserTab[]>([]);
@@ -71,6 +87,9 @@ export function useBrowser(token: string) {
   // The panel tells the hook where its page area is on screen, and whether to pop pages out
   // (the Learning Station shows its Reader for those instead).
   const placeRef = useRef<(() => DOMRect | null) | null>(null);
+  // A video YouTube won't play in the panel: its real window sits over the player's spot only,
+  // so the transcript below stays in view. The Learning Station's video view sets this.
+  const slotRef = useRef<(() => DOMRect | null) | null>(null);
   const autoPopRef = useRef(true);
   // Real windows by tab: an Edge window the server opened (its handle), or, where the
   // server can't, a pop-up this page opened itself.
@@ -94,15 +113,16 @@ export function useBrowser(token: string) {
 
   /** Where the panel's page area is on screen, in real pixels. */
   const panelRect = useCallback(() => {
-    const r = placeRef.current?.();
+    const slot = slotRef.current?.() ?? null;
+    const r = slot ?? placeRef.current?.();
     const dpr = window.devicePixelRatio || 1;
     const chromeX = Math.max(0, (window.outerWidth - window.innerWidth) / 2);
     const chromeY = Math.max(0, window.outerHeight - window.innerHeight - chromeX);
     return {
       x: (window.screenX + chromeX + (r?.left ?? 80)) * dpr,
       y: (window.screenY + chromeY + (r?.top ?? 80)) * dpr,
-      w: Math.max(480, r?.width ?? 1000) * dpr,
-      h: Math.max(420, r?.height ?? 760) * dpr,
+      w: Math.max(slot ? 320 : 480, r?.width ?? 1000) * dpr,
+      h: Math.max(slot ? 240 : 420, r?.height ?? 760) * dpr,
     };
   }, []);
 
@@ -240,7 +260,7 @@ export function useBrowser(token: string) {
       if (windows.current.has(hit.id)) void focusWindow(hit.id);
     } else {
       const id = nextId++;
-      const kept = [...tabsRef.current, { id, url, by, nonce: 0, embeddable: null } satisfies BrowserTab];
+      const kept = [...tabsRef.current, { id, url, by, nonce: 0, embeddable: null, noEmbed: videoRefused(url) || undefined } satisfies BrowserTab];
       for (const gone of kept.slice(0, -12)) closeWindow(gone.id);
       commit(kept.slice(-12));
       setActive(id);
@@ -255,7 +275,7 @@ export function useBrowser(token: string) {
     remember(url);
     // A new address replaces the tab's real window too: it reopens if the new page needs one.
     closeWindow(id);
-    commit(tabsRef.current.map((t) => (t.id === id ? { ...t, url, nonce: t.nonce + 1, embeddable: null, reason: undefined, popped: false, noEmbed: false } : t)));
+    commit(tabsRef.current.map((t) => (t.id === id ? { ...t, url, nonce: t.nonce + 1, embeddable: null, reason: undefined, popped: false, noEmbed: videoRefused(url) } : t)));
     void check(id, url, true);
   }, [check, commit, closeWindow]);
 
@@ -263,6 +283,17 @@ export function useBrowser(token: string) {
     tabsRef.current = tabsRef.current.map((t) => (t.id === id ? { ...t, noEmbed: true, embeddable: false } : t));
     setTabs(tabsRef.current);
   }, []);
+
+  /** YouTube refused to play this tab's video in the panel: play it in its real window instead
+   *  (the one already open, if there is one), and remember it for next time. */
+  const refuseVideo = useCallback((id: number, open = true) => {
+    const tab = tabsRef.current.find((t) => t.id === id);
+    if (!tab) return;
+    rememberRefused(tab.url);
+    markNoEmbed(id);
+    // The Learning Station's video view opens it itself, right over the player's spot.
+    if (open && !windows.current.has(id)) void popOut(id);
+  }, [markNoEmbed, popOut]);
 
   const reload = useCallback((id: number) => commit(tabsRef.current.map((t) => (t.id === id ? { ...t, nonce: t.nonce + 1 } : t))), [commit]);
 
@@ -288,7 +319,7 @@ export function useBrowser(token: string) {
   }, []);
 
   return { token, tabs, active, setActive, open, setOpen, openUrl, navigate, reload, close, screen, showScreen, hideScreen,
-    popOut, focusWindow, closeWindow, showOnly, placeRef, autoPopRef, markNoEmbed, locked, setLocked };
+    popOut, focusWindow, closeWindow, showOnly, placeRef, slotRef, autoPopRef, markNoEmbed, refuseVideo, locked, setLocked };
 }
 
 /** The active-tab id of the assistant's screen tab. */
@@ -334,9 +365,10 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
 
   // Which tab's real window belongs over the panel right now: the active tab, when the panel
   // shows its "open in its own window" view. Hiding the panel (unmount) parks them all.
+  // A YouTube video that refused the panel's player plays in its window, in the Learning Station too.
+  const refusedVideo = !!tab && !!youtubeId(tab.url) && !!tab.noEmbed;
   const overPanel = b.open && !onScreen && tab && tab.popped === true && tab.embeddable !== null
-    && !(learn && (learn.reader || isVideoUrl(tab.url)))
-    && !(youtubeId(tab.url) && !tab.noEmbed) ? tab.id : null;
+    && (refusedVideo || (!(learn && (learn.reader || isVideoUrl(tab.url))) && !youtubeId(tab.url))) ? tab.id : null;
   const showOnly = b.showOnly;
   useEffect(() => { showOnly(overPanel); }, [showOnly, overPanel]);
   useEffect(() => () => showOnly(null), [showOnly]);
@@ -445,7 +477,7 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
             </button>
           </div>
         )}
-        {!(learn?.reader) && !onScreen && <div className="flex rounded-md border border-[hsl(var(--border-default))] p-0.5">
+        {!(learn && (learn.reader || (tab && isVideoUrl(tab.url)))) && !onScreen && <div className="flex rounded-md border border-[hsl(var(--border-default))] p-0.5">
           {(Object.keys(DEVICES) as Device[]).map((key) => {
             const { label, Icon } = DEVICES[key];
             return (
@@ -475,7 +507,7 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
           // YouTube won't load in a frame, but its embed player does: play it right here, with sound.
           // Some videos (music videos especially) refuse the embed player; those open in a real window.
           <YouTubePlayer key={`${tab.id}-${tab.nonce}-${tab.url}`} id={youtubeId(tab.url)!} title={tab.url}
-            onRefused={() => { b.markNoEmbed(tab.id); void b.popOut(tab.id); }} />
+            onRefused={() => b.refuseVideo(tab.id)} />
         ) : tab.embeddable === null ? (
           <p className="m-auto text-xs text-[hsl(var(--fg-dim))]">Checking {tab.url}…</p>
         ) : tab.popped ? (
@@ -555,7 +587,7 @@ function YouTubePlayer({ id, title, onRefused }: { id: string; title: string; on
       if (done || e.source !== frame.current?.contentWindow || !/youtube/.test(e.origin)) return;
       try {
         const d = typeof e.data === "string" ? JSON.parse(e.data) : e.data;
-        if (d?.event === "onError" && [2, 5, 100, 101, 150, 153].includes(Number(d.info))) { done = true; refused.current(); }
+        if (d?.event === "onError" && [2, 5, 100, 101, 150, 152, 153].includes(Number(d.info))) { done = true; refused.current(); }
       } catch { /* not the player's message */ }
     };
     window.addEventListener("message", onMessage);
