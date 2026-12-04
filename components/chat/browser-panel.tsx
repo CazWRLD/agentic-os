@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isVideoUrl, youtubeId } from "./use-learning";
 import { bare, forget, hostOf, remember, suggest, type Visit } from "./browser-history";
-import { AppWindow, Bot, BookOpen, Clock, ExternalLink, Globe, Loader2, Lock, LockOpen, Maximize2, Monitor, MonitorPlay, Plus, RotateCw, ShieldAlert, Smartphone, Tablet, X } from "lucide-react";
+import { AppWindow, Bot, BookOpen, Clock, ExternalLink, Eye, EyeOff, Globe, Loader2, Lock, LockOpen, Maximize2, Monitor, MonitorPlay, Plus, RotateCw, ShieldAlert, Smartphone, Tablet, X } from "lucide-react";
 
 /**
  * Browser panel beside the chat: tabs of pages you or the assistant opened.
@@ -79,6 +79,8 @@ function rememberRefused(url: string) {
 // restart of the app. One set for the whole Chat page (the panel isn't per chat). Only the
 // pages are kept: real windows and frame checks start fresh, and nothing pops out on restore.
 const TABS_KEY = "darkhorses.browser.tabs";
+/** Whether chat messages carry a screenshot of the panel ("0" = off). */
+const SHARE_KEY = "darkhorses.browser.share";
 type SavedTabs = { tabs: { url: string; title?: string; by: "agent" | "you" }[]; active: number; open: boolean };
 function readSavedTabs(): SavedTabs | null {
   try {
@@ -346,6 +348,56 @@ export function useBrowser(token: string) {
     setActive((cur) => (cur === id ? (rest[Math.max(0, i - 1)]?.id ?? null) : cur));
   }, [commit, closeWindow]);
 
+  // Share: each chat message sent while the panel is open and on screen carries ONE screenshot of
+  // what the panel shows (your own signed-in view), so the assistant sees what you see. On by
+  // default, shown beside the address bar and under the message box; the eye turns it off (remembered).
+  const [share, setShareState] = useState(true);
+  useEffect(() => {
+    try { if (localStorage.getItem(SHARE_KEY) === "0") setShareState(false); } catch { /* no storage */ }
+  }, []);
+  const setShare = useCallback((on: boolean) => {
+    setShareState(on);
+    try { localStorage.setItem(SHARE_KEY, on ? "1" : "0"); } catch { /* no storage */ }
+  }, []);
+  const live = useRef({ share, open, active });
+  live.current = { share, open, active };
+
+  /**
+   * A screenshot of the panel as it looks right now (a ~1280px JPEG data URL), or null when
+   * sharing is off, the panel is hidden, this page isn't on screen, or it shows the assistant's
+   * own browser. Taken when you send, kept only in memory for that one message.
+   */
+  const capture = useCallback(async (): Promise<string | null> => {
+    const { share: on, open: shownPanel, active: id } = live.current;
+    if (!on || !shownPanel || id === null || id === SCREEN || document.visibilityState !== "visible") return null;
+    if (!tabsRef.current.some((t) => t.id === id)) return null;
+    const w = windows.current.get(id);
+    // A pop-up this page opened itself can't be captured; the panel only shows a placeholder for it.
+    if (w !== undefined && typeof w !== "number") return null;
+    const hwnd = typeof w === "number" && shown.current.get(id) ? w : 0;
+    const stage = placeRef.current?.() ?? null;
+    if (!hwnd && !stage) return null;
+    const dpr = window.devicePixelRatio || 1;
+    const chromeX = Math.max(0, (window.outerWidth - window.innerWidth) / 2);
+    const chromeY = Math.max(0, window.outerHeight - window.innerHeight - chromeX);
+    const rect = hwnd ? panelRect() : {
+      x: (window.screenX + chromeX + stage!.left) * dpr, y: (window.screenY + chromeY + stage!.top) * dpr,
+      w: stage!.width * dpr, h: stage!.height * dpr,
+    };
+    const ctl = new AbortController();
+    // The first capture after a restart loads the imaging library from disk, which can take a few seconds.
+    const timer = setTimeout(() => ctl.abort(), 12_000);
+    const win = { x: window.screenX * dpr, y: window.screenY * dpr, w: window.outerWidth * dpr, h: window.outerHeight * dpr };
+    try {
+      const r = await fetch("/api/browser/window", {
+        method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ action: "capture", hwnd, rect, win }), signal: ctl.signal, cache: "no-store",
+      });
+      const d = (await r.json()) as { ok?: boolean; image?: string };
+      return d.ok && d.image?.startsWith("data:image/") ? d.image : null;
+    } catch { return null; } finally { clearTimeout(timer); }
+  }, [token, panelRect]);
+
   // The assistant's own browser, shown live as a pinned first tab.
   const [screen, setScreen] = useState(false);
   const showScreen = useCallback((reveal = true) => {
@@ -359,7 +411,7 @@ export function useBrowser(token: string) {
   }, []);
 
   return { token, tabs, active, setActive, open, setOpen, openUrl, navigate, reload, close, screen, showScreen, hideScreen,
-    popOut, focusWindow, closeWindow, showOnly, placeRef, slotRef, autoPopRef, markNoEmbed, refuseVideo, locked, setLocked };
+    popOut, focusWindow, closeWindow, showOnly, placeRef, slotRef, autoPopRef, markNoEmbed, refuseVideo, locked, setLocked, share, setShare, capture };
 }
 
 /** The active-tab id of the assistant's screen tab. */
@@ -503,6 +555,15 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
                 {b.locked ? <Lock className="h-3.5 w-3.5" /> : <LockOpen className="h-3.5 w-3.5" />}
               </button>
             )}
+            <button type="button" onClick={() => b.setShare(!b.share)} aria-pressed={b.share} data-slot="panel-share"
+              title={b.share
+                ? `${agent} sees this panel: each message you send carries one screenshot of what it shows right now (only while the panel is open). It isn't saved. Click to stop.`
+                : `Private: ${agent} gets only the page's address and text, no screenshots. Click to let ${agent} see the panel when you send.`}
+              aria-label={b.share ? `Stop sending ${agent} screenshots of the panel` : `Let ${agent} see the panel when you send`}
+              className={`flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-[11px] hover:bg-[hsl(var(--border-default))]/40 ${b.share ? "text-cyan-400" : "text-[hsl(var(--fg-dim))]"}`}>
+              {b.share ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+              <span className="hidden lg:inline">{b.share ? `${agent} sees this` : "Private"}</span>
+            </button>
           </>
         )}
         {learn && (
@@ -538,7 +599,7 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
           <div className="m-auto max-w-xs p-6 text-center text-xs text-[hsl(var(--fg-dim))]">
             {learn ? <BookOpen className="mx-auto mb-2 h-6 w-6 opacity-60" /> : <Globe className="mx-auto mb-2 h-6 w-6 opacity-60" />}
             {learn
-              ? "Type a topic or an address above, or ask in the chat where to start. Pages open here, and the assistant reads along with you."
+              ? "Type a topic or an address above, or ask in the chat where to start. Pages open here, and the assistant reads along with you (and sees the panel when you send, unless you turn the eye off)."
               : "Pages the assistant visits open here as tabs. Click any link in the chat, or type an address above."}
           </div>
         ) : learn && (learn.reader || isVideoUrl(tab.url)) ? (

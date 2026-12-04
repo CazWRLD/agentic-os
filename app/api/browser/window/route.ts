@@ -13,7 +13,7 @@ export const dynamic = "force-dynamic";
  * panel. The app window itself silently refuses pop-ups, so the server opens it.
  *   open  { url, rect }   focus { hwnd }   place { hwnd, rect }   show { hwnd }   park { hwnd }
  *   fit { hwnd, rect }  (the panel's lock: snaps the window back over the panel, no focus change)
- *   close { hwnd }   alive { hwnd }
+ *   close { hwnd }   alive { hwnd }   capture { hwnd?, rect } -> { ok, image } (the panel as a ~1280px JPEG data URL)
  * While shown, the page window is owned by the app window, so the chat can't cover it.
  * rect is in physical screen pixels: { x, y, w, h }.
  */
@@ -24,7 +24,7 @@ type Rect = { x: number; y: number; w: number; h: number };
 
 function run(args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(PYTHON, [SCRIPT, ...args], { timeout: 20_000, windowsHide: true, env: { ...process.env, PYTHONIOENCODING: "utf-8" } },
+    execFile(PYTHON, [SCRIPT, ...args], { timeout: 20_000, maxBuffer: 16 << 20, windowsHide: true, env: { ...process.env, PYTHONIOENCODING: "utf-8" } },
       (err, out, errOut) => (err ? reject(new Error(String(errOut || err.message).trim())) : resolve(String(out).trim())));
   });
 }
@@ -34,7 +34,7 @@ const n = (v: unknown) => String(Math.round(Number(v) || 0));
 export async function POST(req: NextRequest) {
   if (!validateToken(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   if (process.platform !== "win32") return NextResponse.json({ ok: false, error: "real windows open on Windows only" });
-  const body = (await req.json().catch(() => ({}))) as { action?: string; url?: string; hwnd?: number; rect?: Rect };
+  const body = (await req.json().catch(() => ({}))) as { action?: string; url?: string; hwnd?: number; rect?: Rect; win?: Rect };
   const r = body.rect ?? { x: 120, y: 120, w: 1100, h: 800 };
   const rect = [n(r.x), n(r.y), n(r.w), n(r.h)];
   try {
@@ -44,6 +44,15 @@ export async function POST(req: NextRequest) {
       if (url.protocol !== "http:" && url.protocol !== "https:") return NextResponse.json({ ok: false, error: "only http and https pages open" }, { status: 400 });
       const hwnd = Number(await run(["open", url.toString(), ...rect]));
       return NextResponse.json({ ok: hwnd > 0, hwnd });
+    }
+    if (body.action === "capture") {
+      // What the panel shows right now, for the chat message being sent. It only lives in this
+      // response and that message's request: never written to disk or logged here.
+      // win: the app window's own rect, so the right one is captured when two are open.
+      const win = body.win ? [n(body.win.x), n(body.win.y), n(body.win.x + body.win.w), n(body.win.y + body.win.h)] : [];
+      const out = await run(["capture", String(Math.max(0, Math.floor(Number(body.hwnd) || 0))), ...rect, ...win]);
+      if (!/^[A-Za-z0-9+/=]{100,}$/.test(out)) return NextResponse.json({ ok: false, error: "no picture" });
+      return NextResponse.json({ ok: true, image: `data:image/jpeg;base64,${out}` }, { headers: { "cache-control": "no-store" } });
     }
     const hwnd = Math.floor(Number(body.hwnd));
     if (!(hwnd > 0)) return NextResponse.json({ ok: false, error: "no window" }, { status: 400 });

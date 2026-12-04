@@ -4,11 +4,16 @@ import { getConfig } from "@/lib/config";
 import { forPrompt, pageText } from "@/lib/page-text";
 import { clock, forPromptVideo, isVideoUrl, videoInfo } from "@/lib/video";
 import { startTurn, streamRun } from "@/lib/chat-runs";
+import { PANEL_SHOT_NOTE, panelShot } from "@/lib/panel-shot";
 
 export const dynamic = "force-dynamic";
 
 /**
- * POST /api/chat  { text, thread_id?, learn?, project?, queue? }
+ * POST /api/chat  { text, thread_id?, learn?, project?, queue?, image? }
+ *
+ * `image`: a screenshot of the browser panel as the user sees it (a data:image URL,
+ * ~1280px JPEG). It goes to the model as a native image part with this one message
+ * and is never saved with the chat (lib/panel-shot.ts).
  *
  * `queue`: the chat is mid-turn, so run this as soon as that turn ends. The
  * answer is then JSON { queued: true, thread_id, position } instead of a stream.
@@ -35,7 +40,7 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(req: NextRequest) {
   if (!validateToken(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  const body = (await req.json().catch(() => ({}))) as { text?: string; thread_id?: string; background?: boolean; learn?: { url?: string; at?: number }; project?: string; from?: "projects"; queue?: boolean; edit?: { index?: number; was?: string } };
+  const body = (await req.json().catch(() => ({}))) as { text?: string; thread_id?: string; background?: boolean; learn?: { url?: string; at?: number }; project?: string; from?: "projects"; queue?: boolean; edit?: { index?: number; was?: string }; image?: string };
   const text = body.text?.trim();
   if (!text) return NextResponse.json({ error: "empty" }, { status: 400 });
   // Editing a message you sent: it replaces the message at that index and the reply starts fresh from there.
@@ -43,6 +48,9 @@ export async function POST(req: NextRequest) {
   if (body.edit && !edit) return NextResponse.json({ error: "bad edit" }, { status: 400 });
   const learning = body.learn ? await learningContext(body.learn.url, typeof body.learn.at === "number" ? body.learn.at : undefined) : "";
   const agent = getConfig().agent_name || "your assistant";
+  // The panel's screenshot goes with a new message only (an edit replays text, not an old picture).
+  const image = !edit ? panelShot(body.image) : null;
+  if (body.image && !edit && !image) return NextResponse.json({ error: "That screenshot is too big or not an image." }, { status: 400 });
 
   const started = startTurn({
     text,
@@ -50,6 +58,7 @@ export async function POST(req: NextRequest) {
     background: body.background,
     queue: edit ? false : body.queue,
     edit,
+    image: image ?? undefined,
     project: typeof body.project === "string" ? body.project : undefined,
     instructions:
       (body.from === "projects"
@@ -76,7 +85,8 @@ export async function POST(req: NextRequest) {
       "Your browser is headless, so the user can't hear anything it plays: to play or watch a video, find it (a search is enough) and put its " +
       "full link (https://www.youtube.com/watch?v=…) in your reply. It opens in a player beside the chat with sound. Never wait out ads or press play in your own browser." +
       (body.background ? " This one is a background task: the user isn't watching, so finish it fully on your own and end with a short summary of what you did." : "") +
-      learning,
+      learning +
+      (image ? PANEL_SHOT_NOTE : ""),
   });
   if (!started.ok) return NextResponse.json({ error: started.error }, { status: started.status });
   if (started.queued) return NextResponse.json({ queued: true, thread_id: started.threadId, position: started.position });

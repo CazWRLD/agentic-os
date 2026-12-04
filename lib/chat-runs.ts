@@ -21,6 +21,7 @@ import { editMessage } from "./chat-versions";
 import { modelErrorMessage, recordModelRun } from "./model-health";
 import { listProjects, projectInstructions, readProject } from "./projects";
 import { getConfig } from "./config";
+import { forgetPanelShot } from "./panel-shot";
 
 /** What a page receives, as NDJSON lines (see app/api/chat/route.ts). */
 export type RunEvent =
@@ -97,7 +98,7 @@ const g = globalThis as unknown as { __aosRuns?: Map<string, Live> };
 const runs: Map<string, Live> = (g.__aosRuns ??= new Map());
 
 /** Messages sent to a chat while it was mid-turn: each starts its own turn once the current one ends. */
-type Queued = { text: string; instructions: string; background: boolean };
+type Queued = { text: string; instructions: string; background: boolean; image?: string };
 const queue: Map<string, Queued[]> = ((globalThis as unknown as { __aosQueue?: Map<string, Queued[]> }).__aosQueue ??= new Map());
 
 /** Project reports waiting for a chat that was mid-turn when they arrived. */
@@ -144,6 +145,8 @@ export function startTurn(opts: {
    * the reply starts fresh from the history before it (lib/chat-versions.ts).
    */
   edit?: { index: number; was: string };
+  /** The browser panel's screenshot for this message (a data URL); kept in memory only, then forgotten (lib/panel-shot.ts). */
+  image?: string;
 }): { ok: true; live: Live; queued?: false } | { ok: true; queued: true; threadId: string; position: number } | { ok: false; status: number; error: string } {
   prune();
   let thread: ChatThread | null = opts.threadId ? readThread(opts.threadId) : null;
@@ -152,7 +155,7 @@ export function startTurn(opts: {
   if (opts.edit && thread && activeRun(thread.id)) return { ok: false, status: 409, error: "Wait for this reply to finish (or stop it) before editing a message." };
   if (thread && activeRun(thread.id)) {
     if (!opts.queue) return { ok: false, status: 409, error: "This chat is still working on your last message. Stop it, or start a new chat." };
-    const q = [...(queue.get(thread.id) ?? []), { text: opts.text, instructions: opts.instructions, background: !!opts.background }];
+    const q = [...(queue.get(thread.id) ?? []), { text: opts.text, instructions: opts.instructions, background: !!opts.background, ...(opts.image ? { image: opts.image } : {}) }];
     queue.set(thread.id, q);
     return { ok: true, queued: true, threadId: thread.id, position: q.length };
   }
@@ -197,7 +200,7 @@ export function startTurn(opts: {
     started: now, events: [], listeners: new Set(), turn, steps: [], stopRequested: false,
   };
   runs.set(thread.id, live);
-  void drive(live, thread, opts.text, history, instructions);
+  void drive(live, thread, opts.text, history, instructions, opts.image);
   return { ok: true, live };
 }
 
@@ -271,7 +274,7 @@ function emit(live: Live, ev: RunEvent) {
   for (const fn of live.listeners) { try { fn(ev); } catch { /* a page went away */ } }
 }
 
-async function drive(live: Live, t: ChatThread, text: string, history: ReturnType<typeof historyFor>, instructions: string) {
+async function drive(live: Live, t: ChatThread, text: string, history: ReturnType<typeof historyFor>, instructions: string, image?: string) {
   const { turn, steps } = live;
   const parts = turn.parts;
   const appendText = (s: string) => {
@@ -297,7 +300,7 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
   try {
     for (let attempt = 0; ; attempt++) {
       try {
-        const run = await hermes().startRun({ input: text, conversationHistory: history, instructions });
+        const run = await hermes().startRun({ input: text, conversationHistory: history, instructions, image });
         live.runId = run.run_id;
         emit(live, { type: "start", run_id: run.run_id });
         if (live.stopRequested) void hermes().stopRun(run.run_id).catch(() => {});
@@ -384,6 +387,7 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
       break;
     }
   } finally {
+    if (image) forgetPanelShot(image, live.runId);
     for (const s of steps) if (s.status === "running") { s.status = "done"; s.ended = Date.now(); }
     if (live.approval) { live.approval = undefined; emit(live, { type: "approval_done" }); }
     t.updated = Date.now();
@@ -416,7 +420,7 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
     if (next?.length && !live.discarded && turn.status !== "stopped") {
       const [first, ...rest] = next;
       if (rest.length) queue.set(t.id, rest); else queue.delete(t.id);
-      setTimeout(() => { try { startTurn({ text: first.text, threadId: t.id, instructions: first.instructions, background: first.background, queue: true }); } catch { /* dropped */ } }, 300);
+      setTimeout(() => { try { startTurn({ text: first.text, threadId: t.id, instructions: first.instructions, background: first.background, queue: true, image: first.image }); } catch { /* dropped */ } }, 300);
     } else if (next && turn.status === "stopped") queue.delete(t.id); // Stop clears what was waiting too
   }
 }

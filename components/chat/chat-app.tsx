@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Archive, ArchiveRestore, ArrowUp, AudioLines, CalendarCheck, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleDashed, CircleSlash, Clock3, Film, Forward, Globe, ImagePlus, Inbox, Loader2, Mic, Orbit, ListChecks, MessageSquarePlus, PanelLeftOpen, Pencil,
+  Archive, ArchiveRestore, ArrowUp, AudioLines, CalendarCheck, Camera, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleDashed, CircleSlash, Clock3, Eye, Film, Forward, Globe, ImagePlus, Inbox, Loader2, Mic, Orbit, ListChecks, MessageSquarePlus, PanelLeftOpen, Pencil,
   PanelRightClose, PanelRightOpen, Plus, Search, Sparkles, Square, Volume2, VolumeX, Wrench, X, GraduationCap, BookOpen, Layers, ShieldAlert,
 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
@@ -19,7 +19,7 @@ import { findSkills, type FindableSkill } from "@/lib/skill-finder";
 import { isHousekeeping, isPlanStep, planFrom, planProgress, stepsByPlanItem, stepsSummary, stepFailed, stepDetail, stepDoing, stepLabel, type PlanItem } from "@/lib/chat-steps";
 import { Markdown } from "./markdown";
 import { DecideIn, DecisionAnswered, FromLabel, WorkingStrip, linkProjects, refreshRefs, setRefToken, useRefs } from "./ref-chip";
-import { BrowserPanel, useBrowser } from "./browser-panel";
+import { BrowserPanel, SCREEN, useBrowser } from "./browser-panel";
 import { useReplyVoice } from "./use-reply-voice";
 import { useTalkMode } from "./use-talk-mode";
 import { makeRecognizer, type Rec } from "@/components/voice/voice-dock";
@@ -72,12 +72,19 @@ const SLASH_COMMANDS = [
 ];
 /** Learning Station messages note the page that was open: "[Reading: https://…]". */
 const READING_RE = /^\[Reading: (https?:\/\/\S+)\]$/;
+/** The message carried a screenshot of the browser panel (the picture itself isn't kept): "[Panel screenshot: https://…]". */
+const SHOT_RE = /^\[Panel screenshot(?:: (https?:\/\/\S+))?\]$/;
 
 export function ChatApp({ token, agent, skills = [] }: { token: string; agent: string; skills?: FindableSkill[] }) {
   const auth = useMemo(() => ({ authorization: `Bearer ${token}` }), [token]);
   useEffect(() => { setRefToken(token); }, [token]);
   const browser = useBrowser(token);
   const activeUrl = browser.tabs.find((t) => t.id === browser.active)?.url ?? null;
+  // Each message sent now carries a screenshot of the panel (the eye in the panel turns it off).
+  const panelSeen = browser.share && browser.open && browser.active !== null && browser.active !== SCREEN && activeUrl !== null;
+  const captureRef = useRef(browser.capture);
+  captureRef.current = browser.capture;
+  const capturing = useRef(false);
   // Learning Station: the assistant reads the page you have open, and notes go to Memory.
   const learning = useLearning(token, activeUrl);
   const params = useSearchParams();
@@ -395,13 +402,19 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     if (files.some((a) => a.status === "uploading")) { setError("One moment: a file is still uploading."); return; }
     const ready = files.filter((a) => a.status === "ready");
     if (!typed && !ready.length) return;
+    if (capturing.current) return;
+    // What the panel shows right now goes along as one screenshot (only while it's open, on screen and shared).
+    capturing.current = true;
+    let shot: string | null = null;
+    try { shot = await captureRef.current(); } finally { capturing.current = false; }
     // Files go along as their path on this machine, so Hermes can open them with its own tools.
     const base = ready.length
       ? [typed || (ready.length > 1 ? "What's in these?" : "What's in this?"), ...ready.map((a) => `[Attached ${a.kind} #${a.id}: ${a.path}]`), ATTACH_NOTE].join("\n")
       : typed;
     // In the Learning Station the page you have open goes along, so the assistant reads what you read.
     const learn = learning.on ? { url: activeUrl ?? undefined, at: learning.videoAt.current ?? undefined } : undefined;
-    const text = learn?.url ? `${base}\n[Reading: ${learn.url}]` : base;
+    const read = learn?.url ? `${base}\n[Reading: ${learn.url}]` : base;
+    const text = shot ? `${read}\n[Panel screenshot${activeUrl ? `: ${activeUrl}` : ""}]` : read;
     setAttachments([]);
     setDropHint(false);
 
@@ -418,7 +431,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
       // queue: if a turn started here meanwhile (a queued message, a decision), this waits its turn instead of bouncing.
-      body: JSON.stringify({ text, thread_id: threadId ?? undefined, learn, queue: !!threadId }),
+      body: JSON.stringify({ text, thread_id: threadId ?? undefined, learn, queue: !!threadId, image: shot ?? undefined }),
       signal: ctl.signal,
     }));
   }, [auth, running, threadId, openThread, beginVoice, learning, activeUrl, agent]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1224,6 +1237,11 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
             </div>
             <p className="mx-auto mt-1.5 max-w-3xl px-1 text-[10px] text-[hsl(var(--fg-dim))]">
               Enter to send{running ? " (it goes next)" : ""} · <span className="font-mono">/thread</span> starts work on its own · <span className="font-mono">/</span> picks a skill · paste or drop a photo · Esc stops a turn
+              {panelSeen && !running && (
+                <> · <button type="button" onClick={() => browser.setShare(false)} data-slot="composer-panel-seen"
+                  title={`Each message you send carries one screenshot of the browser panel as you see it, so ${agent} sees it too. It isn't saved. Click to stop.`}
+                  className="inline-flex items-center gap-1 text-cyan-400 hover:underline"><Eye className="inline h-3 w-3" />{agent} sees the panel</button></>
+              )}
             </p>
           </form>
         </section>
@@ -1467,8 +1485,9 @@ export function AgentMark({ size = "sm" }: { size?: "sm" | "lg" }) {
 /** The part of a sent message you typed, and the lines the page added (attached files, the page you were reading). */
 function splitSent(text: string): { typed: string; kept: string[] } {
   const lines = text.split("\n");
-  const added = (l: string) => ATTACH_RE.test(l) || l === ATTACH_NOTE || READING_RE.test(l);
-  return { typed: lines.filter((l) => !added(l)).join("\n").trim(), kept: lines.filter(added) };
+  const added = (l: string) => ATTACH_RE.test(l) || l === ATTACH_NOTE || READING_RE.test(l) || SHOT_RE.test(l);
+  // An edit sends text only, so the screenshot line doesn't carry over to the edited message.
+  return { typed: lines.filter((l) => !added(l)).join("\n").trim(), kept: lines.filter((l) => added(l) && !SHOT_RE.test(l)) };
 }
 
 /** An edited message keeps the files and page that went with the original. */
@@ -1559,7 +1578,8 @@ function SentMessage({ text, token, onLink }: { text: string; token: string; onL
   const files = lines.map((l) => ATTACH_RE.exec(l)).filter((m): m is RegExpExecArray => !!m);
   // Learning Station: "[Reading: url]" becomes a chip, and "> " lines are a highlighted passage.
   const reading = lines.map((l) => READING_RE.exec(l)?.[1]).find(Boolean);
-  const rest = lines.filter((l) => !ATTACH_RE.test(l) && l !== ATTACH_NOTE && !READING_RE.test(l));
+  const shot = lines.some((l) => SHOT_RE.test(l));
+  const rest = lines.filter((l) => !ATTACH_RE.test(l) && l !== ATTACH_NOTE && !READING_RE.test(l) && !SHOT_RE.test(l));
   const quote = rest.filter((l) => l.startsWith("> ") || l === ">").map((l) => l.slice(2)).join("\n").trim();
   const body = (quote ? rest.filter((l) => !(l.startsWith("> ") || l === ">")) : rest).join("\n").trim();
   return (
@@ -1588,6 +1608,12 @@ function SentMessage({ text, token, onLink }: { text: string; token: string; onL
           className="dense flex max-w-[85%] items-center gap-1 rounded-full px-2 py-0.5 text-[10px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
           <BookOpen className="h-3 w-3 shrink-0" /><span className="truncate">while reading {hostOf(reading)}</span>
         </button>
+      )}
+      {shot && (
+        <span title="This message carried one screenshot of the browser panel as you saw it. The picture isn't kept."
+          className="dense flex max-w-[85%] items-center gap-1 rounded-full px-2 py-0.5 text-[10px] text-[hsl(var(--fg-dim))]" data-slot="sent-panel-shot">
+          <Camera className="h-3 w-3 shrink-0" /><span className="truncate">with a screenshot of the panel</span>
+        </span>
       )}
     </div>
   );

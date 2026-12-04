@@ -348,8 +348,17 @@ class HermesClient {
     sessionId?: string;
     previousResponseId?: string;
     conversationHistory?: Array<{ role: "user" | "assistant"; content: string }>;
+    /**
+     * An image that goes with this message (a data:image/... URL), sent as a native
+     * image part so a vision model sees the pixels. Used for the browser panel's screenshot.
+     */
+    image?: string;
   }): Promise<RunStartResponse> {
-    const body: Record<string, unknown> = { input: options.input };
+    const body: Record<string, unknown> = {
+      input: options.image
+        ? [{ role: "user", content: [{ type: "text", text: options.input }, { type: "image_url", image_url: { url: options.image } }] }]
+        : options.input,
+    };
     if (options.instructions) body.instructions = options.instructions;
     if (options.sessionId) body.session_id = options.sessionId;
     if (options.previousResponseId)

@@ -13,6 +13,8 @@ sign-ins work. The page asks the Console server, and the server runs this:
   browser_window.py focus <hwnd>                               -> brings it forward
   browser_window.py close <hwnd>
   browser_window.py alive <hwnd>                               -> prints 1 or 0
+  browser_window.py capture <hwnd|0> <left> <top> <width> <height> [<win l t r b>]
+                                                                -> the panel as a base64 JPEG (~1280px), never saved
 
 Coordinates are physical screen pixels. Only http and https addresses open.
 
@@ -94,11 +96,13 @@ def _rect(h: int) -> tuple[int, int, int, int]:
 TITLE_ENDINGS = ("Dark Horse", "Dark Horses", "Agentic OS")
 
 
-def app_window(near: tuple[int, int] | None = None, skip: int = 0) -> int:
+def app_window(near: tuple[int, int] | None = None, skip: int = 0, like: tuple[int, int, int, int] | None = None) -> int:
     """The Dark Horse window: a visible Chromium window titled '... Dark Horse' (or an old name).
 
     With several, prefer the one you're using (foreground) if the panel is on it, then the
     frontmost one under the panel's middle, then the foreground one, then the biggest.
+    like: the page's own window rect (left, top, right, bottom) as the page reports it; when
+    given, only windows at that spot count (two Dark Horse windows open side by side or stacked).
     """
     found: list[int] = []
 
@@ -116,6 +120,9 @@ def app_window(near: tuple[int, int] | None = None, skip: int = 0) -> int:
         return True
 
     user32.EnumWindows(EnumProc(cb), 0)
+    if like:
+        at = [h for h in found if all(abs(a - b) <= 16 for a, b in zip(_rect(h), like))]
+        found = at or found
     if not found:
         return 0
     fg = int(user32.GetForegroundWindow() or 0)
@@ -200,6 +207,181 @@ def fit(h: int, x: int, y: int, w: int, hgt: int) -> None:
         user32.SetWindowPos(h, 0, x, y, w, hgt, SWP_NOZORDER | SWP_NOACTIVATE)
 
 
+class _BIH(ctypes.Structure):
+    _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG), ("biPlanes", wt.WORD),
+                ("biBitCount", wt.WORD), ("biCompression", wt.DWORD), ("biSizeImage", wt.DWORD),
+                ("a", wt.LONG), ("b", wt.LONG), ("c", wt.DWORD), ("d", wt.DWORD)]
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [("d1", wt.DWORD), ("d2", wt.WORD), ("d3", wt.WORD), ("d4", ctypes.c_ubyte * 8)]
+
+    @classmethod
+    def of(cls, s: str) -> "_GUID":
+        import uuid
+        u = uuid.UUID(s)
+        return cls(u.fields[0], u.fields[1], u.fields[2], (ctypes.c_ubyte * 8)(*u.bytes[8:]))
+
+
+class _EncParam(ctypes.Structure):
+    _fields_ = [("guid", _GUID), ("count", wt.ULONG), ("type", wt.ULONG), ("value", ctypes.c_void_p)]
+
+
+class _EncParams(ctypes.Structure):
+    _fields_ = [("count", wt.UINT), ("param", _EncParam * 1)]
+
+
+def _gdi():
+    gdi32 = ctypes.WinDLL("gdi32")
+    user32.GetWindowDC.argtypes = [wt.HWND]
+    user32.GetWindowDC.restype = wt.HDC
+    user32.GetDC.argtypes = [wt.HWND]
+    user32.GetDC.restype = wt.HDC
+    user32.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
+    user32.PrintWindow.argtypes = [wt.HWND, wt.HDC, wt.UINT]
+    gdi32.CreateCompatibleDC.argtypes = [wt.HDC]
+    gdi32.CreateCompatibleDC.restype = wt.HDC
+    gdi32.CreateCompatibleBitmap.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int]
+    gdi32.CreateCompatibleBitmap.restype = wt.HBITMAP
+    gdi32.SelectObject.argtypes = [wt.HDC, wt.HGDIOBJ]
+    gdi32.SelectObject.restype = wt.HGDIOBJ
+    gdi32.GetDIBits.argtypes = [wt.HDC, wt.HBITMAP, wt.UINT, wt.UINT, ctypes.c_void_p, ctypes.c_void_p, wt.UINT]
+    gdi32.DeleteObject.argtypes = [wt.HGDIOBJ]
+    gdi32.DeleteDC.argtypes = [wt.HDC]
+    gdi32.SetStretchBltMode.argtypes = [wt.HDC, ctypes.c_int]
+    gdi32.StretchBlt.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                 wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.DWORD]
+    return gdi32
+
+
+def _jpeg(hbmp, quality: int) -> bytes:
+    """Encode a GDI bitmap as JPEG in memory with GDI+ (built into Windows: no Pillow needed)."""
+    gp = ctypes.WinDLL("gdiplus")
+    ole = ctypes.WinDLL("ole32")
+
+    class _StartIn(ctypes.Structure):
+        _fields_ = [("version", wt.UINT), ("cb", ctypes.c_void_p), ("noThread", wt.BOOL), ("noCodecs", wt.BOOL)]
+
+    token = ctypes.c_size_t()
+    if gp.GdiplusStartup(ctypes.byref(token), ctypes.byref(_StartIn(1, None, False, False)), None):
+        raise OSError("GDI+ didn't start")
+    bmp = ctypes.c_void_p()
+    stream = ctypes.c_void_p()
+    try:
+        if gp.GdipCreateBitmapFromHBITMAP(ctypes.c_void_p(hbmp), None, ctypes.byref(bmp)):
+            raise OSError("GDI+ couldn't read the bitmap")
+        ole.CreateStreamOnHGlobal.argtypes = [ctypes.c_void_p, wt.BOOL, ctypes.POINTER(ctypes.c_void_p)]
+        if ole.CreateStreamOnHGlobal(None, True, ctypes.byref(stream)):
+            raise OSError("no memory stream")
+        q = wt.ULONG(quality)
+        params = _EncParams(1, (_EncParam * 1)(_EncParam(_GUID.of("1d5be4b5-fa4a-452d-9cdd-5db35105e7eb"), 1, 4,
+                                                         ctypes.cast(ctypes.byref(q), ctypes.c_void_p))))
+        jpeg = _GUID.of("557cf401-1a04-11d3-9a73-0000f81ef32e")
+        if gp.GdipSaveImageToStream(bmp, stream, ctypes.byref(jpeg), ctypes.byref(params)):
+            raise OSError("JPEG encode failed")
+        hglobal = ctypes.c_void_p()
+        ole.GetHGlobalFromStream.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        ole.GetHGlobalFromStream(stream, ctypes.byref(hglobal))
+        kernel32.GlobalSize.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalSize.restype = ctypes.c_size_t
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        size = kernel32.GlobalSize(hglobal)
+        ptr = kernel32.GlobalLock(hglobal)
+        try:
+            return ctypes.string_at(ptr, size)
+        finally:
+            kernel32.GlobalUnlock(hglobal)
+    finally:
+        if stream:  # IUnknown::Release (vtable slot 2) frees the memory too
+            release = ctypes.WINFUNCTYPE(wt.ULONG, ctypes.c_void_p)(ctypes.cast(stream, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0][2])
+            release(stream)
+        if bmp:
+            gp.GdipDisposeImage(bmp)
+        gp.GdiplusShutdown(token)
+
+
+def _shot(src: int, box: tuple[int, int, int, int], max_w: int, quality: int) -> bytes | None:
+    """One picture of box (l, t, w, h, in the source's own pixels), shrunk to max_w wide, as JPEG bytes.
+
+    src: a window handle, drawn with PrintWindow (its own pixels, even where something covers it);
+    0: the screen itself. Returns None when the picture comes back empty (all black).
+    """
+    gdi32 = _gdi()
+    bx, by, bw, bh = box
+    if bw <= 20 or bh <= 20:
+        return None
+    screen = user32.GetDC(None)
+    src_dc = mem = full = old_full = None
+    try:
+        if src:
+            l, t, r, b = _rect(src)
+            if r - l <= 0 or b - t <= 0 or user32.IsIconic(src):
+                return None
+            src_dc = gdi32.CreateCompatibleDC(screen)
+            full = gdi32.CreateCompatibleBitmap(screen, r - l, b - t)
+            old_full = gdi32.SelectObject(src_dc, full)
+            if not user32.PrintWindow(src, src_dc, 2):  # PW_RENDERFULLCONTENT: Chromium's content too
+                return None
+            from_dc = src_dc
+        else:
+            from_dc = screen
+        ow = min(bw, max_w)
+        oh = max(1, round(bh * ow / bw))
+        mem = gdi32.CreateCompatibleDC(screen)
+        out = gdi32.CreateCompatibleBitmap(screen, ow, oh)
+        old = gdi32.SelectObject(mem, out)
+        try:
+            gdi32.SetStretchBltMode(mem, 4)  # HALFTONE: smooth downscale
+            gdi32.StretchBlt(mem, 0, 0, ow, oh, from_dc, bx, by, bw, bh, 0x00CC0020)  # SRCCOPY
+            gdi32.SelectObject(mem, old)
+            bi = _BIH(ctypes.sizeof(_BIH), ow, -oh, 1, 32, 0, 0, 0, 0, 0, 0)
+            buf = ctypes.create_string_buffer(ow * oh * 4)
+            gdi32.GetDIBits(mem, out, 0, oh, buf, ctypes.byref(bi), 0)
+            if not buf.raw.strip(b"\x00"):  # PrintWindow can come back black on some GPU paths
+                return None
+            return _jpeg(out, quality)
+        finally:
+            gdi32.DeleteObject(out)
+    finally:
+        if mem:
+            gdi32.DeleteDC(mem)
+        if src_dc:
+            gdi32.SelectObject(src_dc, old_full)
+            gdi32.DeleteObject(full)
+            gdi32.DeleteDC(src_dc)
+        user32.ReleaseDC(None, screen)
+
+
+def capture(h: int, x: int, y: int, w: int, hgt: int, like: tuple[int, int, int, int] | None = None,
+            max_w: int = 1280, quality: int = 72) -> str:
+    """What the browser panel shows right now, as a base64 JPEG (at most ~1280px wide), never saved.
+
+    h: the page's own window when it is over the panel (its pixels, even if partly covered);
+    0: the panel area of the Dark Horse window (frames, the Reader, the video player).
+    Uses only Windows itself (GDI + GDI+), so it works with any Python. Nothing touches the
+    disk: the image only goes back on stdout to the server.
+    """
+    import base64
+
+    data = None
+    if h and user32.IsWindow(h):
+        l, t, r, b = _rect(h)
+        data = _shot(h, (0, 0, r - l, b - t), max_w, quality)
+        sx, sy, sw, sh = l, t, r - l, b - t
+    else:
+        sx, sy, sw, sh = x, y, w, hgt
+        app = app_window((x + w // 2, y + hgt // 2), like=like)
+        if app:
+            l, t, r, b = _rect(app)
+            cx, cy = max(0, x - l), max(0, y - t)
+            data = _shot(app, (cx, cy, min(r - l, x - l + w) - cx, min(b - t, y - t + hgt) - cy), max_w, quality)
+    if data is None:  # fall back to the screen under the panel
+        data = _shot(0, (sx, sy, sw, sh), max_w, quality)
+    return base64.b64encode(data).decode("ascii") if data else ""
+
+
 def open_window(url: str, x: int, y: int, w: int, hgt: int) -> int:
     if urlparse(url).scheme not in ("http", "https"):
         raise SystemExit("only http and https addresses open")
@@ -229,6 +411,11 @@ def main(argv: list[str]) -> int:
     if cmd == "open":
         url, *nums = argv[2:7]
         print(open_window(url, *(int(float(n)) for n in nums)))
+        return 0
+    if cmd == "capture":
+        h = int(argv[2])
+        nums = [int(float(n)) for n in argv[3:11]]
+        print(capture(h, *nums[:4], like=tuple(nums[4:8]) if len(nums) == 8 else None))
         return 0
     h = int(argv[2])
     if not user32.IsWindow(h):
