@@ -12,6 +12,7 @@ export const dynamic = "force-dynamic";
  * Edge app window (your normal profile, so sign-ins work) placed right over the
  * panel. The app window itself silently refuses pop-ups, so the server opens it.
  *   open  { url, rect }   focus { hwnd }   place { hwnd, rect }   show { hwnd }   park { hwnd }
+ *   fit { hwnd, rect }  (the panel's lock: snaps the window back over the panel, no focus change)
  *   close { hwnd }   alive { hwnd }
  * While shown, the page window is owned by the app window, so the chat can't cover it.
  * rect is in physical screen pixels: { x, y, w, h }.
@@ -47,10 +48,10 @@ export async function POST(req: NextRequest) {
     const hwnd = Math.floor(Number(body.hwnd));
     if (!(hwnd > 0)) return NextResponse.json({ ok: false, error: "no window" }, { status: 400 });
     const action = body.action;
-    if (action !== "focus" && action !== "close" && action !== "alive" && action !== "place" && action !== "show" && action !== "park") {
+    if (action !== "focus" && action !== "close" && action !== "alive" && action !== "place" && action !== "fit" && action !== "show" && action !== "park") {
       return NextResponse.json({ ok: false, error: "unknown action" }, { status: 400 });
     }
-    const out = await run(action === "place" ? ["place", String(hwnd), ...rect] : [action, String(hwnd)]);
+    const out = await run(action === "place" || action === "fit" ? [action, String(hwnd), ...rect] : [action, String(hwnd)]);
     return NextResponse.json({ ok: out === "1", hwnd });
   } catch (e) {
     return NextResponse.json({ ok: false, error: (e as Error).message }, { status: 500 });

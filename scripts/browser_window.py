@@ -6,6 +6,8 @@ sign-ins work. The page asks the Console server, and the server runs this:
 
   browser_window.py open  <url> <left> <top> <width> <height>   -> prints the window handle
   browser_window.py place <hwnd> <left> <top> <width> <height>  -> moves it, brings it forward
+  browser_window.py fit   <hwnd> <left> <top> <width> <height>  -> locks it onto the panel: moves/sizes it
+                                                                   there if it isn't, never takes the keyboard
   browser_window.py show  <hwnd>                                -> puts it back over the panel, without taking the keyboard
   browser_window.py park  <hwnd>                                -> lets it drop behind the app (panel hidden, other tab)
   browser_window.py focus <hwnd>                               -> brings it forward
@@ -38,7 +40,7 @@ except (AttributeError, OSError):
 
 EnumProc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
 user32.EnumWindows.argtypes = [EnumProc, wt.LPARAM]
-for fn in ("IsWindow", "IsWindowVisible", "IsIconic", "SetForegroundWindow", "BringWindowToTop"):
+for fn in ("IsWindow", "IsWindowVisible", "IsIconic", "IsZoomed", "SetForegroundWindow", "BringWindowToTop"):
     getattr(user32, fn).argtypes = [wt.HWND]
 user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]
 user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
@@ -56,6 +58,7 @@ user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
 SW_RESTORE, SWP_SHOWWINDOW, HWND_TOP, WM_CLOSE = 9, 0x0040, 0, 0x0010
 SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = 0x0001, 0x0002, 0x0010
 SW_SHOWNOACTIVATE, GWLP_HWNDPARENT, GW_OWNER = 4, -8, 4
+SWP_NOZORDER = 0x0004
 
 
 def edge() -> str:
@@ -181,6 +184,18 @@ def place(h: int, x: int, y: int, w: int, hgt: int) -> None:
     forward(h)
 
 
+def fit(h: int, x: int, y: int, w: int, hgt: int) -> None:
+    """Lock the page onto the panel: if it was moved, resized, maximized or the app moved,
+    put it back exactly over the panel. Keeps its place in the stacking order and never takes
+    the keyboard, so it can run every few seconds while you type in the chat."""
+    if user32.IsIconic(h) or user32.IsZoomed(h):
+        user32.ShowWindow(h, SW_SHOWNOACTIVATE)
+    w, hgt = max(320, w), max(240, hgt)
+    own(h, (x + w // 2, y + hgt // 2))
+    if _rect(h) != (x, y, x + w, y + hgt):
+        user32.SetWindowPos(h, 0, x, y, w, hgt, SWP_NOZORDER | SWP_NOACTIVATE)
+
+
 def open_window(url: str, x: int, y: int, w: int, hgt: int) -> int:
     if urlparse(url).scheme not in ("http", "https"):
         raise SystemExit("only http and https addresses open")
@@ -217,6 +232,8 @@ def main(argv: list[str]) -> int:
         return 0
     if cmd == "place":
         place(h, *(int(float(n)) for n in argv[3:7]))
+    elif cmd == "fit":
+        fit(h, *(int(float(n)) for n in argv[3:7]))
     elif cmd == "show":
         show(h)
     elif cmd == "park":
