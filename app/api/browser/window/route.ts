@@ -1,0 +1,56 @@
+import { NextRequest, NextResponse } from "next/server";
+import { execFile } from "node:child_process";
+import { join } from "node:path";
+import { validateToken } from "@/lib/auth";
+
+export const dynamic = "force-dynamic";
+
+/**
+ * POST /api/browser/window  { action, url?, hwnd?, rect? }  ->  { ok, hwnd }
+ *
+ * The browser panel's real windows. A site that won't load in a frame opens in an
+ * Edge app window (your normal profile, so sign-ins work) placed right over the
+ * panel. The app window itself silently refuses pop-ups, so the server opens it.
+ *   open  { url, rect }   focus { hwnd }   place { hwnd, rect }   close { hwnd }   alive { hwnd }
+ * rect is in physical screen pixels: { x, y, w, h }.
+ */
+const SCRIPT = join(process.cwd(), "scripts", "browser_window.py");
+const PYTHON = process.env.AGENTIC_OS_PYTHON || (process.platform === "win32" ? "python" : "python3");
+
+type Rect = { x: number; y: number; w: number; h: number };
+
+function run(args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(PYTHON, [SCRIPT, ...args], { timeout: 20_000, windowsHide: true, env: { ...process.env, PYTHONIOENCODING: "utf-8" } },
+      (err, out, errOut) => (err ? reject(new Error(String(errOut || err.message).trim())) : resolve(String(out).trim())));
+  });
+}
+
+const n = (v: unknown) => String(Math.round(Number(v) || 0));
+
+export async function POST(req: NextRequest) {
+  if (!validateToken(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  if (process.platform !== "win32") return NextResponse.json({ ok: false, error: "real windows open on Windows only" });
+  const body = (await req.json().catch(() => ({}))) as { action?: string; url?: string; hwnd?: number; rect?: Rect };
+  const r = body.rect ?? { x: 120, y: 120, w: 1100, h: 800 };
+  const rect = [n(r.x), n(r.y), n(r.w), n(r.h)];
+  try {
+    if (body.action === "open") {
+      let url: URL;
+      try { url = new URL(String(body.url ?? "")); } catch { return NextResponse.json({ ok: false, error: "not a URL" }, { status: 400 }); }
+      if (url.protocol !== "http:" && url.protocol !== "https:") return NextResponse.json({ ok: false, error: "only http and https pages open" }, { status: 400 });
+      const hwnd = Number(await run(["open", url.toString(), ...rect]));
+      return NextResponse.json({ ok: hwnd > 0, hwnd });
+    }
+    const hwnd = Math.floor(Number(body.hwnd));
+    if (!(hwnd > 0)) return NextResponse.json({ ok: false, error: "no window" }, { status: 400 });
+    const action = body.action;
+    if (action !== "focus" && action !== "close" && action !== "alive" && action !== "place") {
+      return NextResponse.json({ ok: false, error: "unknown action" }, { status: 400 });
+    }
+    const out = await run(action === "place" ? ["place", String(hwnd), ...rect] : [action, String(hwnd)]);
+    return NextResponse.json({ ok: out === "1", hwnd });
+  } catch (e) {
+    return NextResponse.json({ ok: false, error: (e as Error).message }, { status: 500 });
+  }
+}
