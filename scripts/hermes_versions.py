@@ -138,7 +138,7 @@ class Versions:
         inside = self.install_state(tree)
         outside = self.root.parent / "hermes-envs" / inside.name
         if inside.is_junction():
-            return outside
+            return Path(os.path.realpath(inside))
         outside.parent.mkdir(parents=True, exist_ok=True)
         if inside.exists():
             if outside.exists():
@@ -147,6 +147,11 @@ class Versions:
         else:
             outside.mkdir(exist_ok=True)
         inside.parent.mkdir(parents=True, exist_ok=True)
+        # Point the junction at the folder's real place on disk. Run from inside a packaged
+        # (MSIX) app such as the Claude desktop app, a new folder under AppData\Local lands in
+        # that app's private copy (Packages\<app>\LocalCache\Local); programs started any other
+        # way, like the gateway, can't see it there by its AppData\Local name, only by its real one.
+        outside = Path(os.path.realpath(outside))
         make_junction(outside, inside)
         return outside
 

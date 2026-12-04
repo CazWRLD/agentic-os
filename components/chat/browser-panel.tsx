@@ -2,14 +2,16 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isVideoUrl, youtubeId } from "./use-learning";
-import { Bot, BookOpen, ExternalLink, Globe, Loader2, Maximize2, Monitor, MonitorPlay, Plus, RotateCw, ShieldAlert, Smartphone, Tablet, X } from "lucide-react";
+import { bare, forget, hostOf, remember, suggest, type Visit } from "./browser-history";
+import { AppWindow, Bot, BookOpen, Clock, ExternalLink, Globe, Loader2, Maximize2, Monitor, MonitorPlay, Plus, RotateCw, ShieldAlert, Smartphone, Tablet, X } from "lucide-react";
 
 /**
  * Browser panel beside the chat: tabs of pages you or the assistant opened.
  *
  * Pages load in a frame. Before loading, the panel asks /api/chat/frame
  * whether the site allows being framed; most big sites don't, and a blocked
- * frame is just blank, so those tabs show an "open in a new window" card.
+ * frame is just blank, so those pages open in a real browser window laid
+ * over the panel instead. The address bar suggests sites you've been to.
  * Local dev servers and your own builds load right in the panel, at the panel's
  * width or at desktop, tablet and phone sizes.
  */
@@ -22,6 +24,8 @@ export type BrowserTab = {
   nonce: number;
   embeddable: boolean | null; // null = checking
   reason?: string;
+  /** The page is open in its own browser window, because the site won't load in a frame. */
+  popped?: boolean;
 };
 
 const DEVICES = {
@@ -61,7 +65,66 @@ export function useBrowser(token: string) {
   const tabsRef = useRef<BrowserTab[]>([]);
   const commit = useCallback((next: BrowserTab[]) => { tabsRef.current = next; setTabs(next); }, []);
 
-  const check = useCallback(async (id: number, url: string) => {
+  // Pages that won't load in a frame open in a real browser window laid over the panel.
+  // The panel tells the hook where its page area is on screen, and whether to pop pages out
+  // (the Learning Station shows its Reader for those instead).
+  const placeRef = useRef<(() => DOMRect | null) | null>(null);
+  const autoPopRef = useRef(true);
+  const windows = useRef(new Map<number, Window>());
+
+  const setPopped = useCallback((id: number, popped: boolean) => {
+    tabsRef.current = tabsRef.current.map((t) => (t.id === id ? { ...t, popped } : t));
+    setTabs(tabsRef.current);
+  }, []);
+
+  /** Open the tab's page in its own window over the panel. False if the browser blocked the window. */
+  const popOut = useCallback((id: number, url?: string) => {
+    const tab = tabsRef.current.find((t) => t.id === id);
+    const target = url ?? tab?.url;
+    if (!target) return false;
+    const r = placeRef.current?.();
+    const chromeX = Math.max(0, (window.outerWidth - window.innerWidth) / 2);
+    const chromeY = Math.max(0, window.outerHeight - window.innerHeight - chromeX);
+    const w = Math.round(Math.max(480, r?.width ?? 1000));
+    const h = Math.round(Math.max(420, r?.height ?? 760));
+    const left = Math.round(window.screenX + chromeX + (r?.left ?? 80));
+    const top = Math.round(window.screenY + chromeY + (r?.top ?? 80));
+    let win: Window | null = null;
+    try {
+      win = window.open(target, `darkhorses-tab-${id}`, `popup=yes,width=${w},height=${h},left=${left},top=${top}`);
+    } catch { win = null; }
+    if (!win) return false;
+    try { win.focus(); } catch { /* another origin: focus is best effort */ }
+    windows.current.set(id, win);
+    setPopped(id, true);
+    return true;
+  }, [setPopped]);
+
+  const closeWindow = useCallback((id: number) => {
+    const w = windows.current.get(id);
+    windows.current.delete(id);
+    try { w?.close(); } catch { /* already gone */ }
+  }, []);
+
+  // Notice when you close a popped-out window yourself, so the tab offers to open it again.
+  useEffect(() => {
+    const t = setInterval(() => {
+      for (const [id, w] of windows.current) {
+        if (w.closed) { windows.current.delete(id); setPopped(id, false); }
+      }
+    }, 1500);
+    return () => clearInterval(t);
+  }, [setPopped]);
+
+  // Close popped-out windows along with the app.
+  useEffect(() => {
+    const bye = () => { for (const w of windows.current.values()) { try { w.close(); } catch { /* gone */ } } };
+    window.addEventListener("pagehide", bye);
+    return () => window.removeEventListener("pagehide", bye);
+  }, []);
+
+  const check = useCallback(async (id: number, url: string, mine: boolean) => {
+    const asked = Date.now();
     let embeddable = true;
     let reason: string | undefined;
     try {
@@ -70,41 +133,68 @@ export function useBrowser(token: string) {
       embeddable = d.embeddable !== false;
       reason = d.reason;
     } catch { /* let the frame try */ }
+    const still = tabsRef.current.some((t) => t.id === id && t.url === url);
     tabsRef.current = tabsRef.current.map((t) => (t.id === id && t.url === url ? { ...t, embeddable, reason } : t));
     setTabs(tabsRef.current);
-  }, [token]);
+    // Something you opened yourself goes straight to a real window. Browsers only allow that
+    // for a few seconds after a click or key press, so past that the tab shows a button instead.
+    if (still && !embeddable && mine && autoPopRef.current && Date.now() - asked < 4500) popOut(id, url);
+  }, [token, popOut]);
 
   /** Open a URL: focus the tab that already has it, or add a new tab. */
   const openUrl = useCallback((raw: string, by: "agent" | "you" = "you", reveal = true) => {
     const url = normalizeUrl(raw);
     if (!url) return;
+    remember(url);
     const hit = tabsRef.current.find((t) => t.url === url);
-    if (hit) setActive(hit.id);
-    else {
+    if (hit) {
+      setActive(hit.id);
+      const w = windows.current.get(hit.id);
+      if (w && !w.closed) { try { w.focus(); } catch { /* best effort */ } }
+    } else {
       const id = nextId++;
-      commit([...tabsRef.current, { id, url, by, nonce: 0, embeddable: null } satisfies BrowserTab].slice(-12));
+      const kept = [...tabsRef.current, { id, url, by, nonce: 0, embeddable: null } satisfies BrowserTab];
+      for (const gone of kept.slice(0, -12)) closeWindow(gone.id);
+      commit(kept.slice(-12));
       setActive(id);
-      void check(id, url);
+      void check(id, url, by === "you");
     }
     if (reveal) setOpen(true);
-  }, [check, commit]);
+  }, [check, commit, closeWindow]);
 
   const navigate = useCallback((id: number, raw: string) => {
     const url = normalizeUrl(raw);
     if (!url) return;
-    commit(tabsRef.current.map((t) => (t.id === id ? { ...t, url, nonce: t.nonce + 1, embeddable: null, reason: undefined } : t)));
-    void check(id, url);
-  }, [check, commit]);
+    remember(url);
+    const w = windows.current.get(id);
+    if (w && !w.closed) {
+      // The page is already in its own window: send that window to the new address too.
+      commit(tabsRef.current.map((t) => (t.id === id ? { ...t, url, nonce: t.nonce + 1, embeddable: null, reason: undefined } : t)));
+      popOut(id, url);
+      void check(id, url, false);
+      return;
+    }
+    commit(tabsRef.current.map((t) => (t.id === id ? { ...t, url, nonce: t.nonce + 1, embeddable: null, reason: undefined, popped: false } : t)));
+    void check(id, url, true);
+  }, [check, commit, popOut]);
 
   const reload = useCallback((id: number) => commit(tabsRef.current.map((t) => (t.id === id ? { ...t, nonce: t.nonce + 1 } : t))), [commit]);
 
   const close = useCallback((id: number) => {
+    closeWindow(id);
     const ts = tabsRef.current;
     const i = ts.findIndex((t) => t.id === id);
     const rest = ts.filter((t) => t.id !== id);
     commit(rest);
     setActive((cur) => (cur === id ? (rest[Math.max(0, i - 1)]?.id ?? null) : cur));
-  }, [commit]);
+  }, [commit, closeWindow]);
+
+  /** Bring a popped-out page's window to the front (or open it again if it was closed). */
+  const focusWindow = useCallback((id: number) => {
+    const w = windows.current.get(id);
+    if (w && !w.closed) { try { w.focus(); return true; } catch { /* reopen below */ } }
+    return popOut(id);
+  }, [popOut]);
 
   // The assistant's own browser, shown live as a pinned first tab.
   const [screen, setScreen] = useState(false);
@@ -118,7 +208,8 @@ export function useBrowser(token: string) {
     setActive((cur) => (cur === SCREEN ? (tabsRef.current[tabsRef.current.length - 1]?.id ?? null) : cur));
   }, []);
 
-  return { token, tabs, active, setActive, open, setOpen, openUrl, navigate, reload, close, screen, showScreen, hideScreen };
+  return { token, tabs, active, setActive, open, setOpen, openUrl, navigate, reload, close, screen, showScreen, hideScreen,
+    popOut, focusWindow, closeWindow, placeRef, autoPopRef };
 }
 
 /** The active-tab id of the assistant's screen tab. */
@@ -162,14 +253,19 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
     return () => ro.disconnect();
   }, [device, b.open]);
 
-  const go = (e: React.FormEvent) => {
-    e.preventDefault();
+  // Tell the hook where the page area sits, so a popped-out window lands right over it.
+  useEffect(() => {
+    b.placeRef.current = () => stage.current?.getBoundingClientRect() ?? null;
+    b.autoPopRef.current = !learn;
+  }, [b.placeRef, b.autoPopRef, learn]);
+
+  const go = (value: string) => {
     if (onScreen) {
-      const url = normalizeUrl(address);
-      if (url && url !== agentUrl && onAgentOpen) onAgentOpen(url);
+      const url = normalizeUrl(value);
+      if (url && url !== agentUrl && onAgentOpen) { remember(url); onAgentOpen(url); }
       else if (url) b.openUrl(url, "you");
-    } else if (tab) b.navigate(tab.id, address);
-    else b.openUrl(address, "you");
+    } else if (tab) b.navigate(tab.id, value);
+    else b.openUrl(value, "you");
   };
 
   const d = DEVICES[device];
@@ -213,16 +309,13 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
 
       {/* Address bar + sizes */}
       <div className="flex items-center gap-1.5 border-b border-[hsl(var(--border-default))] px-2 py-1.5">
-        <form onSubmit={go} className="flex min-w-0 flex-1 items-center rounded-md border border-[hsl(var(--border-default))] px-2 py-1">
-          <input value={address} onChange={(e) => setAddress(e.target.value)}
-            placeholder={onScreen ? `Send ${agent} to an address or topic` : learn ? "Address, or a topic to look up" : "Address, a topic, or a port like 3000"}
-            title={onScreen ? `Press Enter to send ${agent} there` : undefined}
-            aria-label="Address" className="min-w-0 flex-1 bg-transparent font-mono text-xs outline-none" />
-        </form>
+        <AddressBar value={address} onChange={setAddress} onGo={go}
+          placeholder={onScreen ? `Send ${agent} to an address or topic` : learn ? "Address, or a topic to look up" : "Address, a topic, or a port like 3000"}
+          title={onScreen ? `Press Enter to send ${agent} there` : undefined} />
         {tab && (
           <>
-            <button type="button" onClick={() => b.reload(tab.id)} title="Reload" aria-label="Reload" className="rounded p-1.5 hover:bg-[hsl(var(--border-default))]/40"><RotateCw className="h-3.5 w-3.5" /></button>
-            <a href={tab.url} target="_blank" rel="noreferrer" title="Open in a new window" aria-label="Open in a new window" className="rounded p-1.5 hover:bg-[hsl(var(--border-default))]/40"><ExternalLink className="h-3.5 w-3.5" /></a>
+            <button type="button" onClick={() => (tab.popped ? b.popOut(tab.id) : b.reload(tab.id))} title="Reload" aria-label="Reload" className="rounded p-1.5 hover:bg-[hsl(var(--border-default))]/40"><RotateCw className="h-3.5 w-3.5" /></button>
+            <button type="button" onClick={() => b.popOut(tab.id)} title="Open in its own window" aria-label="Open in its own window" className="rounded p-1.5 hover:bg-[hsl(var(--border-default))]/40"><ExternalLink className="h-3.5 w-3.5" /></button>
           </>
         )}
         {learn && (
@@ -270,21 +363,41 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
             allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen />
         ) : tab.embeddable === null ? (
           <p className="m-auto text-xs text-[hsl(var(--fg-dim))]">Checking {tab.url}…</p>
+        ) : tab.popped ? (
+          <div className="m-auto max-w-sm rounded-lg border border-[hsl(var(--border-default))] p-5 text-center text-sm">
+            <AppWindow className="mx-auto mb-2 h-6 w-6 text-cyan-400" />
+            <p className="mb-1 font-medium">Open in its own window</p>
+            <p className="mb-4 text-xs text-[hsl(var(--fg-dim))]">
+              {hostOf(tab.url)} won&apos;t load inside the panel, so it opened in a real browser window right over it, where sign-ins work normally.
+            </p>
+            <div className="flex flex-wrap justify-center gap-2">
+              <button type="button" onClick={() => b.focusWindow(tab.id)}
+                className="inline-flex items-center gap-1.5 rounded-md bg-cyan-500/15 px-3 py-1.5 text-xs text-cyan-300 hover:bg-cyan-500/25">
+                <AppWindow className="h-3.5 w-3.5" /> Bring it forward
+              </button>
+              <button type="button" onClick={() => b.close(tab.id)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[hsl(var(--border-default))] px-3 py-1.5 text-xs hover:bg-[hsl(var(--border-default))]/40">
+                <X className="h-3.5 w-3.5" /> Close it
+              </button>
+            </div>
+            <p className="mt-3 break-all font-mono text-[10px] text-[hsl(var(--fg-dim))]">{tab.url}</p>
+          </div>
         ) : tab.embeddable === false ? (
           <div className="m-auto max-w-sm rounded-lg border border-[hsl(var(--border-default))] p-5 text-center text-sm">
             <ShieldAlert className="mx-auto mb-2 h-6 w-6 text-amber-400" />
-            <p className="mb-1 font-medium">Can&apos;t show this page here</p>
-            <p className="mb-4 text-xs text-[hsl(var(--fg-dim))]">{tab.reason ?? "This site blocks being shown inside another page."}</p>
+            <p className="mb-1 font-medium">{hostOf(tab.url)} won&apos;t load inside the panel</p>
+            <p className="mb-4 text-xs text-[hsl(var(--fg-dim))]">Open it in a real browser window over the panel, where sign-ins work normally.</p>
             <div className="flex flex-wrap justify-center gap-2">
+              <button type="button" onClick={() => b.popOut(tab.id)} autoFocus
+                className="inline-flex items-center gap-1.5 rounded-md bg-cyan-500/15 px-3 py-1.5 text-xs text-cyan-300 hover:bg-cyan-500/25">
+                <AppWindow className="h-3.5 w-3.5" /> Open in a window
+              </button>
               {onAgentOpen && (
                 <button type="button" onClick={() => onAgentOpen(tab.url)} title={`${agent} opens it in ${agent}'s own browser, and you watch it live here`}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-cyan-500/15 px-3 py-1.5 text-xs text-cyan-300 hover:bg-cyan-500/25">
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[hsl(var(--border-default))] px-3 py-1.5 text-xs hover:bg-[hsl(var(--border-default))]/40">
                   <MonitorPlay className="h-3.5 w-3.5" /> Have {agent} open it
                 </button>
               )}
-              <a href={tab.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-md border border-[hsl(var(--border-default))] px-3 py-1.5 text-xs hover:bg-[hsl(var(--border-default))]/40">
-                <ExternalLink className="h-3.5 w-3.5" /> Open in a new window
-              </a>
             </div>
             <p className="mt-3 break-all font-mono text-[10px] text-[hsl(var(--fg-dim))]">{tab.url}</p>
           </div>
@@ -305,6 +418,135 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
         )}
       </div>
     </section>
+  );
+}
+
+/**
+ * The address bar: suggests sites you've been to as you type, finishes the address
+ * inline (like a regular browser; Delete or Backspace takes the finish back off),
+ * and lets you pick with the arrow keys. Enter goes; Esc closes the list.
+ */
+function AddressBar({ value, onChange, onGo, placeholder, title }: {
+  value: string;
+  onChange: (v: string) => void;
+  onGo: (v: string) => void;
+  placeholder: string;
+  title?: string;
+}) {
+  const input = useRef<HTMLInputElement | null>(null);
+  const [list, setList] = useState<Visit[]>([]);
+  const [open, setOpen] = useState(false);
+  const [pick, setPick] = useState(-1);
+  const typed = useRef("");
+  const finish = useRef<{ from: number; to: number } | null>(null);
+
+  // Put the selection on the inline finish once React has written the value.
+  useEffect(() => {
+    const f = finish.current;
+    const el = input.current;
+    if (f && el && document.activeElement === el) el.setSelectionRange(f.from, f.to);
+  }, [value]);
+
+  const refresh = (q: string, complete: boolean) => {
+    typed.current = q;
+    const s = suggest(q);
+    setList(s);
+    setOpen(s.length > 0);
+    setPick(-1);
+    finish.current = null;
+    if (complete && q.trim() && !/\s/.test(q)) {
+      const lead = q.replace(/^https?:\/\//i, "").replace(/^www\./i, "");
+      const hit = s.find((v) => bare(v.url).toLowerCase().startsWith(lead.toLowerCase()));
+      if (hit && lead) {
+        const full = q + bare(hit.url).slice(lead.length);
+        if (full !== q) {
+          finish.current = { from: q.length, to: full.length };
+          onChange(full);
+          return;
+        }
+      }
+    }
+    onChange(q);
+  };
+
+  const choose = (v: Visit) => {
+    setOpen(false);
+    finish.current = null;
+    onChange(v.url);
+    onGo(v.url);
+    input.current?.blur();
+  };
+
+  const onKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (!list.length) return;
+      e.preventDefault();
+      setOpen(true);
+      const n = e.key === "ArrowDown" ? (pick + 1) % list.length : (pick <= 0 ? list.length - 1 : pick - 1);
+      setPick(n);
+      finish.current = null;
+      onChange(bare(list[n].url));
+    } else if (e.key === "Escape") {
+      if (open || finish.current) {
+        e.preventDefault();
+        setOpen(false);
+        if (finish.current) { finish.current = null; onChange(typed.current); }
+      }
+    } else if (e.key === "Delete" && e.shiftKey && pick >= 0 && list[pick]) {
+      // Shift+Delete on a highlighted suggestion forgets it, like a regular browser.
+      e.preventDefault();
+      forget(list[pick].url);
+      const s = suggest(typed.current);
+      setList(s);
+      setPick(-1);
+      onChange(typed.current);
+    }
+  };
+
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); setOpen(false); finish.current = null; onGo(value); input.current?.blur(); }}
+      className="relative flex min-w-0 flex-1 items-center rounded-md border border-[hsl(var(--border-default))] px-2 py-1 focus-within:border-cyan-500/50">
+      <input ref={input} value={value} spellCheck={false} autoComplete="off"
+        onChange={(e) => refresh(e.target.value, (e.nativeEvent as InputEvent).inputType?.startsWith("insert") ?? false)}
+        onFocus={(e) => {
+          // A new tab offers the sites you go to most; a page's own address just selects for retyping.
+          e.target.select();
+          typed.current = value;
+          const s = value ? [] : suggest("");
+          setList(s);
+          setOpen(s.length > 0);
+        }}
+        onBlur={() => setTimeout(() => setOpen(false), 120)}
+        onKeyDown={onKey}
+        placeholder={placeholder} title={title}
+        role="combobox" aria-expanded={open} aria-controls="address-suggestions" aria-autocomplete="both"
+        aria-activedescendant={pick >= 0 ? `address-suggestion-${pick}` : undefined}
+        aria-label="Address" className="min-w-0 flex-1 bg-transparent font-mono text-xs outline-none" />
+      {open && list.length > 0 && (
+        <ul id="address-suggestions" role="listbox"
+          className="absolute left-0 right-0 top-full z-30 mt-1 overflow-hidden rounded-md border border-[hsl(var(--border-default))] bg-[hsl(var(--background))] py-1 shadow-2xl">
+          {list.map((v, i) => (
+            <li key={v.url} id={`address-suggestion-${i}`} role="option" aria-selected={i === pick}
+              onMouseDown={(e) => { e.preventDefault(); choose(v); }} onMouseEnter={() => setPick(i)}
+              className={`group flex cursor-pointer items-center gap-2 px-2.5 py-1.5 text-xs ${i === pick ? "bg-[hsl(var(--border-default))]/50" : ""}`}>
+              <Globe className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--fg-dim))]" />
+              <span className="min-w-0 flex-1 truncate font-mono">
+                <span className="text-[hsl(var(--fg-primary))]">{hostOf(v.url)}</span>
+                <span className="text-[hsl(var(--fg-dim))]">{bare(v.url).slice(hostOf(v.url).length)}</span>
+              </span>
+              <span className="flex shrink-0 items-center gap-1 text-[10px] text-[hsl(var(--fg-dim))]">
+                <Clock className="h-3 w-3" />{v.count > 1 ? `${v.count} visits` : "visited"}
+              </span>
+              <button type="button" aria-label={`Forget ${bare(v.url)}`} title="Forget this site"
+                onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); forget(v.url); const s = suggest(typed.current); setList(s); setOpen(s.length > 0); }}
+                className="rounded p-0.5 text-[hsl(var(--fg-dim))] opacity-0 hover:bg-[hsl(var(--border-default))]/60 group-hover:opacity-100">
+                <X className="h-3 w-3" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </form>
   );
 }
 
