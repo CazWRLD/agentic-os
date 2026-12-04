@@ -26,6 +26,8 @@ export type BrowserTab = {
   reason?: string;
   /** The page is open in its own browser window, because the site won't load in a frame. */
   popped?: boolean | "opening";
+  /** YouTube refused to play this video in the panel's player (music videos often do). */
+  noEmbed?: boolean;
 };
 
 const DEVICES = {
@@ -171,7 +173,8 @@ export function useBrowser(token: string) {
     setTabs(tabsRef.current);
     // Something you opened yourself goes straight to a real window; pages the assistant
     // opened wait for a click, so they never jump in front of you.
-    if (still && !embeddable && mine && autoPopRef.current) void popOut(id, url);
+    // A YouTube video plays in the panel's own player, so it only needs a window if that player refuses it.
+    if (still && !embeddable && mine && autoPopRef.current && !youtubeId(url)) void popOut(id, url);
   }, [token, popOut]);
 
   /** Open a URL: focus the tab that already has it, or add a new tab. */
@@ -200,9 +203,14 @@ export function useBrowser(token: string) {
     remember(url);
     // A new address replaces the tab's real window too: it reopens if the new page needs one.
     closeWindow(id);
-    commit(tabsRef.current.map((t) => (t.id === id ? { ...t, url, nonce: t.nonce + 1, embeddable: null, reason: undefined, popped: false } : t)));
+    commit(tabsRef.current.map((t) => (t.id === id ? { ...t, url, nonce: t.nonce + 1, embeddable: null, reason: undefined, popped: false, noEmbed: false } : t)));
     void check(id, url, true);
   }, [check, commit, closeWindow]);
+
+  const markNoEmbed = useCallback((id: number) => {
+    tabsRef.current = tabsRef.current.map((t) => (t.id === id ? { ...t, noEmbed: true, embeddable: false } : t));
+    setTabs(tabsRef.current);
+  }, []);
 
   const reload = useCallback((id: number) => commit(tabsRef.current.map((t) => (t.id === id ? { ...t, nonce: t.nonce + 1 } : t))), [commit]);
 
@@ -228,7 +236,7 @@ export function useBrowser(token: string) {
   }, []);
 
   return { token, tabs, active, setActive, open, setOpen, openUrl, navigate, reload, close, screen, showScreen, hideScreen,
-    popOut, focusWindow, closeWindow, placeRef, autoPopRef };
+    popOut, focusWindow, closeWindow, placeRef, autoPopRef, markNoEmbed };
 }
 
 /** The active-tab id of the assistant's screen tab. */
@@ -375,11 +383,11 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
           </div>
         ) : learn && (learn.reader || tab.embeddable === false || isVideoUrl(tab.url)) ? (
           learn.renderReader(tab)
-        ) : youtubeId(tab.url) ? (
+        ) : youtubeId(tab.url) && !tab.noEmbed ? (
           // YouTube won't load in a frame, but its embed player does: play it right here, with sound.
-          <iframe key={`${tab.id}-${tab.nonce}-${tab.url}`} title={tab.url} className="aspect-video w-full max-h-full border-0 bg-black"
-            src={`https://www.youtube-nocookie.com/embed/${youtubeId(tab.url)}?autoplay=1&rel=0`}
-            allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen />
+          // Some videos (music videos especially) refuse the embed player; those open in a real window.
+          <YouTubePlayer key={`${tab.id}-${tab.nonce}-${tab.url}`} id={youtubeId(tab.url)!} title={tab.url}
+            onRefused={() => { b.markNoEmbed(tab.id); void b.popOut(tab.id); }} />
         ) : tab.embeddable === null ? (
           <p className="m-auto text-xs text-[hsl(var(--fg-dim))]">Checking {tab.url}…</p>
         ) : tab.popped ? (
@@ -389,7 +397,9 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
               : <AppWindow className="mx-auto mb-2 h-6 w-6 text-cyan-400" />}
             <p className="mb-1 font-medium">{tab.popped === "opening" ? `Opening ${hostOf(tab.url)}…` : "Open in its own window"}</p>
             <p className="mb-4 text-xs text-[hsl(var(--fg-dim))]">
-              {hostOf(tab.url)} won&apos;t load inside the panel, so it opened in a real browser window right over it, where sign-ins work normally.
+              {tab.noEmbed
+                ? "YouTube won't play this video inside the panel, so it opened in a real browser window right over it."
+                : `${hostOf(tab.url)} won't load inside the panel, so it opened in a real browser window right over it, where sign-ins work normally.`}
             </p>
             <div className="flex flex-wrap justify-center gap-2">
               <button type="button" onClick={() => void b.focusWindow(tab.id)}
@@ -439,6 +449,35 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
         )}
       </div>
     </section>
+  );
+}
+
+/**
+ * YouTube's embed player, listening to it: when YouTube says the video can't play
+ * inside another page (errors 101, 150, 153) it calls onRefused, and the tab opens
+ * the video in a real window instead of showing "This video is unavailable".
+ */
+function YouTubePlayer({ id, title, onRefused }: { id: string; title: string; onRefused: () => void }) {
+  const frame = useRef<HTMLIFrameElement | null>(null);
+  const refused = useRef(onRefused);
+  refused.current = onRefused;
+  useEffect(() => {
+    let done = false;
+    const onMessage = (e: MessageEvent) => {
+      if (done || e.source !== frame.current?.contentWindow || !/youtube/.test(e.origin)) return;
+      try {
+        const d = typeof e.data === "string" ? JSON.parse(e.data) : e.data;
+        if (d?.event === "onError" && [2, 5, 100, 101, 150, 153].includes(Number(d.info))) { done = true; refused.current(); }
+      } catch { /* not the player's message */ }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [id]);
+  const listen = () => frame.current?.contentWindow?.postMessage(JSON.stringify({ event: "listening", id: 1, channel: "widget" }), "*");
+  return (
+    <iframe ref={frame} title={title} className="aspect-video w-full max-h-full border-0 bg-black" onLoad={listen}
+      src={`https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(typeof window === "undefined" ? "" : window.location.origin)}`}
+      allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen />
   );
 }
 
