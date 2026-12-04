@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Archive, ArchiveRestore, ArrowUp, AudioLines, CalendarCheck, Check, CheckCircle2, ChevronRight, CircleDashed, CircleSlash, Clock3, Film, Forward, Globe, ImagePlus, Inbox, Loader2, Mic, Orbit, ListChecks, MessageSquarePlus, PanelLeftOpen,
+  Archive, ArchiveRestore, ArrowUp, AudioLines, CalendarCheck, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleDashed, CircleSlash, Clock3, Film, Forward, Globe, ImagePlus, Inbox, Loader2, Mic, Orbit, ListChecks, MessageSquarePlus, PanelLeftOpen, Pencil,
   PanelRightClose, PanelRightOpen, Plus, Search, Sparkles, Square, Volume2, VolumeX, Wrench, X, GraduationCap, BookOpen, Layers, ShieldAlert,
 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
@@ -25,6 +25,7 @@ import { useTalkMode } from "./use-talk-mode";
 import { makeRecognizer, type Rec } from "@/components/voice/voice-dock";
 import type { ChatPart, ChatStep, ChatSummary, ChatThread, ChatTurn } from "@/lib/chats";
 import { getCurrentChat, setCurrentChat } from "@/lib/current-chat";
+import { editMessage, showVersion, versionOf } from "@/lib/chat-versions";
 
 /**
  * The Chat page: a window onto Hermes.
@@ -87,6 +88,8 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   const [threads, setThreads] = useState<ChatSummary[]>([]);
   const [threadId, setThreadId] = useState<string | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
+  const turnsRef = useRef<Turn[]>([]);
+  turnsRef.current = turns;
   const [input, setInput] = useState("");
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -414,6 +417,77 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       signal: ctl.signal,
     }));
   }, [auth, running, threadId, openThread, beginVoice, learning, activeUrl, agent]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Load the saved copy of the chat on screen (after an edit or a version switch, the server's copy is the real one). */
+  const reloadTurns = useCallback(async (id: string) => {
+    try {
+      const r = await fetch(`/api/chat/threads/${id}`, { headers: auth });
+      if (!r.ok || viewThread.current !== id || abort.current) return;
+      setTurns(((await r.json()) as ChatThread).turns);
+    } catch { /* the page keeps what it shows */ }
+  }, [auth]);
+
+  /**
+   * Edit a message you sent, the way Claude.ai does: the chat is cut back to
+   * that message, the edited text goes to Hermes with the history before it,
+   * and the reply starts fresh. What was there before stays as an earlier
+   * version of the message (the < 1/2 > arrows on it).
+   */
+  const editSent = useCallback(async (index: number, typed: string) => {
+    const id = viewThread.current;
+    const old = turnsRef.current[index];
+    if (running || abort.current || !id || !old || old.role !== "user") return;
+    const text = rejoinSent(typed, old.content);
+    if (!typed.trim() || text === old.content) return;
+    const edited = editMessage(turnsRef.current, index, text);
+    if (!edited) return;
+    setError(null);
+    stick.current = true;
+    const now = Date.now();
+    setTurns([...edited, { role: "assistant", parts: [], at: now, status: "streaming" }]);
+    speakAt.current = now;
+    beginVoice();
+    lastAsk.current = typed;
+    const ctl: Ctl = new AbortController();
+    let failed: string | null = null;
+    await watchRun(ctl, async () => {
+      const r = await fetch("/api/chat", {
+        method: "POST",
+        headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({ text, thread_id: id, edit: { index, was: old.content } }),
+        signal: ctl.signal,
+      });
+      if (!r.ok) failed = ((await r.clone().json().catch(() => ({}))) as { error?: string }).error ?? `edit ${r.status}`;
+      return r;
+    });
+    // The saved chat is the real one: its versions carry the server's timestamps (and if the edit was refused, nothing changed).
+    if (viewThread.current === id && !abort.current) await reloadTurns(id);
+    if (failed) setError(failed);
+  }, [auth, running, beginVoice, reloadTurns]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Show another version of an edited message, with the replies that version had. */
+  const switching = useRef(false);
+  const pickVersion = useCallback(async (index: number, to: number) => {
+    const id = viewThread.current;
+    const old = turnsRef.current[index];
+    if (running || abort.current || switching.current || !id || !old || old.role !== "user") return;
+    const next = showVersion(turnsRef.current, index, to);
+    if (!next || next === turnsRef.current) return;
+    switching.current = true;
+    setTurns(next);
+    try {
+      const r = await fetch(`/api/chat/threads/${id}`, {
+        method: "PATCH", headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({ version: { index, was: old.content, to } }),
+      });
+      const d = (await r.json().catch(() => ({}))) as { turns?: Turn[]; error?: string };
+      if (!r.ok || !d.turns) throw new Error(d.error ?? `version ${r.status}`);
+      if (viewThread.current === id) setTurns(d.turns);
+    } catch (e) {
+      setError((e as Error).message);
+      await reloadTurns(id);
+    } finally { switching.current = false; }
+  }, [auth, running, reloadTurns]);
 
   /**
    * Start a thread: a chat of its own where the work runs while you keep
@@ -979,7 +1053,9 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
                   ? <ReportStack key={g.at} reports={g.turns} agent={agent} live={(id) => rows.find((r) => r.id === id)} onLink={openLink} onOpen={(id, project) => openRow({ id, project })}
                       onForward={(t) => setForwarding({ text: replyOf(t), from: threadId ?? undefined, label: "this report", title: t.from?.title })} />
                   : g.turn.role === "user"
-                  ? <UserBubble key={g.at} text={g.turn.content} token={token} onLink={openLink} />
+                  ? <UserBubble key={`${g.at}-${g.turn.at}`} text={g.turn.content} token={token} onLink={openLink} busy={running}
+                      onEdit={threadId ? (t) => void editSent(g.at, t) : undefined}
+                      version={g.turn.versions?.length ? { ...versionOf(g.turn), pick: (to) => void pickVersion(g.at, to) } : undefined} />
                   : <AssistantBlock key={g.at} turn={g.turn} live={running && g.at === turns.length - 1} agent={agent} onLink={openLink} onSpeak={voice.readAloud}
                       answered={(turns.slice(g.at + 1).find((x) => x.role === "user") as Extract<Turn, { role: "user" }> | undefined)?.content}
                       onForward={(t) => setForwarding({ text: replyOf(t), from: threadId ?? undefined, label: "this reply" })}
@@ -1379,7 +1455,96 @@ export function AgentMark({ size = "sm" }: { size?: "sm" | "lg" }) {
   );
 }
 
-export function UserBubble({ text, token, onLink }: { text: string; token: string; onLink: (u: string) => void }) {
+/** The part of a sent message you typed, and the lines the page added (attached files, the page you were reading). */
+function splitSent(text: string): { typed: string; kept: string[] } {
+  const lines = text.split("\n");
+  const added = (l: string) => ATTACH_RE.test(l) || l === ATTACH_NOTE || READING_RE.test(l);
+  return { typed: lines.filter((l) => !added(l)).join("\n").trim(), kept: lines.filter(added) };
+}
+
+/** An edited message keeps the files and page that went with the original. */
+function rejoinSent(typed: string, original: string): string {
+  return [typed.trim(), ...splitSent(original).kept].join("\n");
+}
+
+export function UserBubble({ text, token, onLink, onEdit, busy, version }: {
+  text: string; token: string; onLink: (u: string) => void;
+  /** Editing is on (the Chat page): save the new text, and the reply starts again from it. */
+  onEdit?: (typed: string) => void;
+  /** A reply is streaming: no editing or switching versions until it ends. */
+  busy?: boolean;
+  /** An edited message: which version is on screen, how many there are, and how to show another. */
+  version?: { index: number; count: number; pick: (to: number) => void };
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const editBox = useRef<HTMLTextAreaElement | null>(null);
+  useEffect(() => {
+    const el = editBox.current;
+    if (!editing || !el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 320)}px`;
+  }, [editing, draft]);
+  const startEdit = () => {
+    setDraft(splitSent(text).typed);
+    setEditing(true);
+    setTimeout(() => { const el = editBox.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 0);
+  };
+  // A reply that starts while you edit (a queued message, a decision you picked) can't be cut: Save waits for it.
+  const save = () => {
+    if (busy || !draft.trim() || !onEdit) return;
+    setEditing(false);
+    if (draft.trim() !== splitSent(text).typed) onEdit(draft);
+  };
+  if (editing) {
+    return (
+      <div className="flex flex-col items-end gap-1.5">
+        <div className="w-full max-w-[85%] rounded-2xl border border-[hsl(var(--accent-base)/0.5)] bg-[hsl(var(--bg-elevated))] p-2">
+          <textarea ref={editBox} value={draft} onChange={(e) => setDraft(e.target.value)} rows={2} aria-label="Edit your message"
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setEditing(false); }
+              else if (e.key === "Enter" && (e.ctrlKey || e.metaKey || !e.shiftKey)) { e.preventDefault(); save(); }
+            }}
+            className="block w-full resize-none bg-transparent px-1.5 py-1 text-sm text-[hsl(var(--fg-primary))] outline-none" />
+          <div className="flex items-center justify-end gap-1.5 pt-1">
+            <span className="mr-auto px-1 text-[10px] text-[hsl(var(--fg-dim))]">{busy ? "Wait for the reply to finish to save." : "Enter to save · Shift+Enter for a new line · Esc to cancel"}</span>
+            <button type="button" onClick={() => setEditing(false)}
+              className="dense rounded-md px-2.5 py-1 text-xs text-[hsl(var(--fg-secondary))] hover:bg-[hsl(var(--border-default))]/40">Cancel</button>
+            <button type="button" onClick={save} disabled={busy || !draft.trim()}
+              className="dense rounded-md bg-[hsl(var(--accent-base))] px-2.5 py-1 text-xs font-medium text-white disabled:opacity-40">Save</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="group flex flex-col items-end gap-1">
+      <SentMessage text={text} token={token} onLink={onLink} />
+      {(onEdit || (version && version.count > 1)) && (
+        <div className="flex items-center gap-0.5 text-[hsl(var(--fg-dim))]">
+          {version && version.count > 1 && (
+            <span className="flex items-center gap-0.5 text-[11px]" aria-label={`Version ${version.index + 1} of ${version.count}`}>
+              <button type="button" disabled={busy || version.index === 0} onClick={() => version.pick(version.index - 1)} title="Earlier version" aria-label="Earlier version"
+                className="dense rounded p-0.5 hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))] disabled:opacity-30"><ChevronLeft className="h-3.5 w-3.5" /></button>
+              <span className="font-mono tabular-nums">{version.index + 1}/{version.count}</span>
+              <button type="button" disabled={busy || version.index >= version.count - 1} onClick={() => version.pick(version.index + 1)} title="Later version" aria-label="Later version"
+                className="dense rounded p-0.5 hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))] disabled:opacity-30"><ChevronRight className="h-3.5 w-3.5" /></button>
+            </span>
+          )}
+          {onEdit && !busy && (
+            <button type="button" onClick={startEdit} title="Edit this message" aria-label="Edit this message"
+              className="dense rounded p-1 opacity-0 transition-opacity hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))] focus-visible:opacity-100 group-hover:opacity-100">
+              <Pencil className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SentMessage({ text, token, onLink }: { text: string; token: string; onLink: (u: string) => void }) {
   // Attached files travel as "[Attached image #id: path]" lines; show them as thumbnails instead.
   const lines = text.split("\n");
   const files = lines.map((l) => ATTACH_RE.exec(l)).filter((m): m is RegExpExecArray => !!m);

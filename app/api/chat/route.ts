@@ -13,6 +13,10 @@ export const dynamic = "force-dynamic";
  * `queue`: the chat is mid-turn, so run this as soon as that turn ends. The
  * answer is then JSON { queued: true, thread_id, position } instead of a stream.
  *
+ * `edit` { index, was }: replace your message at `index` (its text must still
+ * be `was`) with `text` and answer it fresh; the old message and what followed
+ * it are kept as an earlier version (lib/chat-versions.ts).
+ *
  * `project` starts a new chat inside that project (lib/projects.ts): its turns
  * carry the project's brief, working folder and memory.
  *
@@ -31,9 +35,12 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(req: NextRequest) {
   if (!validateToken(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  const body = (await req.json().catch(() => ({}))) as { text?: string; thread_id?: string; background?: boolean; learn?: { url?: string; at?: number }; project?: string; from?: "projects"; queue?: boolean };
+  const body = (await req.json().catch(() => ({}))) as { text?: string; thread_id?: string; background?: boolean; learn?: { url?: string; at?: number }; project?: string; from?: "projects"; queue?: boolean; edit?: { index?: number; was?: string } };
   const text = body.text?.trim();
   if (!text) return NextResponse.json({ error: "empty" }, { status: 400 });
+  // Editing a message you sent: it replaces the message at that index and the reply starts fresh from there.
+  const edit = body.edit && Number.isInteger(body.edit.index) && typeof body.edit.was === "string" ? { index: body.edit.index as number, was: body.edit.was } : undefined;
+  if (body.edit && !edit) return NextResponse.json({ error: "bad edit" }, { status: 400 });
   const learning = body.learn ? await learningContext(body.learn.url, typeof body.learn.at === "number" ? body.learn.at : undefined) : "";
   const agent = getConfig().agent_name || "your assistant";
 
@@ -41,7 +48,8 @@ export async function POST(req: NextRequest) {
     text,
     threadId: body.thread_id,
     background: body.background,
-    queue: body.queue,
+    queue: edit ? false : body.queue,
+    edit,
     project: typeof body.project === "string" ? body.project : undefined,
     instructions:
       (body.from === "projects"

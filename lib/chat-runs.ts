@@ -17,6 +17,7 @@ import {
   type ChatPart, type ChatStep, type ChatThread, type ChatTurn,
 } from "./chats";
 import { isHousekeeping, isPlanStep, planFrom, stepDoing } from "./chat-steps";
+import { editMessage } from "./chat-versions";
 import { modelErrorMessage, recordModelRun } from "./model-health";
 import { listProjects, projectInstructions, readProject } from "./projects";
 import { getConfig } from "./config";
@@ -137,10 +138,18 @@ export function startTurn(opts: {
   origin?: ChatThread["origin"];
   /** The chat is mid-turn: queue this to run as soon as that turn ends, instead of refusing it. */
   queue?: boolean;
+  /**
+   * Edit a message you sent: `text` replaces the message at `index` (whose text
+   * must still be `was`), the turns after it are kept as its earlier version, and
+   * the reply starts fresh from the history before it (lib/chat-versions.ts).
+   */
+  edit?: { index: number; was: string };
 }): { ok: true; live: Live; queued?: false } | { ok: true; queued: true; threadId: string; position: number } | { ok: false; status: number; error: string } {
   prune();
   let thread: ChatThread | null = opts.threadId ? readThread(opts.threadId) : null;
   if (opts.threadId && !thread) return { ok: false, status: 404, error: "thread not found" };
+  if (opts.edit && !thread) return { ok: false, status: 400, error: "Only a message in a saved chat can be edited." };
+  if (opts.edit && thread && activeRun(thread.id)) return { ok: false, status: 409, error: "Wait for this reply to finish (or stop it) before editing a message." };
   if (thread && activeRun(thread.id)) {
     if (!opts.queue) return { ok: false, status: 409, error: "This chat is still working on your last message. Stop it, or start a new chat." };
     const q = [...(queue.get(thread.id) ?? []), { text: opts.text, instructions: opts.instructions, background: !!opts.background }];
@@ -162,8 +171,21 @@ export function startTurn(opts: {
   const isMain = thread.id === leadThreadId();
   const instructions = opts.instructions + (thread.project ? projectInstructions(thread.project) : isMain ? coordinatorBrief() : threadBrief(thread));
 
-  const history = historyFor(thread);
-  thread.turns.push({ role: "user", content: opts.text, at: now });
+  let history: ReturnType<typeof historyFor>;
+  if (opts.edit) {
+    // Hermes runs take the history with each request (no server-side session to rewind),
+    // so an edit just sends the turns before the message: the reply starts fresh from there.
+    const { index, was } = opts.edit;
+    const u = thread.turns[index];
+    if (!u || u.role !== "user" || u.content !== was) return { ok: false, status: 409, error: "That message changed since this page loaded. Reopen the chat and try again." };
+    const edited = editMessage(thread.turns, index, opts.text, now);
+    if (!edited) return { ok: false, status: 400, error: "Only your own messages can be edited." };
+    history = historyFor({ ...thread, turns: thread.turns.slice(0, index) });
+    thread.turns = edited;
+  } else {
+    history = historyFor(thread);
+    thread.turns.push({ role: "user", content: opts.text, at: now });
+  }
   const parts: ChatPart[] = [];
   const turn: Extract<ChatTurn, { role: "assistant" }> = { role: "assistant", parts, at: now, status: "streaming" };
   thread.turns.push(turn);

@@ -30,7 +30,13 @@ export type ChatStep = {
 export type ChatPart = { kind: "text"; text: string } | { kind: "step"; step: ChatStep };
 
 export type ChatTurn =
-  | { role: "user"; content: string; at: number }
+  | {
+      role: "user"; content: string; at: number;
+      /** An edited message: every version of it, each with the turns that followed it (lib/chat-versions.ts). */
+      versions?: Array<{ content: string; at: number; tail: ChatTurn[] }>;
+      /** Which of `versions` is on screen. */
+      version?: number;
+    }
   | {
       role: "assistant";
       parts: ChatPart[];

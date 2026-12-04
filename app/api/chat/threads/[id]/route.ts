@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { validateToken } from "@/lib/auth";
 import { deleteThread, leadThreadId, readThread, saveThread } from "@/lib/chats";
 import { activeRun, discardTurn, queuedFor } from "@/lib/chat-runs";
+import { showVersion } from "@/lib/chat-versions";
 
 export const dynamic = "force-dynamic";
 
@@ -14,13 +15,28 @@ export async function GET(req: NextRequest, ctx: Ctx) {
   return t ? NextResponse.json({ ...t, queued: queuedFor(id) }) : NextResponse.json({ error: "not found" }, { status: 404 });
 }
 
-/** PATCH { title?, resolved? }: rename a thread, or put it away (and bring it back). */
+/**
+ * PATCH { title?, resolved?, version? }: rename a thread, or put it away (and bring it back).
+ * `version` { index, was, to }: show version `to` of the edited message at `index`
+ * (its text must still be `was`), with the replies that version had. Answers with the turns.
+ */
 export async function PATCH(req: NextRequest, ctx: Ctx) {
   if (!validateToken(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const { id } = await ctx.params;
   const t = readThread(id);
   if (!t) return NextResponse.json({ error: "not found" }, { status: 404 });
-  const b = (await req.json().catch(() => ({}))) as { title?: string; resolved?: boolean };
+  const b = (await req.json().catch(() => ({}))) as { title?: string; resolved?: boolean; version?: { index?: number; was?: string; to?: number } };
+  if (b.version) {
+    const { index, was, to } = b.version;
+    if (activeRun(id)) return NextResponse.json({ error: "Wait for this reply to finish before switching versions." }, { status: 409 });
+    const u = Number.isInteger(index) ? t.turns[index!] : undefined;
+    if (!u || u.role !== "user" || u.content !== was) return NextResponse.json({ error: "That message changed since this page loaded. Reopen the chat and try again." }, { status: 409 });
+    const turns = Number.isInteger(to) ? showVersion(t.turns, index!, to!) : null;
+    if (!turns) return NextResponse.json({ error: "No such version." }, { status: 400 });
+    t.turns = turns;
+    saveThread(t);
+    return NextResponse.json({ ok: true, turns });
+  }
   if (typeof b.title === "string" && b.title.trim()) t.title = b.title.replace(/\s+/g, " ").trim().slice(0, 70);
   if (typeof b.resolved === "boolean") {
     if (id === leadThreadId()) return NextResponse.json({ error: "Main can't be put away." }, { status: 400 });
