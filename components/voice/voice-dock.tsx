@@ -5,6 +5,7 @@ import { Mic, MicOff, Send, X } from "lucide-react";
 import { usePathname } from "next/navigation";
 import Link from "next/link";
 import { useVoice } from "./use-voice";
+import { bargeIn, setHearing } from "./speech";
 import { getCurrentChat, setCurrentChat } from "@/lib/current-chat";
 
 /**
@@ -99,7 +100,7 @@ function Dock({ token, agent = "Celeste" }: { token: string; agent?: string }) {
   useEffect(() => { wake.current = wakeWords(agent); }, [agent]);
 
   /** Stop the current recognizer without letting its end handler act. */
-  const dropRec = () => { const r = rec.current; rec.current = null; r?.abort(); };
+  const dropRec = () => { const r = rec.current; rec.current = null; r?.abort(); setHearing(false); };
 
   const clearCollapse = () => { if (collapseTimer.current) clearTimeout(collapseTimer.current); collapseTimer.current = null; };
   const scheduleCollapse = useCallback(() => {
@@ -163,6 +164,7 @@ function Dock({ token, agent = "Celeste" }: { token: string; agent?: string }) {
     clearCollapse();
     setError(null);
     voice.stop();
+    bargeIn(); // the user is talking: stop every voice, in every window
     setOpen(true);
     setAwake(true);
     dropRec();
@@ -185,12 +187,14 @@ function Dock({ token, agent = "Celeste" }: { token: string; agent?: string }) {
       if (e.error !== "no-speech" && e.error !== "aborted") setError(`mic: ${e.error}`);
     };
     r.onend = () => {
+      setHearing(false);
       if (rec.current !== r) return;
       rec.current = null;
       void ask(finalText.current);
     };
     setPhase("listening");
-    try { r.start(); } catch (e) { setError((e as Error).message); setPhase("idle"); }
+    setHearing(true);
+    try { r.start(); } catch (e) { setHearing(false); setError((e as Error).message); setPhase("idle"); }
   }, [voice, ask]);
 
   /** Hands-free: keep the mic open and start a turn when the assistant's name is heard. */
@@ -213,6 +217,7 @@ function Dock({ token, agent = "Celeste" }: { token: string; agent?: string }) {
         setOpen(true);
         setAwake(true);
         if (!q) { listen(); return; } // just the name: listen for the request
+        bargeIn();
         void ask(q);
         return;
       }

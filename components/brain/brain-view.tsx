@@ -290,7 +290,7 @@ export function BrainView({
       if (announced.current !== null) {
         const line = `${td.target} is taken apart. ${td.stack?.slice(0, 4).join(", ") || "No known libraries"}; ${td.stats?.files ?? "?"} files, ${td.stats?.total ?? "?"}. The full teardown is in your vault.`;
         setCaption(line);
-        if (voice.enabled) void voice.speak(line.replace(/(\d+(?:\.\d+)?) MB/g, "$1 megabytes").replace(/(\d+) KB/g, "$1 kilobytes"));
+        if (voice.enabled) void voice.speak(line.replace(/(\d+(?:\.\d+)?) MB/g, "$1 megabytes").replace(/(\d+) KB/g, "$1 kilobytes"), { notice: `teardown:${td.started}` });
       }
       announced.current = td.started;
     } else if (td.status === "running" && announced.current === null) {
@@ -335,7 +335,7 @@ export function BrainView({
   const [coding, setCoding] = useState(false);
   const announceSession = useCallback((line: string) => {
     setCaption(line);
-    if (voice.enabled) void voice.speak(line);
+    if (voice.enabled) void voice.speak(line, { notice: `session:${line}` });
   }, [voice]);
 
   // ---------- daily brief (scripts/daily_brief.py) ----------
@@ -377,7 +377,7 @@ export function BrainView({
         const mins = build.seconds ? Math.max(1, Math.round(build.seconds / 60)) : 0;
         const line = `Built and tested ${build.title}${mins ? ` in ${mins} minute${mins === 1 ? "" : "s"}` : ""}.${build.url ? " It's running now." : ""}`;
         setCaption(line);
-        if (voice.enabled) void voice.speak(line);
+        if (voice.enabled) void voice.speak(line, { notice: `build:${build.started}` });
       }
       buildAnnounced.current = build.started;
     } else if (build.status !== "none" && buildAnnounced.current === null) {

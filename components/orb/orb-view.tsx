@@ -5,6 +5,7 @@ import { AlertCircle, CheckCircle2, Loader2, Maximize2, Mic, Minus, Send, Settin
 import { Ring, modelLabel, themeForModel } from "@/components/orb/ring";
 import { makeRecognizer, type Rec } from "@/components/voice/voice-dock";
 import { useVoice } from "@/components/voice/use-voice";
+import { bargeIn, setHearing } from "@/components/voice/speech";
 import { BRAIN_THEMES, loadBrainPrefs } from "@/lib/brain-prefs";
 import { getCurrentChat, setCurrentChat } from "@/lib/current-chat";
 import { runKey, useRuns } from "@/lib/run-watch";
@@ -192,6 +193,7 @@ export function OrbView({ token, agent, model, nonce }: { token: string; agent: 
   const listen = useCallback(() => {
     if (phase === "listening") { rec.current?.stop(); return; }
     voice.stop();
+    bargeIn(); // the user is talking: stop every voice, in every window
     setError(null);
     dropRec();
     const r = makeRecognizer();
@@ -210,12 +212,14 @@ export function OrbView({ token, agent, model, nonce }: { token: string; agent: 
     };
     r.onerror = (e) => { if (e.error !== "no-speech" && e.error !== "aborted") setError(`mic: ${e.error.replace(/-/g, " ")}`); };
     r.onend = () => {
+      setHearing(false);
       if (rec.current !== r) return;
       rec.current = null;
       if (finalText.current.trim()) void ask(finalText.current); else setPhase("idle");
     };
     setPhase("listening");
-    try { r.start(); } catch (e) { setError((e as Error).message); setPhase("idle"); }
+    setHearing(true);
+    try { r.start(); } catch (e) { setHearing(false); setError((e as Error).message); setPhase("idle"); }
   }, [phase, voice, ask]);
   useEffect(() => () => rec.current?.abort(), []);
 

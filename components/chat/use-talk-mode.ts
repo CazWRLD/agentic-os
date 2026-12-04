@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { makeRecognizer, type Rec } from "@/components/voice/voice-dock";
+import { bargeIn, setHearing } from "@/components/voice/speech";
 
 const KEY = "aos.chat.talk";
 /** How long you can pause mid-thought before what you said is sent. */
@@ -47,6 +48,7 @@ export function useTalkMode(opts: {
     said.current = "";
     setListening(false);
     setHeard("");
+    setHearing(false);
   }, []);
 
   const listen = useCallback(() => {
@@ -68,6 +70,7 @@ export function useTalkMode(opts: {
       cur?.abort();
       setListening(false);
       setHeard("");
+      setHearing(false);
       if (q) o.current.send(q);
     };
     r.onresult = (e) => {
@@ -78,6 +81,8 @@ export function useTalkMode(opts: {
         else interim += res[0].transcript;
       }
       setHeard((said.current + " " + interim).trim());
+      // The user is talking: nothing else speaks over them (barge-in), and heads-ups wait.
+      if (!o.current.busy) { bargeIn(); setHearing(true); }
       // Send only after a real pause, not the first breath.
       if (quiet.current) clearTimeout(quiet.current);
       quiet.current = setTimeout(finish, SILENCE_MS);
@@ -117,10 +122,11 @@ export function useTalkMode(opts: {
   const toggle = useCallback(() => {
     setOn((v) => {
       try { localStorage.setItem(KEY, v ? "0" : "1"); } catch { /* not remembered */ }
+      if (!v) bargeIn(); // turning talk mode on means "I want to talk": stop speaking so the mic can open
       return !v;
     });
   }, []);
 
-  useEffect(() => () => { rec.current?.abort(); if (quiet.current) clearTimeout(quiet.current); }, []);
+  useEffect(() => () => { rec.current?.abort(); if (quiet.current) clearTimeout(quiet.current); setHearing(false); }, []);
   return { on, toggle, listening, heard };
 }

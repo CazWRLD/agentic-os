@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { claim, type Claim } from "@/components/voice/speech";
 
 const KEY = "aos.chat.speak";
 /** Long replies: read this much, then leave the rest on screen. */
@@ -48,6 +49,11 @@ function chunk(text: string, first: boolean): string[] {
  * Reads the assistant's replies aloud in the Hermes voice (/api/voice), the
  * same voice as the voice dock. Text is fed in as it streams; finished
  * sentences are rendered a few clips ahead and played in order.
+ *
+ * A reply holds the app's one shared player (components/voice/speech) from
+ * begin() until its last clip ends: starting it cuts anything else speaking in
+ * any window, and anything that starts after it (another reply, the user's
+ * mic) cuts it in turn.
  */
 export function useReplyVoice(token: string) {
   const [enabled, setEnabled] = useState(true);
@@ -56,7 +62,8 @@ export function useReplyVoice(token: string) {
 
   const gen = useRef(0);
   const queue = useRef<Clip[]>([]);
-  const audio = useRef<HTMLAudioElement | null>(null);
+  const held = useRef<Claim | null>(null);
+  const done = useRef(false); // the whole reply has been fed
   const playing = useRef(false);
   const consumed = useRef(0);
   const said = useRef(0);
@@ -83,6 +90,12 @@ export function useReplyVoice(token: string) {
     queue.current.slice(0, AHEAD).forEach((c) => { if (!c.url) c.url = render(c.text, gen.current); });
   }, [render]);
 
+  /** The reply is over (or was cut): hand the shared player back. */
+  const free = useCallback(() => {
+    held.current?.release();
+    held.current = null;
+  }, []);
+
   const pump = useCallback(async () => {
     if (playing.current) return;
     const g = gen.current;
@@ -96,30 +109,50 @@ export function useReplyVoice(token: string) {
       queue.current.shift();
       prefetch();
       if (!url) continue;
-      await new Promise<void>((done) => {
-        const a = new Audio(url);
-        audio.current = a;
-        a.onended = a.onerror = () => done();
-        a.play().catch(() => done());
-      });
+      const c = held.current;
+      if (!c || !c.active()) break; // someone else has the player now
+      await c.play(url);
     }
-    if (g === gen.current) { playing.current = false; setSpeaking(false); audio.current = null; }
-  }, [prefetch]);
+    if (g === gen.current) {
+      playing.current = false;
+      setSpeaking(false);
+      if (done.current && !queue.current.length) free();
+    }
+  }, [prefetch, free]);
 
-  const stop = useCallback(() => {
+  /** Drop this reply's speech: its queue, its clips, and the player. */
+  const reset = useCallback(() => {
     gen.current++;
     queue.current = [];
-    audio.current?.pause();
-    audio.current = null;
     playing.current = false;
     setSpeaking(false);
     urls.current.splice(0).forEach((u) => URL.revokeObjectURL(u));
   }, []);
 
-  /** Start a new reply: drop whatever was being said. */
-  const begin = useCallback(() => { stop(); consumed.current = 0; said.current = 0; setError(null); }, [stop]);
+  const stop = useCallback(() => { reset(); free(); }, [reset, free]);
+
+  /**
+   * Start a new reply: drop whatever was being said, here or in any other
+   * window, and take the player. `key` (the message id) makes sure the same
+   * reply is never read twice; `force` reads it even with auto-read off.
+   */
+  const begin = useCallback((opts: { key?: string; force?: boolean } = {}) => {
+    stop();
+    consumed.current = 0;
+    said.current = 0;
+    done.current = false;
+    setError(null);
+    if (!enabled && !opts.force) return;
+    const c = claim({
+      key: opts.key,
+      // Cut in on (a newer reply, the user's mic): stop quietly, keep nothing queued.
+      onCut: () => { if (held.current === c) { held.current = null; reset(); } },
+    });
+    held.current = c;
+  }, [enabled, stop, reset]);
 
   const enqueue = useCallback((raw: string, first: boolean) => {
+    if (!held.current?.active()) return;
     const text = speakable(raw);
     if (!text) return;
     let room = MAX_PER_REPLY - said.current;
@@ -142,7 +175,7 @@ export function useReplyVoice(token: string) {
    * spoken, and never the inside of an open code block; `final` flushes the rest.
    */
   const feed = useCallback((full: string, final: boolean) => {
-    if (!enabled) return;
+    if (!held.current) return;
     let end = full.length;
     if (!final) {
       const tail = full.slice(consumed.current);
@@ -158,11 +191,24 @@ export function useReplyVoice(token: string) {
     const piece = full.slice(consumed.current, end);
     const first = consumed.current === 0 || said.current === 0;
     consumed.current = end;
-    enqueue(piece, first);
-  }, [enabled, enqueue]);
+    if (final) done.current = true;
+    if (piece) enqueue(piece, first);
+    if (final && !playing.current && !queue.current.length) free();
+  }, [enqueue, free]);
 
   /** Read one whole reply now (the per-message speaker button). */
-  const readAloud = useCallback((full: string) => { begin(); enqueue(full, true); }, [begin, enqueue]);
+  const readAloud = useCallback((full: string) => {
+    begin({ force: true });
+    done.current = true;
+    enqueue(full, true);
+    if (!playing.current && !queue.current.length) free();
+  }, [begin, enqueue, free]);
+
+  /** No more text is coming for this reply (it failed, or the page stopped following it): let it finish what's queued, then free the player. */
+  const finish = useCallback(() => {
+    done.current = true;
+    if (!playing.current && !queue.current.length) free();
+  }, [free]);
 
   const toggle = useCallback(() => {
     setEnabled((on) => {
@@ -173,5 +219,5 @@ export function useReplyVoice(token: string) {
   }, [stop]);
 
   useEffect(() => stop, [stop]);
-  return { enabled, toggle, speaking, error, begin, feed, readAloud, stop };
+  return { enabled, toggle, speaking, error, begin, feed, readAloud, finish, stop };
 }

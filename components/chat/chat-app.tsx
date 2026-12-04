@@ -23,6 +23,7 @@ import { BrowserPanel, useBrowser } from "./browser-panel";
 import { useReplyVoice } from "./use-reply-voice";
 import { useTalkMode } from "./use-talk-mode";
 import { makeRecognizer, type Rec } from "@/components/voice/voice-dock";
+import { bargeIn, setHearing, speechBusy, stopAllSpeech, useSpeechBusy } from "@/components/voice/speech";
 import type { ChatPart, ChatStep, ChatSummary, ChatThread, ChatTurn } from "@/lib/chats";
 import { getCurrentChat, setCurrentChat } from "@/lib/current-chat";
 import { editMessage, showVersion, versionOf } from "@/lib/chat-versions";
@@ -82,6 +83,10 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   const params = useSearchParams();
   // Replies are read aloud in the assistant's voice; speakAt marks the reply this page is reading.
   const voice = useReplyVoice(token);
+  // Anything speaking in any window (another reply, a heads-up): talk mode and the watcher wait for it.
+  const speechBusyNow = useSpeechBusy();
+  const finishVoiceRef = useRef(voice.finish);
+  finishVoiceRef.current = voice.finish;
   const beginVoice = voice.begin;
   const speakAt = useRef<number | null>(null);
 
@@ -161,8 +166,8 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     videoUrl: () => (learning.page?.video ? learning.page.url : null),
     videoAt: () => learning.videoAt.current,
     title: () => learning.page?.data?.title ?? null,
-    speak: (t) => { if (!abort.current && !voice.speaking) voice.readAloud(t); },
-    busy: () => !!abort.current || voice.speaking,
+    speak: (t) => { if (!abort.current && !speechBusy()) voice.readAloud(t); },
+    busy: () => !!abort.current || speechBusy(),
   });
   const stopWatch = watch.stop;
   useEffect(() => { if (!learning.on) stopWatch(); }, [learning.on, stopWatch]);
@@ -406,7 +411,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     const now = Date.now();
     setTurns((ts) => [...ts, { role: "user", content: text, at: now }, { role: "assistant", parts: [], at: now, status: "streaming" }]);
     speakAt.current = now;
-    beginVoice();
+    beginVoice({ key: `reply:${threadId ?? "new"}:${now}` });
     const ctl: Ctl = new AbortController();
     lastAsk.current = typed;
     await watchRun(ctl, () => fetch("/api/chat", {
@@ -446,7 +451,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     const now = Date.now();
     setTurns([...edited, { role: "assistant", parts: [], at: now, status: "streaming" }]);
     speakAt.current = now;
-    beginVoice();
+    beginVoice({ key: `reply:${id}:${now}` });
     lastAsk.current = typed;
     const ctl: Ctl = new AbortController();
     let failed: string | null = null;
@@ -637,6 +642,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     setRunning(false);
     setApproval(null);
     speakAt.current = null;
+    finishVoiceRef.current(); // nothing more will be fed: say what's queued, then free the player
     ctl.abort();
   }, []);
   detachRef.current = detach;
@@ -684,7 +690,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
 
   // Talk mode: hands-free conversation. Speak, pause, and it sends; the reply is read aloud, then it listens again.
   const talk = useTalkMode({
-    busy: running || voice.speaking || listening,
+    busy: running || speechBusyNow || listening,
     typing: !!input.trim(),
     send: (t) => void sendRef.current(t),
     onError: setError,
@@ -782,8 +788,8 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.altKey && (e.key === "t" || e.key === "T")) { e.preventDefault(); talkToggle(); }
-      else if (e.key === "Escape" && abort.current) { e.preventDefault(); stop(); voice.stop(); }
-      else if (e.key === "Escape" && voice.speaking) { e.preventDefault(); voice.stop(); }
+      else if (e.key === "Escape" && abort.current) { e.preventDefault(); stop(); voice.stop(); stopAllSpeech(); }
+      else if (e.key === "Escape" && (voice.speaking || speechBusy())) { e.preventDefault(); voice.stop(); stopAllSpeech(); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -791,16 +797,16 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
 
   // ---- voice: read the reply aloud as it streams ---------------------------
 
-  const { feed: feedVoice, stop: stopVoice } = voice;
+  const { feed: feedVoice, stop: stopVoice, finish: finishVoice } = voice;
   useEffect(() => {
     const last = turns[turns.length - 1];
     if (!last || last.role !== "assistant" || last.at !== speakAt.current) return;
-    if (last.status === "stopped" || last.status === "error") { speakAt.current = null; if (last.status === "stopped") stopVoice(); return; }
+    if (last.status === "stopped" || last.status === "error") { speakAt.current = null; if (last.status === "stopped") stopVoice(); else finishVoice(); return; }
     const text = last.parts.flatMap((p) => (p.kind === "text" ? [p.text] : [])).join("\n\n");
     const final = last.status !== "streaming";
     feedVoice(text, final);
     if (final) speakAt.current = null;
-  }, [turns, feedVoice, stopVoice]);
+  }, [turns, feedVoice, stopVoice, finishVoice]);
 
   const lastUser = [...turns].reverse().find((t): t is Extract<Turn, { role: "user" }> => t.role === "user")?.content;
 
@@ -891,9 +897,12 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       setInput(base + (finalText + interim).trim());
     };
     r.onerror = (e) => { if (e.error !== "no-speech" && e.error !== "aborted") setError(`mic: ${e.error}`); };
-    r.onend = () => { rec.current = null; setListening(false); box.current?.focus(); };
+    r.onend = () => { rec.current = null; setListening(false); setHearing(false); box.current?.focus(); };
+    // The user is about to talk: Celeste stops speaking now, in every window (barge-in).
+    bargeIn();
+    setHearing(true);
     setListening(true);
-    try { r.start(); } catch (e) { setListening(false); setError((e as Error).message); }
+    try { r.start(); } catch (e) { setListening(false); setHearing(false); setError((e as Error).message); }
   };
   useEffect(() => () => rec.current?.abort(), []);
 

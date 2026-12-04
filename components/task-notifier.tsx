@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { AlertCircle, CheckCircle2, Layers, Loader2, X } from "lucide-react";
 import { isWatched, markSeen, runKey, useRuns, type RunSummary } from "@/lib/run-watch";
+import { renderVoice, speakNotice } from "@/components/voice/speech";
 
 type Toast = { key: string; run: RunSummary };
 
@@ -46,24 +47,15 @@ export function TaskNotifier({ token, agent }: { token: string; agent: string })
       }
     } catch { /* notifications not supported */ }
     const where = r.project_name ? ` in ${r.project_name}` : "";
-    speak(r.asks ? `Heads up, ${r.title}${where} needs you.` : ok ? `Heads up, I finished ${r.title}${where}.` : `Heads up, I couldn't finish ${r.title}${where}.`);
+    speak(key, r.asks ? `Heads up, ${r.title}${where} needs you.` : ok ? `Heads up, I finished ${r.title}${where}.` : `Heads up, I couldn't finish ${r.title}${where}.`);
   }
 
-  function speak(text: string) {
+  function speak(key: string, text: string) {
     try {
       if (localStorage.getItem("aos.chat.speak") === "0" || localStorage.getItem("aos.voice.enabled") === "0") return;
     } catch { /* default: speak */ }
-    void fetch("/api/voice", {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-      body: JSON.stringify({ text }),
-    }).then(async (r) => {
-      if (!r.ok) return;
-      const url = URL.createObjectURL(await r.blob());
-      const a = new Audio(url);
-      a.onended = a.onerror = () => URL.revokeObjectURL(url);
-      await a.play().catch(() => {});
-    }).catch(() => {});
+    // A notice on the shared player: said once per run across every window, never over a reply or the user.
+    speakNotice(`run:${key}`, () => renderVoice(token, text).catch(() => null));
   }
 
   function go(r: RunSummary) {
