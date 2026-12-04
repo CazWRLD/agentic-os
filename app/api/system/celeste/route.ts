@@ -33,7 +33,7 @@ export async function POST(req: NextRequest) {
   }
   if (!trayAlive()) {
     return NextResponse.json(
-      { error: "The Dark Horses app isn't running, and it's what restarts and updates Celeste. Open Dark Horses from the Start menu, then try again." },
+      { error: "The Dark Horse app isn't running, and it's what restarts and updates Celeste. Open Dark Horse from the Start menu, then try again." },
       { status: 503 },
     );
   }

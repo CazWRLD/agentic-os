@@ -127,7 +127,7 @@ export function explainModelError(input: unknown): ExplainedError {
   if (/ECONNREFUSED|fetch failed|Failed to connect to run events|socket hang up|UND_ERR/i.test(raw)) {
     return {
       summary: "Hermes isn't answering, so nothing reached the model.",
-      fix: "The Dark Horses tray app restarts it within a minute. If there's no tray icon, open Dark Horses from the Start menu.",
+      fix: "The Dark Horse tray app restarts it within a minute. If there's no tray icon, open Dark Horse from the Start menu.",
       raw,
     };
   }

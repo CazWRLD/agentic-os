@@ -1,15 +1,15 @@
 """
-Dark Horses Updater: updates Celeste (Hermes) Steam-style.
+Dark Horse Updater: updates Celeste (Hermes) Steam-style.
 
-A small window of its own closes Dark Horses (Console, Hermes, tray app), saves a
+A small window of its own closes Dark Horse (Console, Hermes, tray app), saves a
 safety copy, runs `hermes update` while showing a progress bar with a percentage
-and time left, then reopens Dark Horses and checks Celeste answers. If anything
-fails, the previous version is put back before Dark Horses reopens.
+and time left, then reopens Dark Horse and checks Celeste answers. If anything
+fails, the previous version is put back before Dark Horse reopens.
 
 Started by the tray app (Settings > Update Celeste, or the tray menu):
     pythonw scripts/updater.py --port 18443 --job <id>
 
-Nothing else runs while it works: Dark Horses refuses to start while the
+Nothing else runs while it works: Dark Horse refuses to start while the
 updater's mutex is held and shows this window instead.
 """
 from __future__ import annotations
@@ -42,14 +42,14 @@ from agentic_os import (  # noqa: E402
 )
 from hermes_versions import BuildFailed, Builder, Versions, remove_tree  # noqa: E402
 
-TITLE = "Dark Horses Updater"
+TITLE = "Dark Horse Updater"
 HISTORY = APP_DIR / "updater-history.json"
 WM_CLOSE = 0x0010
 
 # The update's phases, in order: (key, what the window says, output that starts it, usual seconds).
 # Usual seconds double as weights for the percentage; past runs replace them (updater-history.json).
 PHASES: list[tuple[str, str, str | None, float]] = [
-    ("close", "Closing Dark Horses", None, 12),
+    ("close", "Closing Dark Horse", None, 12),
     ("backup", "Saving a safety copy", None, 25),
     ("fetch", "Checking for the new version", r"Updating Hermes Agent|Fetching updates|Update channel", 45),
     ("pull", "Downloading the new version", r"Pulling updates|new commit", 240),
@@ -61,7 +61,7 @@ PHASES: list[tuple[str, str, str | None, float]] = [
     ("skills", "Updating skills", r"Syncing bundled skills", 30),
     ("config", "Updating settings", r"Checking configuration", 20),
     ("tools", "Finishing the install", r"Update complete|Already up to date|Installing chromium|Installing cua-driver", 90),
-    ("start", "Starting Celeste and Dark Horses", None, 60),
+    ("start", "Starting Celeste and Dark Horse", None, 60),
 ]
 INSTALL_FROM = "fetch"  # from here on the update can't be cancelled safely
 
@@ -235,7 +235,7 @@ class Updater(App):
         self.job["detail"] = text
         self.job_save()
 
-    # -- closing and reopening Dark Horses
+    # -- closing and reopening Dark Horse
     def close_os(self) -> None:
         if send_remote(self.port, "quit_all"):
             deadline = time.time() + 30
@@ -247,8 +247,8 @@ class Updater(App):
         sc.free_port("console", self.port)
 
     def reopen_os(self, release) -> bool:
-        """Start Dark Horses the normal way (window and all) and wait for Celeste and the Console to answer."""
-        release()  # Dark Horses won't start while the updater's mutex is held
+        """Start Dark Horse the normal way (window and all) and wait for Celeste and the Console to answer."""
+        release()  # Dark Horse won't start while the updater's mutex is held
         exe = Path(sys.executable)
         pyw = exe.with_name("pythonw.exe") if exe.with_name("pythonw.exe").exists() else exe
         subprocess.Popen([str(pyw), str(HERE / "agentic_os.py"), "--port", str(self.port)], cwd=str(HERE),
@@ -437,8 +437,8 @@ class Updater(App):
         self.hold(True)
         if first:
             # The very first time, today's folder moves into versions/ (Windows only allows that with
-            # nothing running from it), so Dark Horses closes for this one switch.
-            self.detail("First switch: Dark Horses closes for a moment while the current version moves aside")
+            # nothing running from it), so Dark Horse closes for this one switch.
+            self.detail("First switch: Dark Horse closes for a moment while the current version moves aside")
             self.ui.put(("closing",))
             self.close_os()
             self.stop_hermes(for_update=True)
@@ -573,7 +573,7 @@ class Updater(App):
                     return
                 why = f"The update installed, but Celeste wouldn't start on it. {self.gateway_failure_reason()}"
                 self.ui.put(("cancellable", False))
-                self.step("Closing Dark Horses again to put the previous version back")
+                self.step("Closing Dark Horse again to put the previous version back")
                 self.close_os()
 
             self.rollback(ha, old_head, patch, old_untracked, backup, old_version, why, snap, release)
@@ -608,7 +608,7 @@ class Updater(App):
                 if rc != 0:
                     self.run_logged(["git", "reset", "--hard", old_head], 900, cwd=ha)
                     note = f" Your own edits to Hermes are saved in {pf}."
-        self.step("Starting Celeste and Dark Horses on the previous version")
+        self.step("Starting Celeste and Dark Horse on the previous version")
         if self.reopen_os(release):
             self.finish("rolled_back", f"The update didn't work, so Celeste is back on {old_version}. {why}",
                         "Nothing was lost. Try again later; details are in hermes-update.log." + note)
@@ -696,7 +696,7 @@ class Window:
     SUBTITLE = {
         "side": "Celeste keeps working while the new version gets ready. She pauses for under a minute at the end.",
         "rollback": "Switching Celeste back to the version she ran before. Under a minute.",
-        "inplace": "Dark Horses closes while this runs and reopens on its own when it's done.",
+        "inplace": "Dark Horse closes while this runs and reopens on its own when it's done.",
     }
 
     def __init__(self, root: tk.Tk, updater: Updater, ui: "queue.Queue[tuple]") -> None:
@@ -784,7 +784,7 @@ class Window:
         elif self.u.can_cancel:
             self.u.cancel_requested.set()
             self.right.configure(text="Cancelling…", state="disabled")
-            self.phase.configure(text="Cancelling. Dark Horses will reopen.")
+            self.phase.configure(text="Cancelling. Dark Horse will reopen.")
 
     def on_close(self) -> None:
         if self.finished:
@@ -830,7 +830,7 @@ class Window:
                 elif kind == "from":
                     self.sub.configure(text=f"From {ev[1]}. " + self.SUBTITLE.get(self.u.mode, ""))
                 elif kind == "closing":
-                    self.sub.configure(text="First switch: Dark Horses closes for a moment and reopens on its own.")
+                    self.sub.configure(text="First switch: Dark Horse closes for a moment and reopens on its own.")
                 elif kind == "cancellable":
                     if not ev[1]:
                         self.right.configure(text="Can't cancel now", state="disabled")
@@ -871,7 +871,7 @@ class Window:
                 self.sub.configure(text=f"{a} → {b}. Celeste is answering. The previous version is kept: "
                                         "Settings > Update Celeste > Go back switches to it in seconds."
                                    if self.u.mode == "side" else
-                                   f"{a} → {b}. Celeste is answering and Dark Horses is open again.")
+                                   f"{a} → {b}. Celeste is answering and Dark Horse is open again.")
             self.phase.configure(text="Done")
             if notes:
                 self.notes.configure(text="What's new:\n" + "\n".join(f"•  {n}" for n in notes))
@@ -885,7 +885,7 @@ class Window:
             self.title.configure(text=titles.get(state, "Update stopped"))
             if state == "cancelled":
                 self.sub.configure(text="Nothing changed. Celeste kept running the whole time."
-                                   if self.u.mode != "inplace" else "Nothing changed. Dark Horses is open again.")
+                                   if self.u.mode != "inplace" else "Nothing changed. Dark Horse is open again.")
             elif state == "unchanged":
                 self.sub.configure(text=f"Celeste is still on {a} and kept running. Nothing changed.")
                 self.notes.configure(text=b)

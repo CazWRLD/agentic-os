@@ -184,7 +184,7 @@ export function CelesteCard({ token, agent }: { token: string; agent: string }) 
         {status && !status.tray && (
           <p className="flex items-start gap-1.5 text-xs text-amber-300">
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            The Dark Horses app isn&apos;t running, so these buttons can&apos;t work. Open Dark Horses from the Start menu.
+            The Dark Horse app isn&apos;t running, so these buttons can&apos;t work. Open Dark Horse from the Start menu.
           </p>
         )}
         {error && <p className="text-xs text-red-400">{error}</p>}

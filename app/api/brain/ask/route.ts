@@ -35,7 +35,7 @@ export async function POST(req: NextRequest) {
     const reply = await hermes().chat(text, {
       history,
       systemPrompt:
-        "You are being addressed from the voice dock of Dark Horses (the Brain view's text box). " +
+        "You are being addressed from the voice dock of Dark Horse (the Brain view's text box). " +
         "This is the same conversation as the Chat page. " +
         "Reply in one to three short plain-text sentences, no markdown, since the reply is spoken aloud. " +
         "For 'reverse engineer <site>' requests, use the teardown skill; its live progress shows on screen.",

@@ -29,7 +29,7 @@ const mono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  // The desktop app and the orb find the OS window by this title ending in "Dark Horses" (or the old "Agentic OS");
+  // The desktop app and the orb find the OS window by this title ending in "Dark Horse" (or the old "Agentic OS");
   // a side-by-side preview sets AOS_WINDOW_TITLE so it is never mistaken for the live one.
   title: process.env.AOS_WINDOW_TITLE || APP_NAME,
   description: "Your AI C-suite. On your machine. Yours to keep.",

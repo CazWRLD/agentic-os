@@ -16,7 +16,7 @@ const STATE: Record<string, string> = { added: "text-emerald-400", modified: "te
 function suggestMessage(s: Reviewable): string {
   const title = s.title.replace(/[.…]+$/, "");
   const body = (s.summary ?? "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").trim();
-  return `${title.charAt(0).toUpperCase()}${title.slice(1)}\n\n${body}\n\nWritten by a ${s.agent_name} session from Dark Horses.`.trim();
+  return `${title.charAt(0).toUpperCase()}${title.slice(1)}\n\n${body}\n\nWritten by a ${s.agent_name} session from Dark Horse.`.trim();
 }
 
 function DiffBlock({ text }: { text: string }) {

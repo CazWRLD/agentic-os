@@ -1,7 +1,7 @@
 /**
  * Update / Restart Celeste (Hermes) from the Console.
  *
- * The Console never stops or updates Hermes itself: the Dark Horses tray app
+ * The Console never stops or updates Hermes itself: the Dark Horse tray app
  * (scripts/agentic_os.py) owns Hermes and is its watchdog, so it runs the job
  * and nothing fights it. The Console drops a request file and reads progress:
  *
@@ -107,7 +107,7 @@ export function currentJob(): CelesteJob | null {
   // A tray app that died mid-job leaves "running" behind: don't show that forever.
   // The updater closes the tray on purpose and reports on its own.
   if (job.state === "running" && job.via !== "updater" && !trayAlive()) {
-    return { ...job, state: "failed", message: "The Dark Horses app stopped while this was running.", fix: "Open Dark Horses from the Start menu and try again." };
+    return { ...job, state: "failed", message: "The Dark Horse app stopped while this was running.", fix: "Open Dark Horse from the Start menu and try again." };
   }
   if (job.state === "running" && job.via === "updater" && Date.now() / 1000 - job.started > 2 * 3600) {
     return { ...job, state: "failed", message: "The updater stopped without finishing.", fix: "Check hermes-update.log, then try Update again." };

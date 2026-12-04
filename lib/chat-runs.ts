@@ -446,7 +446,7 @@ export function handOff(turn: Extract<ChatTurn, { role: "assistant" }>, from: st
       if (!project || !task || field("chat") || started >= 3 || !readProject(project)) return block;
       const res = startTurn({
         text: task, project, background: true, reportTo: from,
-        instructions: "You are working on a task handed to you from the user's lead chat in Dark Horses. The user isn't watching this chat, " +
+        instructions: "You are working on a task handed to you from the user's lead chat in Dark Horse. The user isn't watching this chat, " +
           "so finish the task fully on your own, then end with a short summary of what you did and anything you need from them. " +
           "Use your todo_list tool to plan anything with more than a couple of steps. Markdown renders. " +
           `(Handed off from chat ${from}.)`,
@@ -464,7 +464,7 @@ const THREAD_BLOCK = /```thread[^\n]*\n([\s\S]*?)```/g;
 
 /** How a thread started from Main is told to work. */
 export function threadInstructions(agent: string, from: string, how: "assistant" | "forward" = "assistant") {
-  return `You are ${agent}, working in a thread of Dark Horses. ` +
+  return `You are ${agent}, working in a thread of Dark Horse. ` +
     (how === "forward" ? "The user forwarded something into this thread for you to work on. " : "You started this thread from the user's Main chat to do one piece of work. ") +
     "The user isn't watching it live, so finish the task fully on your own, then end with a short summary of what you did, where the results are, and anything you need from them. " +
     "Use your todo_list tool to plan anything with more than a couple of steps. Markdown renders. " +

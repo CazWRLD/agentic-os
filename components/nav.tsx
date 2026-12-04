@@ -540,7 +540,7 @@ export function Nav({ agent = "Celeste", skills = [], token }: { agent?: string;
 
 /** Small orb mark that echoes the Brain view's core node. */
 function BrandMark() {
-  // The Dark Horses logo (lib/brand.ts).
+  // The Dark Horse logo (lib/brand.ts).
   return (
     // eslint-disable-next-line @next/next/no-img-element
     <img src={LOGO_PATH} alt="" aria-hidden width={28} height={28}

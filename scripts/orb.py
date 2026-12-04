@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-The Celeste orb: Dark Horses shrunk to a small, always-on-top ring you can drag anywhere.
+The Celeste orb: Dark Horse shrunk to a small, always-on-top ring you can drag anywhere.
 
-Minimize the Dark Horses window (or press Ctrl+Alt+C) and it folds into the orb: the
+Minimize the Dark Horse window (or press Ctrl+Alt+C) and it folds into the orb: the
 window leaves the taskbar and the orb floats over every other app with the assistant's
 status, a quick ask box and the mic. Click the orb to get the full OS back.
 
@@ -17,7 +17,7 @@ How it works (Windows only, standard library only):
     profile as the main window, so the mic, voice and chat thread carry over), stripped
     of its frame, cut to a rounded card and shown only while it is open.
   * A watcher loop follows the main app window (a Chromium window whose title ends in
-    "Dark Horses"): minimized or closed means the orb shows, restored means it hides.
+    "Dark Horse"): minimized or closed means the orb shows, restored means it hides.
   * The page talks to this process through the Console (/api/orb), which forwards to a
     small HTTP server here on 127.0.0.1 (token protected). The page long-polls for state,
     so hotkeys and mode changes reach it at once.
@@ -84,6 +84,9 @@ try:  # physical pixels everywhere (per-monitor v2)
     user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 except Exception:
     pass
+
+# Older app names: a window opened before a rename still ends in one of these.
+OLD_TITLES = ("Dark Horses", "Agentic OS")
 
 LRESULT = ctypes.c_ssize_t
 WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
@@ -510,10 +513,10 @@ class Orb:
     # ---- main app window
 
     def is_app_title(self, t: str) -> bool:
-        """The OS window: its title ends in the app's name ("Dark Horses"), or the old "Agentic OS"
-        while a window from before the rename is still open."""
+        """The OS window: its title ends in the app's name ("Dark Horse"), or an old one ("Dark Horses",
+        "Agentic OS") while a window from before a rename is still open."""
         t = t.rstrip()
-        return t.endswith(self.app_title) or (self.app_title == "Dark Horses" and t.endswith("Agentic OS"))
+        return t.endswith(self.app_title) or (self.app_title == "Dark Horse" and t.endswith(OLD_TITLES))
 
     def find_app(self) -> int | None:
         if self.app and user32.IsWindow(self.app) and self.is_app_title(title_of(self.app)):
@@ -1139,7 +1142,7 @@ class Orb:
             cls.hInstance = hinst
             cls.lpszClassName = name
             user32.RegisterClassExW(ctypes.byref(cls))
-        ctl = user32.CreateWindowExW(0, f"AgenticOSOrb-{self.port}", "Dark Horses orb", 0, 0, 0, 0, 0, None, None, hinst, None)
+        ctl = user32.CreateWindowExW(0, f"AgenticOSOrb-{self.port}", "Dark Horse orb", 0, 0, 0, 0, 0, None, None, hinst, None)
         ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE
         if self.prefs.get("ghost"):
             ex |= WS_EX_TRANSPARENT
@@ -1430,7 +1433,7 @@ def stop_running(port: int) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    port, title = 18443, "Dark Horses"
+    port, title = 18443, "Dark Horse"
     if "--port" in args:
         port = int(args[args.index("--port") + 1])
     if "--app-title" in args:

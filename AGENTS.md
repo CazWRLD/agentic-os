@@ -144,7 +144,7 @@ EOF
 
 ## Desktop app (Windows)
 
-`scripts/agentic_os.py` is what the "Agentic OS" desktop and Start menu shortcuts run (`python scripts/install_app.py` creates them; older shortcuts that run `start_celeste.py app` hand over to it). It is a single-instance tray app that:
+`scripts/agentic_os.py` is what the "Dark Horse" desktop and Start menu shortcuts run (`python scripts/install_app.py` creates them; older shortcuts that run `start_celeste.py app` hand over to it). It is a single-instance tray app that:
 
 - builds the Console into one of two slots, `.next-app-a` / `.next-app-b`, stamped with a fingerprint of the source (`<slot>/aos-build.json`), and never rebuilds the slot it is serving. A new build is swapped in when Hermes is idle, after checking the page and its CSS load; otherwise it rolls back.
 - health-checks the Console (`/api/health`) and Hermes every 10 s and restarts either after ~30 s of silence (max 5 restarts per 10 min, then it stops and says so). A healthy Console on the port is adopted even if something else started it, so a manual restart is fine as long as it comes back within 30 s.

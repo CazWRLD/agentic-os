@@ -16,10 +16,10 @@ sign-ins work. The page asks the Console server, and the server runs this:
 
 Coordinates are physical screen pixels. Only http and https addresses open.
 
-The page window is made an OWNED window of the Dark Horses app window while it is over the
+The page window is made an OWNED window of the Dark Horse app window while it is over the
 panel. Windows always keeps an owned window above its owner, so clicking or typing in the
 chat can no longer push the page behind it, yet (unlike always-on-top) it still goes behind
-other apps together with Dark Horses. Both are windows of the same Edge process and thread.
+other apps together with Dark Horse. Both are windows of the same Edge process and thread.
 """
 from __future__ import annotations
 
@@ -90,8 +90,12 @@ def _rect(h: int) -> tuple[int, int, int, int]:
     return r.left, r.top, r.right, r.bottom
 
 
+# The app window's title ends in the app's name; the old names match windows opened before a rename.
+TITLE_ENDINGS = ("Dark Horse", "Dark Horses", "Agentic OS")
+
+
 def app_window(near: tuple[int, int] | None = None, skip: int = 0) -> int:
-    """The Dark Horses window: a visible Chromium window titled '... Dark Horses' (or its old name).
+    """The Dark Horse window: a visible Chromium window titled '... Dark Horse' (or an old name).
 
     With several, prefer the one you're using (foreground) if the panel is on it, then the
     frontmost one under the panel's middle, then the foreground one, then the biggest.
@@ -107,7 +111,7 @@ def app_window(near: tuple[int, int] | None = None, skip: int = 0) -> int:
             return True
         title = ctypes.create_unicode_buffer(256)
         user32.GetWindowTextW(h, title, 256)
-        if title.value.rstrip().endswith(("Dark Horses", "Agentic OS")):
+        if title.value.rstrip().endswith(TITLE_ENDINGS):
             found.append(int(h))
         return True
 

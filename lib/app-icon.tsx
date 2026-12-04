@@ -10,7 +10,7 @@ function logoData(): string {
 }
 
 /**
- * The Dark Horses app icon, drawn at request time from the logo (public/brand/dark-horses.png):
+ * The Dark Horse app icon, drawn at request time from the logo (public/brand/dark-horses.png):
  * a rounded tile with a hairline edge. `maskable` fills the whole square so launchers can crop it.
  */
 export function appIcon(size: number, maskable = false): ImageResponse {

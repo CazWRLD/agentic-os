@@ -296,7 +296,7 @@ export function OrbView({ token, agent, model, nonce }: { token: string; agent: 
           </div>
         </div>
         <div className="flex shrink-0 items-center">
-          <button type="button" onClick={() => restore()} aria-label="Open Dark Horses" className={iconBtn}><Maximize2 className="h-3.5 w-3.5" /></button>
+          <button type="button" onClick={() => restore()} aria-label="Open Dark Horse" className={iconBtn}><Maximize2 className="h-3.5 w-3.5" /></button>
           <button type="button" onClick={() => setView((v) => (v === "settings" ? "main" : "settings"))} aria-label="Orb settings" aria-pressed={view === "settings"}
             className={`${iconBtn} ${view === "settings" ? "!text-white/90 bg-white/[0.07]" : ""}`}>
             <Settings2 className="h-3.5 w-3.5" />
@@ -333,12 +333,12 @@ export function OrbView({ token, agent, model, nonce }: { token: string; agent: 
           {toggle("snap", "Snap to screen edges")}
           {toggle("fullscreen_hide", "Step aside for full-screen apps", "Video, games and presentations stay clear.")}
           <div className={`${mono} mb-1 mt-3 text-[9px] uppercase tracking-[0.18em] text-white/35`}>When it shows</div>
-          {toggle("hide_taskbar", "Fold the OS out of the taskbar", "Minimizing Dark Horses turns it into the orb.")}
+          {toggle("hide_taskbar", "Fold the OS out of the taskbar", "Minimizing Dark Horse turns it into the orb.")}
           {toggle("show_when_closed", "Keep the orb when the OS is closed")}
           {toggle("always", "Keep the orb up while the OS is open")}
           <div className={`${mono} mb-1.5 mt-3 text-[9px] uppercase tracking-[0.18em] text-white/35`}>On the orb</div>
           <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[11px]">
-            {[["Click", "Open Dark Horses"], ["Drag", "Move it"], ["Right-click", "This card"], ["Middle-click", `Talk to ${agent}`], ["Scroll", "Bigger or smaller"],
+            {[["Click", "Open Dark Horse"], ["Drag", "Move it"], ["Right-click", "This card"], ["Middle-click", `Talk to ${agent}`], ["Scroll", "Bigger or smaller"],
               [keys.toggle, "Fold the OS in, or bring it back"], [keys.ask, `Ask ${agent} from any app`], [keys.ghost, "Ghost mode"]].map(([k, v]) => (
               <div key={k} className="contents"><dt className={`${mono} text-white/60`}>{k}</dt><dd className="text-white/45">{v}</dd></div>
             ))}

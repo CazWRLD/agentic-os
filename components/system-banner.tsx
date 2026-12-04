@@ -61,7 +61,7 @@ export function SystemBanner() {
           window.location.reload();
           return;
         }
-        next = { key: `build:${id}`, tone: "info", title: "Dark Horses restarted on a newer build. It reloads when you're done here.", action: "reload" };
+        next = { key: `build:${id}`, tone: "info", title: "Dark Horse restarted on a newer build. It reloads when you're done here.", action: "reload" };
         delay = 10_000;
       } else {
         if (!buildRef.current) buildRef.current = id;
@@ -79,7 +79,7 @@ export function SystemBanner() {
             key: "gateway",
             tone: "error",
             title: "Hermes isn't running, so Chat and skills can't answer.",
-            fix: "The Dark Horses tray app restarts it within a minute, or use Restart in Settings. No tray icon? Open Dark Horses from the Start menu.",
+            fix: "The Dark Horse tray app restarts it within a minute, or use Restart in Settings. No tray icon? Open Dark Horse from the Start menu.",
           };
         } else if (h.model && (h.model.state === "down" || h.model.state === "degraded")) {
           next = {

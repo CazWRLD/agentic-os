@@ -1,11 +1,11 @@
 import type { MetadataRoute } from "next";
 
-/** Makes the Console installable as its own app window (Edge / Chrome: "Install Dark Horses"). */
+/** Makes the Console installable as its own app window (Edge / Chrome: "Install Dark Horse"). */
 export default function manifest(): MetadataRoute.Manifest {
   return {
     id: "/",
-    name: "Dark Horses",
-    short_name: "Dark Horses",
+    name: "Dark Horse",
+    short_name: "Dark Horse",
     description: "Your AI C-suite. On your machine. Yours to keep.",
     start_url: "/",
     scope: "/",
