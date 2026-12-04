@@ -1,5 +1,6 @@
 "use client";
 
+import { BrainSwitcher } from "@/components/brain-switcher";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Crosshair, Square, Volume2, VolumeX, X } from "lucide-react";
@@ -642,7 +643,8 @@ export function BrainView({
         </button>
         <div className="flex gap-1.5">
           <span className={`${mono} rounded-full border px-2 py-0.5 text-[9px] font-bold`} style={{ borderColor: accent, color: accent }}>● {ringState}</span>
-          <span className={`${mono} rounded-full border border-white/15 px-2 py-0.5 text-[9px] text-white/60`}>● {modelText}</span>
+          <BrainSwitcher token={token} label={`● ${modelText}`} mono={mono} accent={accent}
+            className={`${mono} rounded-full border border-white/15 px-2 py-0.5 text-[9px] text-white/60`} />
           <button onClick={voice.toggle} title={voice.enabled ? `Mute ${brain.agent}` : `Let ${brain.agent} speak`}
             className={`${mono} inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[9px]`}
             style={voice.enabled ? { borderColor: accent, color: accent } : { borderColor: "rgba(255,255,255,0.15)", color: "rgba(255,255,255,0.4)" }}>

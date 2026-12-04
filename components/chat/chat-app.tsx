@@ -98,10 +98,13 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   const speakAt = useRef<number | null>(null);
 
   const [threads, setThreads] = useState<ChatSummary[]>([]);
-  // Messages waiting on disk for Hermes to come back (the system banner reports the count from /api/health).
   const [outboxCount, setOutboxCount] = useState(0);
   useEffect(() => { const on = (e: globalThis.Event) => setOutboxCount(Number((e as CustomEvent<number>).detail) || 0); window.addEventListener("aos:outbox", on); return () => window.removeEventListener("aos:outbox", on); }, []);
   const [threadId, setThreadId] = useState<string | null>(null);
+  const [activeBrain, setActiveBrain] = useState<{ id: string; label: string; provider: string; model: string; unavailable?: string; status?: string }[]>([]);
+  const [globalBrain, setGlobalBrain] = useState("default");
+  const [threadBrain, setThreadBrain] = useState("");
+  const [brainBusy, setBrainBusy] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
   const turnsRef = useRef<Turn[]>([]);
   turnsRef.current = turns;
@@ -142,6 +145,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
   const onMain = !!mainId && threadId === mainId;
+  const selectedBrain = threadBrain || globalBrain;
   const here = threadId ? rows.find((r) => r.id === threadId) : undefined;
   // Reports that reached Main since you last looked at it.
   const [lookedTick, setLookedTick] = useState(0);
@@ -376,6 +380,33 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     });
   }, []);
 
+  useEffect(() => {
+    let live = true;
+    const load = () => void fetch(`/api/brains${threadId ? `?thread=${threadId}` : ""}`, { headers: auth }).then((r) => r.ok ? r.json() : Promise.reject()).then((d: { brains: typeof activeBrain; active: string; thread: string }) => {
+      if (live) { setActiveBrain(d.brains); setGlobalBrain(d.active); setThreadBrain(d.thread ?? ""); }
+    }).catch(() => { if (live) setActiveBrain([]); });
+    load();
+    window.addEventListener("aos:brain", load); // switched from the ring's model pill
+    return () => { live = false; window.removeEventListener("aos:brain", load); };
+  }, [auth, threadId]);
+  const chooseBrain = useCallback(async (id: string) => {
+    if (brainBusy) return;
+    setBrainBusy(true);
+    try {
+      const isGlobal = !threadId || onMain;
+      const res = await fetch("/api/brains", {
+        method: "PATCH", headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify(isGlobal ? { brain: id } : { brain: id === globalBrain ? "" : id, thread: threadId }),
+      });
+      const data = await res.json().catch(() => ({})) as { error?: string; active?: string };
+      if (!res.ok) throw new Error(data.error ?? `Could not switch brain (${res.status})`);
+      if (isGlobal) { setGlobalBrain(data.active ?? id); setThreadBrain(""); }
+      else setThreadBrain(id === globalBrain ? "" : id);
+      setError(null);
+    } catch (e) { setError((e as Error).message); }
+    finally { setBrainBusy(false); }
+  }, [auth, threadId, onMain, brainBusy, globalBrain]);
+
   const send = useCallback(async (raw: string) => {
     const typed = raw.trim();
     const files = attRef.current;
@@ -434,10 +465,10 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
       // queue: if a turn started here meanwhile (a queued message, a decision), this waits its turn instead of bouncing.
-      body: JSON.stringify({ text, thread_id: threadId ?? undefined, learn, queue: !!threadId, image: shot ?? undefined, queue_offline: true }),
+      body: JSON.stringify({ text, thread_id: threadId ?? undefined, learn, queue: !!threadId, image: shot ?? undefined, brain: selectedBrain, queue_offline: true }),
       signal: ctl.signal,
     }));
-  }, [auth, running, threadId, openThread, beginVoice, learning, activeUrl, agent]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [auth, running, threadId, openThread, beginVoice, learning, activeUrl, agent, selectedBrain]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Load the saved copy of the chat on screen (after an edit or a version switch, the server's copy is the real one). */
   const reloadTurns = useCallback(async (id: string) => {
@@ -475,7 +506,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       const r = await fetch("/api/chat", {
         method: "POST",
         headers: { ...auth, "content-type": "application/json" },
-        body: JSON.stringify({ text, thread_id: id, edit: { index, was: old.content } }),
+        body: JSON.stringify({ text, thread_id: id, edit: { index, was: old.content }, brain: selectedBrain }),
         signal: ctl.signal,
       });
       if (!r.ok) failed = ((await r.clone().json().catch(() => ({}))) as { error?: string }).error ?? `edit ${r.status}`;
@@ -1023,6 +1054,14 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               </span>
             )}
             {outboxCount > 0 && <span className="rounded bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200">{outboxCount} queued offline</span>}
+            <label className="ml-auto flex shrink-0 items-center gap-1 text-[10px] text-[hsl(var(--fg-dim))]" title="Choose which brain Celeste uses for new messages">
+              <span>Brain</span>
+              <select aria-label="Celeste brain" value={selectedBrain} disabled={brainBusy || activeBrain.length === 0}
+                onChange={(e) => void chooseBrain(e.target.value)}
+                className="max-w-[150px] rounded border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-page))] px-1.5 py-1 text-[11px] text-[hsl(var(--fg-primary))] outline-none focus:border-[hsl(var(--accent-base))] disabled:opacity-60">
+                {activeBrain.map((b) => <option key={b.id} value={b.id}>{b.label}{b.unavailable ? ` (${b.unavailable})` : b.status ? ` (${b.status})` : ""}</option>)}
+              </select>
+            </label>
             {(() => {
               const needs = rows.filter((r) => !r.resolved && r.state === "needs_you" && r.id !== threadId).length;
               const working = rows.filter((r) => r.state === "working" && r.id !== threadId).length;

@@ -372,6 +372,8 @@ class HermesClient {
      * image part so a vision model sees the pixels. Used for the browser panel's screenshot.
      */
     image?: string;
+    model?: string;
+    provider?: string;
   }): Promise<RunStartResponse> {
     const body: Record<string, unknown> = {
       input: options.image
@@ -384,6 +386,8 @@ class HermesClient {
       body.previous_response_id = options.previousResponseId;
     if (options.conversationHistory?.length)
       body.conversation_history = options.conversationHistory;
+    if (options.model) body.model = options.model;
+    if (options.provider) body.provider = options.provider;
 
     const res = await fetch(`${this.baseUrl}/v1/runs`, {
       method: "POST",

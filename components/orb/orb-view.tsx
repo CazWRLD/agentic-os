@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Loader2, Maximize2, Mic, Minus, Send, Settings2, Square, Volume2, VolumeX } from "lucide-react";
 import { Ring, modelLabel, themeForModel } from "@/components/orb/ring";
+import { BrainSwitcher } from "@/components/brain-switcher";
 import { makeRecognizer, type Rec } from "@/components/voice/voice-dock";
 import { useVoice } from "@/components/voice/use-voice";
 import { bargeIn, setHearing } from "@/components/voice/speech";
@@ -296,7 +297,7 @@ export function OrbView({ token, agent, model, nonce }: { token: string; agent: 
           <div className="text-[13.5px] font-medium tracking-tight">{agent}</div>
           <div className={`mt-1 flex flex-wrap gap-1 ${toLeft ? "justify-end" : ""}`}>
             <span className={chip} style={{ borderColor: `${stateColor}88`, color: stateColor }}>● {state}</span>
-            <span className={`${chip} border-white/12 text-white/50`}>{modelLabel(rawModel)}</span>
+            <BrainSwitcher token={token} label={modelLabel(rawModel)} mono={mono} accent={accent} className={`${chip} border-white/12 text-white/50`} />
           </div>
         </div>
         <div className="flex shrink-0 items-center">

@@ -55,6 +55,8 @@ type Live = {
   reportTo?: string;
   /** Nobody is watching this turn: a thread started from Main, a forward, or a handoff. */
   background: boolean;
+  model?: string;
+  provider?: string;
   runId: string | null;
   status: Status;
   started: number;
@@ -101,7 +103,7 @@ const g = globalThis as unknown as { __aosRuns?: Map<string, Live> };
 const runs: Map<string, Live> = (g.__aosRuns ??= new Map());
 
 /** Messages sent to a chat while it was mid-turn: each starts its own turn once the current one ends. */
-type Queued = { text: string; instructions: string; background: boolean; image?: string };
+type Queued = { text: string; instructions: string; background: boolean; model?: string; provider?: string; image?: string };
 const queue: Map<string, Queued[]> = ((globalThis as unknown as { __aosQueue?: Map<string, Queued[]> }).__aosQueue ??= new Map());
 
 /** Project reports waiting for a chat that was mid-turn when they arrived. */
@@ -118,7 +120,7 @@ const OUTBOX_DIR = process.env.AGENTIC_OS_OUTBOX_DIR ?? join(process.env.LOCALAP
 const OUTBOX = join(OUTBOX_DIR, "chat-outbox.jsonl");
 export const OUTBOX_NOTE = "Queued — will send when Hermes reconnects.";
 
-type OutboxItem = { id: string; text: string; threadId: string; instructions: string; background: boolean; at: number; tries?: number; next?: number };
+type OutboxItem = { id: string; text: string; threadId: string; instructions: string; background: boolean; at: number; model?: string; provider?: string; tries?: number; next?: number };
 function readOutbox(): OutboxItem[] {
   let raw: string;
   try { raw = readFileSync(OUTBOX, "utf8"); } catch { return []; }
@@ -181,7 +183,7 @@ export async function flushOutbox(): Promise<void> {
       t.updated = now;
       saveThread(t);
       const live: Live = { threadId: t.id, title: t.title, project: t.project, background: item.background, reportTo: t.reportTo,
-        runId: null, status: "running", started: now, events: [], listeners: new Set(), turn, steps: [], stopRequested: false };
+        model: item.model, provider: item.provider, runId: null, status: "running", started: now, events: [], listeners: new Set(), turn, steps: [], stopRequested: false };
       runs.set(t.id, live);
       try { await drive(live, t, item.text, history, item.instructions); } catch { /* status below decides */ }
       if (turn.status === "done" || turn.status === "stopped") removeOutbox(item.id);
@@ -276,7 +278,9 @@ export function startTurn(opts: {
   edit?: { index: number; was: string };
   /** The browser panel's screenshot for this message (a data URL); kept in memory only, then forgotten (lib/panel-shot.ts). */
   image?: string;
-  /** Hermes is offline: save the message and its waiting note, and send it from the outbox later. */
+  /** Global/per-thread Hermes route, captured for this turn so changes never alter an in-flight run. */
+  model?: string;
+  provider?: string;
   outbox?: boolean;
 }): { ok: true; live: Live; queued?: false } | { ok: true; queued: true; threadId: string; position: number } | { ok: false; status: number; error: string } {
   prune();
@@ -289,7 +293,7 @@ export function startTurn(opts: {
     thread.turns.push({ role: "assistant", parts: [{ kind: "text", text: OUTBOX_NOTE }], at: now, status: "done" });
     thread.updated = now;
     saveThread(thread);
-    enqueueOutbox({ id: `${now}-${Math.random().toString(36).slice(2)}`, text: opts.text, threadId: thread.id, instructions: opts.instructions, background: !!opts.background, at: now });
+    enqueueOutbox({ id: `${now}-${Math.random().toString(36).slice(2)}`, text: opts.text, threadId: thread.id, instructions: opts.instructions, background: !!opts.background, at: now, model: opts.model, provider: opts.provider });
     return { ok: true, queued: true, threadId: thread.id, position: readOutbox().length };
   }
   let thread: ChatThread | null = opts.threadId ? readThread(opts.threadId) : null;
@@ -298,7 +302,7 @@ export function startTurn(opts: {
   if (opts.edit && thread && activeRun(thread.id)) return { ok: false, status: 409, error: "Wait for this reply to finish (or stop it) before editing a message." };
   if (thread && activeRun(thread.id)) {
     if (!opts.queue) return { ok: false, status: 409, error: "This chat is still working on your last message. Stop it, or start a new chat." };
-    const q = [...(queue.get(thread.id) ?? []), { text: opts.text, instructions: opts.instructions, background: !!opts.background, ...(opts.image ? { image: opts.image } : {}) }];
+    const q = [...(queue.get(thread.id) ?? []), { text: opts.text, instructions: opts.instructions, background: !!opts.background, model: opts.model, provider: opts.provider, ...(opts.image ? { image: opts.image } : {}) }];
     queue.set(thread.id, q);
     return { ok: true, queued: true, threadId: thread.id, position: q.length };
   }
@@ -339,7 +343,7 @@ export function startTurn(opts: {
   saveThread(thread);
 
   const live: Live = {
-    threadId: thread.id, title: thread.title, project: thread.project, background: !!opts.background, reportTo: thread.reportTo, runId: null, status: "running",
+    threadId: thread.id, title: thread.title, project: thread.project, background: !!opts.background, reportTo: thread.reportTo, model: opts.model, provider: opts.provider, runId: null, status: "running",
     started: now, events: [], listeners: new Set(), turn, steps: [], stopRequested: false,
   };
   runs.set(thread.id, live);
@@ -593,7 +597,7 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
         let runId = next;
         next = undefined;
         if (!runId) {
-          runId = (await hermes().startRun({ input, conversationHistory: hist, instructions, image: img })).run_id;
+          runId = (await hermes().startRun({ input, conversationHistory: hist, instructions, image: img, model: live.model, provider: live.provider })).run_id;
           turn.seq = undefined;
           emit(live, { type: "start", run_id: runId });
         }
@@ -675,7 +679,7 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
     if (next?.length && !live.discarded && turn.status !== "stopped") {
       const [first, ...rest] = next;
       if (rest.length) queue.set(t.id, rest); else queue.delete(t.id);
-      setTimeout(() => { try { startTurn({ text: first.text, threadId: t.id, instructions: first.instructions, background: first.background, queue: true, image: first.image }); } catch { /* dropped */ } }, 300);
+      setTimeout(() => { try { startTurn({ text: first.text, threadId: t.id, instructions: first.instructions, background: first.background, model: first.model, provider: first.provider, queue: true, image: first.image }); } catch { /* dropped */ } }, 300);
     } else if (next && turn.status === "stopped") queue.delete(t.id); // Stop clears what was waiting too
   }
 }

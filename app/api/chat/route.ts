@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { threadRoute } from "@/lib/brain-picker";
 import { validateToken } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
 import { forPrompt, pageText } from "@/lib/page-text";
@@ -89,9 +90,12 @@ export async function POST(req: NextRequest) {
     if (!queued.queued) return NextResponse.json({ error: "Could not queue the message." }, { status: 500 });
     return NextResponse.json({ queued: true, offline: true, thread_id: queued.threadId, position: queued.position });
   }
+  const route = threadRoute(body.thread_id);
   const started = startTurn({
     text,
     threadId: body.thread_id,
+    model: route?.model,
+    provider: route?.provider,
     background: body.background,
     queue: edit ? false : body.queue,
     edit,
