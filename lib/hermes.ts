@@ -98,7 +98,9 @@ export type RunStartResponse = {
   status: "started";
 };
 
-export type RunEvent =
+/** One event of a run's stream. `seq` numbers it, so a reader that lost the stream can pick up after the last one it saw. */
+export type RunEvent = RunEventBody & { seq?: number };
+type RunEventBody =
   | {
       event: "message.delta";
       run_id: string;
@@ -159,6 +161,23 @@ export type RunEvent =
     };
 
 export type ApprovalChoice = "once" | "session" | "always" | "deny";
+
+/** A run's state from GET /v1/runs/{id}; a finished run keeps its whole reply in `output` for an hour. */
+export type RunInfo = {
+  status?: "queued" | "running" | "completed" | "failed" | "cancelled" | string;
+  output?: string;
+  error?: string;
+  turn_exit_reason?: string;
+  usage?: { input_tokens?: number; output_tokens?: number };
+};
+
+/** How long a run's event stream may stay silent before it counts as dropped. */
+const STREAM_IDLE_MS = 60_000;
+
+/** Hermes doesn't know the run (it restarted, or forgot it): its events and status are gone. */
+export class RunGoneError extends Error {
+  constructor(runId: string) { super(`Run not found: ${runId}`); this.name = "RunGoneError"; }
+}
 
 // --------------------------------------------------------------------------
 // HTTP Client
@@ -389,10 +408,13 @@ class HermesClient {
    *     if (ev.event === "run.completed") console.log("Final:", ev.output);
    *   }
    */
-  async *runEvents(runId: string): AsyncGenerator<RunEvent, void, void> {
+  async *runEvents(runId: string, afterSeq?: number): AsyncGenerator<RunEvent, void, void> {
+    // Last-Event-ID: Hermes replays what came after it (it keeps a run's events for ~5 min).
+    const resume: Record<string, string> = typeof afterSeq === "number" && afterSeq >= 0 ? { "last-event-id": String(afterSeq) } : {};
     const res = await fetch(`${this.baseUrl}/v1/runs/${runId}/events`, {
-      headers: { ...this.headers(), accept: "text/event-stream" },
+      headers: { ...this.headers(), accept: "text/event-stream", ...resume },
     });
+    if (res.status === 404) throw new RunGoneError(runId);
     if (!res.ok || !res.body) {
       throw new Error(`Failed to connect to run events: ${res.status}`);
     }
@@ -401,9 +423,12 @@ class HermesClient {
     const decoder = new TextDecoder();
     let buf = "";
 
+    // Hermes writes a keepalive every 10 s, even while a tool runs: a minute of nothing means the link is dead.
+    const idle = () => new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("terminated")), STREAM_IDLE_MS); });
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       while (true) {
-        const { value, done } = await reader.read();
+        const { value, done } = await Promise.race([reader.read(), idle()]).finally(() => clearTimeout(timer));
         if (done) break;
         buf += decoder.decode(value, { stream: true });
 
@@ -467,6 +492,22 @@ class HermesClient {
       throw new Error(approvalError(r.status, t));
     }
     return (await r.json()) as { resolved?: number };
+  }
+
+  /**
+   * Where a run stands, for a reader whose stream broke. null: Hermes isn't answering right now.
+   * Throws RunGoneError when Hermes answers but doesn't know the run.
+   */
+  async runInfo(runId: string): Promise<RunInfo | null> {
+    let r: Response;
+    try {
+      r = await fetch(`${this.baseUrl}/v1/runs/${runId}`, { headers: this.headers(), signal: AbortSignal.timeout(10_000) });
+    } catch {
+      return null;
+    }
+    if (r.status === 404) throw new RunGoneError(runId);
+    if (!r.ok) return null;
+    try { return (await r.json()) as RunInfo; } catch { return null; }
   }
 
   /** GET /v1/runs/{id}: status, plus (newer Hermes) execution_generation and pending prompts. */

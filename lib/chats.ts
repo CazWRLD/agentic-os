@@ -44,6 +44,11 @@ export type ChatTurn =
       status: "streaming" | "done" | "stopped" | "error";
       error?: string;
       usage?: { input_tokens: number; output_tokens: number };
+      /** The Hermes run behind a turn, and the last of its events that was read: a restarted Console picks the run up from here. */
+      runId?: string;
+      seq?: number;
+      /** Nobody watched this turn start (a thread started from Main, a forward): it reports back when it ends. */
+      background?: boolean;
       /** A report relayed from a thread (Main collects these). `project` is set for a project's chat. */
       from?: { project?: string; thread: string; title: string; /** It ends by asking the user something. */ asks?: boolean };
     };

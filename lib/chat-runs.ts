@@ -11,7 +11,7 @@
  * works on a task in one chat while you talk to it in another.
  */
 
-import { hermes, type ApprovalChoice } from "./hermes";
+import { hermes, RunGoneError, type ApprovalChoice, type RunEvent as HermesRunEvent, type RunInfo } from "./hermes";
 import {
   asksUser, gist, historyFor, leadThreadId, listThreads, mainThreadId, newThreadId, readThread, relayReport, replyText, saveThread, titleFrom, type Report,
   type ChatPart, type ChatStep, type ChatThread, type ChatTurn,
@@ -193,6 +193,46 @@ export async function flushOutbox(): Promise<void> {
 if (process.env.NEXT_PHASE !== "phase-production-build" && !og.__aosOutboxTimer) {
   og.__aosOutboxTimer = setInterval(() => { void flushOutbox(); }, 10_000);
   og.__aosOutboxTimer.unref?.();
+}
+
+/**
+ * After the Console restarts (a new build, its watchdog, a crash), turns that were mid-run are
+ * read on from Hermes, which kept working, so the reply lands in its chat instead of stopping at
+ * "cut off". A run Hermes lost too (it restarted as well) ends with a note to say "continue".
+ */
+function adoptOrphans() {
+  for (const s of listThreads(1000)) {
+    if (runs.has(s.id)) continue;
+    const t = readThread(s.id);
+    if (!t) continue;
+    const at = t.turns.length - 1;
+    const turn = t.turns[at];
+    if (!turn || turn.role !== "assistant" || turn.status !== "streaming" || !turn.runId) continue;
+    const ask = t.turns.slice(0, at).reverse().find((x) => x.role === "user");
+    const steps = turn.parts.flatMap((p) => (p.kind === "step" ? [p.step] : []));
+    // A page that opens the chat rebuilds the reply from the events: start them with what's already saved.
+    const events: RunEvent[] = [{ type: "thread", id: t.id, title: t.title }, { type: "start", run_id: turn.runId }];
+    let n = 0;
+    for (const p of turn.parts) {
+      if (p.kind === "text") events.push({ type: "text", text: p.text });
+      else {
+        events.push({ type: "step", index: n, tool: p.step.tool, input: p.step.input });
+        if (p.step.status === "done") events.push({ type: "step_done", index: n, output: p.step.output });
+        n++;
+      }
+    }
+    const live: Live = {
+      threadId: t.id, title: t.title, project: t.project, background: !!turn.background, reportTo: t.reportTo, runId: turn.runId,
+      status: "running", started: turn.at, events, listeners: new Set(), turn, steps, stopRequested: false,
+    };
+    runs.set(t.id, live);
+    void drive(live, t, ask?.role === "user" ? ask.content : "", [], "", undefined, turn.runId).catch(() => { /* drive saves its own end */ });
+  }
+}
+const adoptFlag = globalThis as unknown as { __aosAdopted?: boolean };
+if (process.env.NEXT_PHASE !== "phase-production-build" && !adoptFlag.__aosAdopted) {
+  adoptFlag.__aosAdopted = true;
+  setTimeout(() => { try { adoptOrphans(); } catch { /* the chats stay as saved */ } }, 2000).unref?.();
 }
 
 function prune() {
@@ -377,7 +417,34 @@ function emit(live: Live, ev: RunEvent) {
   for (const fn of live.listeners) { try { fn(ev); } catch { /* a page went away */ } }
 }
 
-async function drive(live: Live, t: ChatThread, text: string, history: ReturnType<typeof historyFor>, instructions: string, image?: string) {
+/** The stream to Hermes was cut (it restarted, went down, or the socket dropped): not the model's fault. */
+const CONNECTION_ERROR = /^terminated$|ECONNRESET|ECONNREFUSED|socket|other side closed|fetch failed|Failed to connect to run events/i;
+/** How long a turn waits for Hermes to come back. A restart takes ~3 min, longer when it updates first. */
+const HERMES_WAIT_MS = 10 * 60_000;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** What Hermes is told when it restarted mid-turn and the turn picks itself up. */
+const RESUME_PROMPT =
+  "Hermes restarted while you were working on my last message, so that run was cut off. Your reply so far is above. " +
+  "Pick up where you left off: check what already got done before redoing anything, and don't repeat what you already said.";
+
+/** Waits until Hermes answers its health check. false: it didn't within `ms`, or the turn was stopped or deleted. */
+async function waitForHermes(live: Live, ms: number): Promise<boolean> {
+  const until = Date.now() + ms;
+  for (;;) {
+    if (live.discarded) return false;
+    if (await hermes().status().then((s) => s.running).catch(() => false)) return true;
+    if (live.stopRequested || Date.now() >= until) return false;
+    await sleep(3000);
+  }
+}
+
+/**
+ * Runs one turn to its end. A dropped stream is picked up again where it broke (Hermes replays
+ * what was missed, or the run's status has the finished reply), a Hermes restart is waited out,
+ * and a run Hermes lost in a restart is started again once, from what was said so far.
+ * `adopt`: a run already going in Hermes (the Console restarted mid-turn): read it instead of starting one.
+ */
+async function drive(live: Live, t: ChatThread, text: string, history: ReturnType<typeof historyFor>, instructions: string, image?: string, adopt?: string) {
   const { turn, steps } = live;
   const parts = turn.parts;
   const appendText = (s: string) => {
@@ -385,102 +452,187 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
     if (last?.kind === "text") last.text += s;
     else parts.push({ kind: "text", text: s });
   };
+  const said = () => parts.filter((p) => p.kind === "text").map((p) => (p as { text: string }).text).join("");
   // Save as it goes, so a page that opens the chat mid-turn sees the work so far.
   let lastSave = Date.now();
-  const saveSoon = () => {
-    if (live.discarded || Date.now() - lastSave < 3000) return;
+  const saveSoon = (now = false) => {
+    if (live.discarded || (!now && Date.now() - lastSave < 3000)) return;
     lastSave = Date.now();
     t.updated = lastSave;
     try { saveThread(t); } catch { /* saved again at the end */ }
   };
 
-  emit(live, { type: "thread", id: t.id, title: t.title });
+  if (!adopt) emit(live, { type: "thread", id: t.id, title: t.title });
+  let ended = false; // the run's own end arrived (from its stream or its status)
+
+  const handle = (ev: HermesRunEvent) => {
+    if (ev.event === "message.delta") {
+      appendText(ev.delta);
+      emit(live, { type: "text", text: ev.delta });
+    } else if (ev.event === "tool.started") {
+      const step: ChatStep = { tool: ev.tool ?? ev.tool_name ?? "tool", input: ev.preview, status: "running", started: Date.now() };
+      steps.push(step);
+      parts.push({ kind: "step", step });
+      emit(live, { type: "step", index: steps.length - 1, tool: step.tool, input: step.input });
+    } else if (ev.event === "tool.completed") {
+      // Hermes doesn't tag completions with an id: close the oldest open call of that tool.
+      const name = ev.tool ?? ev.tool_name ?? "tool";
+      const i = steps.findIndex((s) => s.status === "running" && s.tool === name);
+      if (i >= 0) {
+        steps[i].status = "done";
+        steps[i].output = ev.preview;
+        steps[i].ended = Date.now();
+        emit(live, { type: "step_done", index: i, output: ev.preview });
+      }
+    } else if (ev.event === "approval.request") {
+      const a: PendingApproval = {
+        type: "approval", request_id: ev.request_id, command: ev.command, description: ev.description,
+        choices: ev.choices?.length ? ev.choices : ["once", "deny"], expires: Date.now() + APPROVAL_WINDOW_MS,
+      };
+      live.approval = a;
+      emit(live, a);
+    } else if (ev.event === "approval.responded" || ev.event === "approval.settled") {
+      live.approval = undefined;
+      emit(live, { type: "approval_done", request_id: ev.request_id, choice: ev.choice });
+    } else if (ev.event === "run.completed") {
+      ended = true;
+      // Some runs send the whole answer only here.
+      const before = said();
+      if (!before.trim() && ev.output) { appendText(ev.output); emit(live, { type: "text", text: ev.output }); }
+      if (!before.trim() && !ev.output && steps.length === 0) {
+        // A provider that fails quietly ends the run "completed" with nothing in it.
+        turn.status = "error";
+        turn.error = modelErrorMessage("");
+        recordModelRun(false, "empty reply");
+        return;
+      }
+      turn.status = "done";
+      turn.usage = ev.usage ? { input_tokens: ev.usage.input_tokens, output_tokens: ev.usage.output_tokens } : undefined;
+      recordModelRun(true);
+    } else if (ev.event === "run.failed") {
+      ended = true;
+      if (live.stopRequested) { turn.status = "stopped"; return; }
+      // Unfinished turns (iteration budget, partial) fail without an `error`: keep their text.
+      const extra = ev as { output?: string; turn_exit_reason?: string };
+      if (!said().trim() && extra.output) { appendText(extra.output); emit(live, { type: "text", text: extra.output }); }
+      const raw = ev.error || extra.turn_exit_reason || "";
+      turn.status = "error";
+      turn.error = ev.error ? modelErrorMessage(raw) : `The run stopped before finishing${raw ? ` (${raw})` : ""}.`;
+      if (ev.error) recordModelRun(false, raw);
+    }
+  };
+
+  /** The stream missed the run's end: take it from the run's status, which keeps the whole reply. */
+  const finishFrom = (info: RunInfo) => {
+    ended = true;
+    const before = said();
+    const out = info.output ?? "";
+    // Add only what the stream didn't deliver.
+    const rest = out && out !== before ? (out.startsWith(before) ? out.slice(before.length) : before.trim() ? "" : out) : "";
+    if (rest) { appendText(rest); emit(live, { type: "text", text: rest }); }
+    if (info.status === "completed") {
+      if (!said().trim() && steps.length === 0) { turn.status = "error"; turn.error = modelErrorMessage(""); return; }
+      turn.status = "done";
+      const u = info.usage;
+      if (u && typeof u.input_tokens === "number") turn.usage = { input_tokens: u.input_tokens, output_tokens: u.output_tokens ?? 0 };
+    } else if (live.stopRequested) {
+      turn.status = "stopped";
+    } else {
+      const raw = info.error || info.turn_exit_reason || "";
+      turn.status = "error";
+      turn.error = info.error ? modelErrorMessage(raw) : `The run stopped before finishing${raw ? ` (${raw})` : ""}.`;
+    }
+  };
+
+  /** Reads a run to its end, riding out dropped streams. "gone": Hermes no longer knows the run (it restarted). */
+  const follow = async (runId: string): Promise<"ended" | "gone"> => {
+    let watchStatus = false; // Hermes let go of the run's events (it keeps them ~5 min): watch its status instead
+    for (;;) {
+      if (!watchStatus) {
+        try {
+          for await (const ev of hermes().runEvents(runId, turn.seq)) {
+            if (typeof ev.seq === "number") {
+              if (turn.seq !== undefined && ev.seq <= turn.seq) continue; // already have it
+              turn.seq = ev.seq;
+            }
+            handle(ev);
+            saveSoon();
+            if (ended) return "ended";
+          }
+        } catch (e) {
+          if (e instanceof RunGoneError) watchStatus = true;
+          else if (!CONNECTION_ERROR.test((e as Error).message ?? "")) throw e;
+        }
+      }
+      // The stream ended without the run's end. Find out where the run stands.
+      if (!(await waitForHermes(live, HERMES_WAIT_MS))) {
+        if (live.stopRequested) { turn.status = "stopped"; ended = true; return "ended"; }
+        throw new Error("terminated");
+      }
+      let info: RunInfo | null;
+      try { info = await hermes().runInfo(runId); } catch (e) { if (e instanceof RunGoneError) return "gone"; throw e; }
+      if (info && ["completed", "failed", "cancelled"].includes(info.status ?? "")) { finishFrom(info); return "ended"; }
+      await sleep(watchStatus ? 3000 : 1000);
+    }
+  };
+
   // With several projects starting at once, Hermes can refuse a run that has done
   // nothing yet (its concurrency cap, or a dependency install another run started).
   // Such a run gets one more try a few seconds later; a run that did any work never does.
   const untouched = (attempt: number) =>
     attempt === 0 && !parts.length && !live.stopRequested && !live.discarded && Date.now() - live.started < 120_000;
+  // A run Hermes lost in a restart starts again once on its own; an adopted run can't (its instructions are gone).
+  let resumes = adopt ? 1 : 0;
+  let input = text;
+  let hist = history;
+  let img = image;
+  let next = adopt;
   try {
     for (let attempt = 0; ; attempt++) {
       try {
-        const run = await hermes().startRun({ input: text, conversationHistory: history, instructions, image });
-        live.runId = run.run_id;
-        emit(live, { type: "start", run_id: run.run_id });
-        if (live.stopRequested) void hermes().stopRun(run.run_id).catch(() => {});
+        let runId = next;
+        next = undefined;
+        if (!runId) {
+          runId = (await hermes().startRun({ input, conversationHistory: hist, instructions, image: img })).run_id;
+          turn.seq = undefined;
+          emit(live, { type: "start", run_id: runId });
+        }
+        live.runId = runId;
+        turn.runId = runId;
+        if (live.background) turn.background = true; else delete turn.background;
+        ended = false;
+        saveSoon(true); // the run id is on disk, so a Console restart can pick this run up
+        if (live.stopRequested) void hermes().stopRun(runId).catch(() => {});
 
-        for await (const ev of hermes().runEvents(run.run_id)) {
-          if (ev.event === "message.delta") {
-            appendText(ev.delta);
-            emit(live, { type: "text", text: ev.delta });
-          } else if (ev.event === "tool.started") {
-            const step: ChatStep = { tool: ev.tool ?? ev.tool_name ?? "tool", input: ev.preview, status: "running", started: Date.now() };
-            steps.push(step);
-            parts.push({ kind: "step", step });
-            emit(live, { type: "step", index: steps.length - 1, tool: step.tool, input: step.input });
-          } else if (ev.event === "tool.completed") {
-            // Hermes doesn't tag completions with an id: close the oldest open call of that tool.
-            const name = ev.tool ?? ev.tool_name ?? "tool";
-            const i = steps.findIndex((s) => s.status === "running" && s.tool === name);
-            if (i >= 0) {
-              steps[i].status = "done";
-              steps[i].output = ev.preview;
-              steps[i].ended = Date.now();
-              emit(live, { type: "step_done", index: i, output: ev.preview });
-            }
-          } else if (ev.event === "approval.request") {
-            const a: PendingApproval = {
-              type: "approval", request_id: ev.request_id, command: ev.command, description: ev.description,
-              choices: ev.choices?.length ? ev.choices : ["once", "deny"], expires: Date.now() + APPROVAL_WINDOW_MS,
-            };
-            live.approval = a;
-            emit(live, a);
-          } else if (ev.event === "approval.responded" || ev.event === "approval.settled") {
-            live.approval = undefined;
-            emit(live, { type: "approval_done", request_id: ev.request_id, choice: ev.choice });
-          } else if (ev.event === "run.completed") {
-            // Some runs send the whole answer only here.
-            const said = parts.filter((p) => p.kind === "text").map((p) => (p as { text: string }).text).join("");
-            if (!said.trim() && ev.output) { appendText(ev.output); emit(live, { type: "text", text: ev.output }); }
-            if (!said.trim() && !ev.output && steps.length === 0) {
-              // A provider that fails quietly ends the run "completed" with nothing in it.
-              turn.status = "error";
-              turn.error = modelErrorMessage("");
-              recordModelRun(false, "empty reply");
-              continue;
-            }
-            turn.status = "done";
-            turn.usage = ev.usage ? { input_tokens: ev.usage.input_tokens, output_tokens: ev.usage.output_tokens } : undefined;
-            recordModelRun(true);
-          } else if (ev.event === "run.failed") {
-            if (live.stopRequested) { turn.status = "stopped"; continue; }
-            // Unfinished turns (iteration budget, partial) fail without an `error`: keep their text.
-            const extra = ev as { output?: string; turn_exit_reason?: string };
-            const said = parts.some((p) => p.kind === "text" && p.text.trim());
-            if (!said && extra.output) { appendText(extra.output); emit(live, { type: "text", text: extra.output }); }
-            const raw = ev.error || extra.turn_exit_reason || "";
-            turn.status = "error";
-            turn.error = ev.error ? modelErrorMessage(raw) : `The run stopped before finishing${raw ? ` (${raw})` : ""}.`;
-            if (ev.error) recordModelRun(false, raw);
-          }
-          saveSoon();
+        if ((await follow(runId)) === "gone") {
+          if (resumes > 0 || live.stopRequested || live.discarded) throw new Error("terminated");
+          resumes++;
+          const so = said();
+          hist = [...history, { role: "user", content: text }, ...(so.trim() ? [{ role: "assistant" as const, content: so.slice(-8000) }] : [])];
+          input = RESUME_PROMPT;
+          img = undefined;
+          if (so.trim() && !so.endsWith("\n")) { appendText("\n\n"); emit(live, { type: "text", text: "\n\n" }); }
+          continue;
         }
         if (turn.status === "error" && untouched(attempt)) {
           turn.status = "streaming";
           turn.error = undefined;
-          await new Promise((r) => setTimeout(r, 8000));
+          await sleep(8000);
           continue;
         }
         if (turn.status === "streaming") turn.status = live.stopRequested ? "stopped" : "done";
         // A general chat can hand tasks to projects (```handoff blocks): start each one there.
         if (turn.status === "done" && !live.project) handOff(turn, t.id);
       } catch (e) {
-        if (untouched(attempt)) { await new Promise((r) => setTimeout(r, 8000)); continue; }
+        const msg = (e as Error).message ?? "";
+        // Hermes is down or restarting before this turn did anything: wait for it, then send again.
+        if (!parts.length && !live.runId && CONNECTION_ERROR.test(msg) && Date.now() - live.started < HERMES_WAIT_MS
+          && await waitForHermes(live, HERMES_WAIT_MS)) continue;
+        if (untouched(attempt)) { await sleep(8000); continue; }
         turn.status = live.stopRequested ? "stopped" : "error";
         if (turn.status === "error") {
-          const msg = (e as Error).message ?? "";
-          // The stream to Hermes was cut (it restarted or went down): not the model's fault, and the work so far is kept.
-          if (/^terminated$|ECONNRESET|ECONNREFUSED|socket|other side closed|fetch failed/i.test(msg)) {
-            turn.error = `Lost the connection to ${agentName()} before this finished (Hermes may have restarted). Say “continue” to pick it up.`;
+          if (CONNECTION_ERROR.test(msg)) {
+            turn.error = `Lost the connection to ${agentName()} before this finished (Hermes restarted and didn't come back in time). Say “continue” to pick it up.`;
           } else {
             turn.error = modelErrorMessage(msg);
             recordModelRun(false, msg);
@@ -728,7 +880,9 @@ export async function answerApproval(threadId: string, choice: ApprovalChoice, r
 /** Move a running turn to the background (the page stopped watching it on purpose). */
 export function setBackground(threadId: string, on: boolean) {
   const live = runs.get(threadId);
-  if (live) live.background = on;
+  if (!live) return;
+  live.background = on;
+  if (on) live.turn.background = true; else delete live.turn.background;
 }
 
 export function summaries(): RunSummary[] {
