@@ -15,7 +15,8 @@ export function themeForModel(model: string): number {
 /** "claude-opus-5-5" → "OPUS 5.5"; Ollama tags → "QWEN3.5 9B · LOCAL". */
 export function modelLabel(rawModel: string): string {
   // Ollama tags look like "qwen3.5:9b-64k" or "huihui_ai/qwen3.5-abliterated:9b-64k"; cloud ids don't carry a ":size".
-  const localBrain = /^[\w./-]+:[\w.]+(-64k)?$/i.test(rawModel);
+  // Cloud ids can carry a ":free" or ":US" route tag; a local tag's part after ":" is a size ("9b", "9b-64k", "latest").
+  const localBrain = /^[\w./-]+:(\d+(\.\d+)?b|latest)[\w.-]*$/i.test(rawModel);
   const uncensored = /abliterat|uncensor/i.test(rawModel);
   return localBrain
     ? `${rawModel.replace(/-64k$/i, "").replace(/^[\w-]+\//, "").replace(/-abliterated/i, "").replace(":", " ").toUpperCase()} · LOCAL${uncensored ? " · UNCENSORED" : ""}`
