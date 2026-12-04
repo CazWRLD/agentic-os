@@ -25,7 +25,7 @@ export type BrowserTab = {
   embeddable: boolean | null; // null = checking
   reason?: string;
   /** The page is open in its own browser window, because the site won't load in a frame. */
-  popped?: boolean;
+  popped?: boolean | "opening";
 };
 
 const DEVICES = {
@@ -70,61 +70,94 @@ export function useBrowser(token: string) {
   // (the Learning Station shows its Reader for those instead).
   const placeRef = useRef<(() => DOMRect | null) | null>(null);
   const autoPopRef = useRef(true);
-  const windows = useRef(new Map<number, Window>());
+  // Real windows by tab: an Edge window the server opened (its handle), or, where the
+  // server can't, a pop-up this page opened itself.
+  const windows = useRef(new Map<number, number | Window>());
 
-  const setPopped = useCallback((id: number, popped: boolean) => {
+  const setPopped = useCallback((id: number, popped: boolean | "opening") => {
     tabsRef.current = tabsRef.current.map((t) => (t.id === id ? { ...t, popped } : t));
     setTabs(tabsRef.current);
   }, []);
 
-  /** Open the tab's page in its own window over the panel. False if the browser blocked the window. */
-  const popOut = useCallback((id: number, url?: string) => {
+  const win = useCallback(async (body: Record<string, unknown>) => {
+    try {
+      const r = await fetch("/api/browser/window", {
+        method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body),
+      });
+      return (await r.json()) as { ok?: boolean; hwnd?: number };
+    } catch { return {}; }
+  }, [token]);
+
+  /** Where the panel's page area is on screen, in real pixels. */
+  const panelRect = useCallback(() => {
+    const r = placeRef.current?.();
+    const dpr = window.devicePixelRatio || 1;
+    const chromeX = Math.max(0, (window.outerWidth - window.innerWidth) / 2);
+    const chromeY = Math.max(0, window.outerHeight - window.innerHeight - chromeX);
+    return {
+      x: (window.screenX + chromeX + (r?.left ?? 80)) * dpr,
+      y: (window.screenY + chromeY + (r?.top ?? 80)) * dpr,
+      w: Math.max(480, r?.width ?? 1000) * dpr,
+      h: Math.max(420, r?.height ?? 760) * dpr,
+    };
+  }, []);
+
+  /** Open the tab's page in a real browser window over the panel. */
+  const popOut = useCallback(async (id: number, url?: string) => {
     const tab = tabsRef.current.find((t) => t.id === id);
     const target = url ?? tab?.url;
     if (!target) return false;
-    const r = placeRef.current?.();
-    const chromeX = Math.max(0, (window.outerWidth - window.innerWidth) / 2);
-    const chromeY = Math.max(0, window.outerHeight - window.innerHeight - chromeX);
-    const w = Math.round(Math.max(480, r?.width ?? 1000));
-    const h = Math.round(Math.max(420, r?.height ?? 760));
-    const left = Math.round(window.screenX + chromeX + (r?.left ?? 80));
-    const top = Math.round(window.screenY + chromeY + (r?.top ?? 80));
-    let win: Window | null = null;
+    const old = windows.current.get(id);
+    if (typeof old === "number") void win({ action: "close", hwnd: old });
+    setPopped(id, "opening");
+    const d = await win({ action: "open", url: target, rect: panelRect() });
+    if (d.ok && d.hwnd) {
+      windows.current.set(id, d.hwnd);
+      setPopped(id, true);
+      return true;
+    }
+    // No server window (not on Windows, or Edge missing): try a pop-up from the page.
+    const r = panelRect();
+    const dpr = window.devicePixelRatio || 1;
+    let w: Window | null = null;
     try {
-      win = window.open(target, `darkhorses-tab-${id}`, `popup=yes,width=${w},height=${h},left=${left},top=${top}`);
-    } catch { win = null; }
-    if (!win) return false;
-    try { win.focus(); } catch { /* another origin: focus is best effort */ }
-    windows.current.set(id, win);
-    setPopped(id, true);
-    return true;
-  }, [setPopped]);
+      w = window.open(target, `darkhorses-tab-${id}`, `popup=yes,width=${Math.round(r.w / dpr)},height=${Math.round(r.h / dpr)},left=${Math.round(r.x / dpr)},top=${Math.round(r.y / dpr)}`);
+    } catch { w = null; }
+    if (w) { windows.current.set(id, w); setPopped(id, true); return true; }
+    setPopped(id, false);
+    return false;
+  }, [win, panelRect, setPopped]);
 
   const closeWindow = useCallback((id: number) => {
     const w = windows.current.get(id);
     windows.current.delete(id);
-    try { w?.close(); } catch { /* already gone */ }
-  }, []);
+    if (typeof w === "number") void win({ action: "close", hwnd: w });
+    else { try { w?.close(); } catch { /* already gone */ } }
+  }, [win]);
 
-  // Notice when you close a popped-out window yourself, so the tab offers to open it again.
+  // Notice when you close a real window yourself, so the tab offers to open it again.
   useEffect(() => {
-    const t = setInterval(() => {
-      for (const [id, w] of windows.current) {
-        if (w.closed) { windows.current.delete(id); setPopped(id, false); }
+    const t = setInterval(async () => {
+      for (const [id, w] of [...windows.current]) {
+        const gone = typeof w === "number" ? (await win({ action: "alive", hwnd: w })).ok === false : w.closed;
+        if (gone && windows.current.get(id) === w) { windows.current.delete(id); setPopped(id, false); }
       }
-    }, 1500);
+    }, 2500);
     return () => clearInterval(t);
-  }, [setPopped]);
+  }, [win, setPopped]);
 
-  // Close popped-out windows along with the app.
-  useEffect(() => {
-    const bye = () => { for (const w of windows.current.values()) { try { w.close(); } catch { /* gone */ } } };
-    window.addEventListener("pagehide", bye);
-    return () => window.removeEventListener("pagehide", bye);
-  }, []);
+  /** Bring a tab's real window to the front (or open it again if it was closed). */
+  const focusWindow = useCallback(async (id: number) => {
+    const w = windows.current.get(id);
+    if (typeof w === "number") {
+      if ((await win({ action: "focus", hwnd: w })).ok) return true;
+    } else if (w && !w.closed) {
+      try { w.focus(); return true; } catch { /* reopen below */ }
+    }
+    return popOut(id);
+  }, [win, popOut]);
 
   const check = useCallback(async (id: number, url: string, mine: boolean) => {
-    const asked = Date.now();
     let embeddable = true;
     let reason: string | undefined;
     try {
@@ -136,9 +169,9 @@ export function useBrowser(token: string) {
     const still = tabsRef.current.some((t) => t.id === id && t.url === url);
     tabsRef.current = tabsRef.current.map((t) => (t.id === id && t.url === url ? { ...t, embeddable, reason } : t));
     setTabs(tabsRef.current);
-    // Something you opened yourself goes straight to a real window. Browsers only allow that
-    // for a few seconds after a click or key press, so past that the tab shows a button instead.
-    if (still && !embeddable && mine && autoPopRef.current && Date.now() - asked < 4500) popOut(id, url);
+    // Something you opened yourself goes straight to a real window; pages the assistant
+    // opened wait for a click, so they never jump in front of you.
+    if (still && !embeddable && mine && autoPopRef.current) void popOut(id, url);
   }, [token, popOut]);
 
   /** Open a URL: focus the tab that already has it, or add a new tab. */
@@ -149,8 +182,7 @@ export function useBrowser(token: string) {
     const hit = tabsRef.current.find((t) => t.url === url);
     if (hit) {
       setActive(hit.id);
-      const w = windows.current.get(hit.id);
-      if (w && !w.closed) { try { w.focus(); } catch { /* best effort */ } }
+      if (windows.current.has(hit.id)) void focusWindow(hit.id);
     } else {
       const id = nextId++;
       const kept = [...tabsRef.current, { id, url, by, nonce: 0, embeddable: null } satisfies BrowserTab];
@@ -160,23 +192,17 @@ export function useBrowser(token: string) {
       void check(id, url, by === "you");
     }
     if (reveal) setOpen(true);
-  }, [check, commit, closeWindow]);
+  }, [check, commit, closeWindow, focusWindow]);
 
   const navigate = useCallback((id: number, raw: string) => {
     const url = normalizeUrl(raw);
     if (!url) return;
     remember(url);
-    const w = windows.current.get(id);
-    if (w && !w.closed) {
-      // The page is already in its own window: send that window to the new address too.
-      commit(tabsRef.current.map((t) => (t.id === id ? { ...t, url, nonce: t.nonce + 1, embeddable: null, reason: undefined } : t)));
-      popOut(id, url);
-      void check(id, url, false);
-      return;
-    }
+    // A new address replaces the tab's real window too: it reopens if the new page needs one.
+    closeWindow(id);
     commit(tabsRef.current.map((t) => (t.id === id ? { ...t, url, nonce: t.nonce + 1, embeddable: null, reason: undefined, popped: false } : t)));
     void check(id, url, true);
-  }, [check, commit, popOut]);
+  }, [check, commit, closeWindow]);
 
   const reload = useCallback((id: number) => commit(tabsRef.current.map((t) => (t.id === id ? { ...t, nonce: t.nonce + 1 } : t))), [commit]);
 
@@ -188,13 +214,6 @@ export function useBrowser(token: string) {
     commit(rest);
     setActive((cur) => (cur === id ? (rest[Math.max(0, i - 1)]?.id ?? null) : cur));
   }, [commit, closeWindow]);
-
-  /** Bring a popped-out page's window to the front (or open it again if it was closed). */
-  const focusWindow = useCallback((id: number) => {
-    const w = windows.current.get(id);
-    if (w && !w.closed) { try { w.focus(); return true; } catch { /* reopen below */ } }
-    return popOut(id);
-  }, [popOut]);
 
   // The assistant's own browser, shown live as a pinned first tab.
   const [screen, setScreen] = useState(false);
@@ -314,8 +333,8 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
           title={onScreen ? `Press Enter to send ${agent} there` : undefined} />
         {tab && (
           <>
-            <button type="button" onClick={() => (tab.popped ? b.popOut(tab.id) : b.reload(tab.id))} title="Reload" aria-label="Reload" className="rounded p-1.5 hover:bg-[hsl(var(--border-default))]/40"><RotateCw className="h-3.5 w-3.5" /></button>
-            <button type="button" onClick={() => b.popOut(tab.id)} title="Open in its own window" aria-label="Open in its own window" className="rounded p-1.5 hover:bg-[hsl(var(--border-default))]/40"><ExternalLink className="h-3.5 w-3.5" /></button>
+            <button type="button" onClick={() => (tab.popped ? void b.popOut(tab.id) : b.reload(tab.id))} title="Reload" aria-label="Reload" className="rounded p-1.5 hover:bg-[hsl(var(--border-default))]/40"><RotateCw className="h-3.5 w-3.5" /></button>
+            <button type="button" onClick={() => void b.popOut(tab.id)} title="Open in its own window" aria-label="Open in its own window" className="rounded p-1.5 hover:bg-[hsl(var(--border-default))]/40"><ExternalLink className="h-3.5 w-3.5" /></button>
           </>
         )}
         {learn && (
@@ -365,13 +384,15 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
           <p className="m-auto text-xs text-[hsl(var(--fg-dim))]">Checking {tab.url}…</p>
         ) : tab.popped ? (
           <div className="m-auto max-w-sm rounded-lg border border-[hsl(var(--border-default))] p-5 text-center text-sm">
-            <AppWindow className="mx-auto mb-2 h-6 w-6 text-cyan-400" />
-            <p className="mb-1 font-medium">Open in its own window</p>
+            {tab.popped === "opening"
+              ? <Loader2 className="mx-auto mb-2 h-6 w-6 animate-spin text-cyan-400" />
+              : <AppWindow className="mx-auto mb-2 h-6 w-6 text-cyan-400" />}
+            <p className="mb-1 font-medium">{tab.popped === "opening" ? `Opening ${hostOf(tab.url)}…` : "Open in its own window"}</p>
             <p className="mb-4 text-xs text-[hsl(var(--fg-dim))]">
               {hostOf(tab.url)} won&apos;t load inside the panel, so it opened in a real browser window right over it, where sign-ins work normally.
             </p>
             <div className="flex flex-wrap justify-center gap-2">
-              <button type="button" onClick={() => b.focusWindow(tab.id)}
+              <button type="button" onClick={() => void b.focusWindow(tab.id)}
                 className="inline-flex items-center gap-1.5 rounded-md bg-cyan-500/15 px-3 py-1.5 text-xs text-cyan-300 hover:bg-cyan-500/25">
                 <AppWindow className="h-3.5 w-3.5" /> Bring it forward
               </button>
@@ -388,7 +409,7 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
             <p className="mb-1 font-medium">{hostOf(tab.url)} won&apos;t load inside the panel</p>
             <p className="mb-4 text-xs text-[hsl(var(--fg-dim))]">Open it in a real browser window over the panel, where sign-ins work normally.</p>
             <div className="flex flex-wrap justify-center gap-2">
-              <button type="button" onClick={() => b.popOut(tab.id)} autoFocus
+              <button type="button" onClick={() => void b.popOut(tab.id)} autoFocus
                 className="inline-flex items-center gap-1.5 rounded-md bg-cyan-500/15 px-3 py-1.5 text-xs text-cyan-300 hover:bg-cyan-500/25">
                 <AppWindow className="h-3.5 w-3.5" /> Open in a window
               </button>
