@@ -302,11 +302,30 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
   // Which tab's real window belongs over the panel right now: the active tab, when the panel
   // shows its "open in its own window" view. Hiding the panel (unmount) parks them all.
   const overPanel = b.open && !onScreen && tab && tab.popped === true && tab.embeddable !== null
-    && !(learn && (learn.reader || tab.embeddable === false || isVideoUrl(tab.url)))
+    && !(learn && (learn.reader || isVideoUrl(tab.url)))
     && !(youtubeId(tab.url) && !tab.noEmbed) ? tab.id : null;
   const showOnly = b.showOnly;
   useEffect(() => { showOnly(overPanel); }, [showOnly, overPanel]);
   useEffect(() => () => showOnly(null), [showOnly]);
+
+  // Learning Station, Live view: a page that won't load in the panel opens in its real window
+  // right away, laid over the panel (Reader parks it behind the app again). Once per page, so
+  // closing the window yourself doesn't make it pop back; pressing Live again reopens it.
+  const liveKey = (t: BrowserTab | null) => (t && b.open && !onScreen && t.embeddable === false && !t.popped
+    && !isVideoUrl(t.url) && !(youtubeId(t.url) && !t.noEmbed) ? `${t.id}|${t.nonce}|${t.url}` : null);
+  const livePopKey = learn && !learn.reader ? liveKey(tab) : null;
+  const livePopped = useRef(new Set<string>());
+  const popOut = b.popOut;
+  const pressLive = () => {
+    learn?.setReader(false);
+    const key = liveKey(tab);
+    if (key && tab) { livePopped.current.add(key); void popOut(tab.id); }
+  };
+  useEffect(() => {
+    if (!livePopKey || livePopped.current.has(livePopKey)) return;
+    livePopped.current.add(livePopKey);
+    void popOut(Number(livePopKey.split("|")[0]));
+  }, [livePopKey, popOut]);
 
   // Tell the hook where the page area sits, so a popped-out window lands right over it.
   useEffect(() => {
@@ -379,7 +398,7 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
               className={`flex items-center gap-1 rounded px-1.5 py-0.5 ${learn.reader ? "bg-[hsl(var(--border-default))]/60" : "text-[hsl(var(--fg-dim))]"}`}>
               <BookOpen className="h-3.5 w-3.5" /> Reader
             </button>
-            <button type="button" onClick={() => learn.setReader(false)} aria-pressed={!learn.reader} title="Live page: the site as it looks"
+            <button type="button" onClick={pressLive} aria-pressed={!learn.reader} title="Live page: the site as it looks"
               className={`flex items-center gap-1 rounded px-1.5 py-0.5 ${!learn.reader ? "bg-[hsl(var(--border-default))]/60" : "text-[hsl(var(--fg-dim))]"}`}>
               <Globe className="h-3.5 w-3.5" /> Live
             </button>
@@ -409,7 +428,7 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
               ? "Type a topic or an address above, or ask in the chat where to start. Pages open here, and the assistant reads along with you."
               : "Pages the assistant visits open here as tabs. Click any link in the chat, or type an address above."}
           </div>
-        ) : learn && (learn.reader || tab.embeddable === false || isVideoUrl(tab.url)) ? (
+        ) : learn && (learn.reader || isVideoUrl(tab.url)) ? (
           learn.renderReader(tab)
         ) : youtubeId(tab.url) && !tab.noEmbed ? (
           // YouTube won't load in a frame, but its embed player does: play it right here, with sound.
