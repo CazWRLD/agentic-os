@@ -75,6 +75,8 @@ export function useBrowser(token: string) {
   // Real windows by tab: an Edge window the server opened (its handle), or, where the
   // server can't, a pop-up this page opened itself.
   const windows = useRef(new Map<number, number | Window>());
+  // Which of those windows are over the panel right now (shown) or parked behind the app.
+  const shown = useRef(new Map<number, boolean>());
 
   const setPopped = useCallback((id: number, popped: boolean | "opening") => {
     tabsRef.current = tabsRef.current.map((t) => (t.id === id ? { ...t, popped } : t));
@@ -115,6 +117,7 @@ export function useBrowser(token: string) {
     const d = await win({ action: "open", url: target, rect: panelRect() });
     if (d.ok && d.hwnd) {
       windows.current.set(id, d.hwnd);
+      shown.current.set(id, true);
       setPopped(id, true);
       return true;
     }
@@ -152,12 +155,28 @@ export function useBrowser(token: string) {
   const focusWindow = useCallback(async (id: number) => {
     const w = windows.current.get(id);
     if (typeof w === "number") {
+      shown.current.set(id, true);
       if ((await win({ action: "focus", hwnd: w })).ok) return true;
     } else if (w && !w.closed) {
       try { w.focus(); return true; } catch { /* reopen below */ }
     }
     return popOut(id);
   }, [win, popOut]);
+
+  // A page in its own window is laid over the panel and owned by the app window (the server
+  // does that), so clicking or typing in the chat can't push it behind. Only the page the panel
+  // is showing stays over it: when the panel is hidden or shows something else, the window is
+  // parked (it drops behind the app again, still open), and shown again when you come back.
+  const showOnly = useCallback((id: number | null) => {
+    for (const [tid, w] of windows.current) {
+      if (typeof w !== "number") continue;
+      const want = tid === id;
+      if (shown.current.get(tid) === want) continue;
+      shown.current.set(tid, want);
+      void win({ action: want ? "show" : "park", hwnd: w });
+    }
+    for (const tid of [...shown.current.keys()]) if (!windows.current.has(tid)) shown.current.delete(tid);
+  }, [win]);
 
   const check = useCallback(async (id: number, url: string, mine: boolean) => {
     let embeddable = true;
@@ -236,7 +255,7 @@ export function useBrowser(token: string) {
   }, []);
 
   return { token, tabs, active, setActive, open, setOpen, openUrl, navigate, reload, close, screen, showScreen, hideScreen,
-    popOut, focusWindow, closeWindow, placeRef, autoPopRef, markNoEmbed };
+    popOut, focusWindow, closeWindow, showOnly, placeRef, autoPopRef, markNoEmbed };
 }
 
 /** The active-tab id of the assistant's screen tab. */
@@ -279,6 +298,15 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
     ro.observe(el);
     return () => ro.disconnect();
   }, [device, b.open]);
+
+  // Which tab's real window belongs over the panel right now: the active tab, when the panel
+  // shows its "open in its own window" view. Hiding the panel (unmount) parks them all.
+  const overPanel = b.open && !onScreen && tab && tab.popped === true && tab.embeddable !== null
+    && !(learn && (learn.reader || tab.embeddable === false || isVideoUrl(tab.url)))
+    && !(youtubeId(tab.url) && !tab.noEmbed) ? tab.id : null;
+  const showOnly = b.showOnly;
+  useEffect(() => { showOnly(overPanel); }, [showOnly, overPanel]);
+  useEffect(() => () => showOnly(null), [showOnly]);
 
   // Tell the hook where the page area sits, so a popped-out window lands right over it.
   useEffect(() => {

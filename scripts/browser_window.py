@@ -6,11 +6,18 @@ sign-ins work. The page asks the Console server, and the server runs this:
 
   browser_window.py open  <url> <left> <top> <width> <height>   -> prints the window handle
   browser_window.py place <hwnd> <left> <top> <width> <height>  -> moves it, brings it forward
+  browser_window.py show  <hwnd>                                -> puts it back over the panel, without taking the keyboard
+  browser_window.py park  <hwnd>                                -> lets it drop behind the app (panel hidden, other tab)
   browser_window.py focus <hwnd>                               -> brings it forward
   browser_window.py close <hwnd>
   browser_window.py alive <hwnd>                               -> prints 1 or 0
 
 Coordinates are physical screen pixels. Only http and https addresses open.
+
+The page window is made an OWNED window of the Dark Horses app window while it is over the
+panel. Windows always keeps an owned window above its owner, so clicking or typing in the
+chat can no longer push the page behind it, yet (unlike always-on-top) it still goes behind
+other apps together with Dark Horses. Both are windows of the same Edge process and thread.
 """
 from __future__ import annotations
 
@@ -38,8 +45,17 @@ user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
 user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
 user32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+user32.GetForegroundWindow.restype = wt.HWND
+user32.GetWindow.argtypes = [wt.HWND, wt.UINT]
+user32.GetWindow.restype = wt.HWND
+user32.SetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_ssize_t]
+user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
 
 SW_RESTORE, SWP_SHOWWINDOW, HWND_TOP, WM_CLOSE = 9, 0x0040, 0, 0x0010
+SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = 0x0001, 0x0002, 0x0010
+SW_SHOWNOACTIVATE, GWLP_HWNDPARENT, GW_OWNER = 4, -8, 4
 
 
 def edge() -> str:
@@ -65,9 +81,85 @@ def edge_windows() -> set[int]:
     return found
 
 
+def _rect(h: int) -> tuple[int, int, int, int]:
+    r = wt.RECT()
+    user32.GetWindowRect(h, ctypes.byref(r))
+    return r.left, r.top, r.right, r.bottom
+
+
+def app_window(near: tuple[int, int] | None = None, skip: int = 0) -> int:
+    """The Dark Horses window: a visible Chromium window titled '... Dark Horses' (or its old name).
+
+    With several, prefer the one you're using (foreground) if the panel is on it, then the
+    frontmost one under the panel's middle, then the foreground one, then the biggest.
+    """
+    found: list[int] = []
+
+    def cb(h, _):
+        if int(h) == skip or not user32.IsWindowVisible(h):
+            return True
+        cls = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(h, cls, 64)
+        if not cls.value.startswith("Chrome_WidgetWin"):
+            return True
+        title = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(h, title, 256)
+        if title.value.rstrip().endswith(("Dark Horses", "Agentic OS")):
+            found.append(int(h))
+        return True
+
+    user32.EnumWindows(EnumProc(cb), 0)
+    if not found:
+        return 0
+    fg = int(user32.GetForegroundWindow() or 0)
+
+    def under(h: int) -> bool:
+        l, t, r, b = _rect(h)
+        return bool(near) and l <= near[0] < r and t <= near[1] < b
+
+    if fg in found and (not near or under(fg)):
+        return fg
+    for h in found:  # EnumWindows lists front to back
+        if under(h):
+            return h
+    if fg in found:
+        return fg
+    return max(found, key=lambda h: (lambda l, t, r, b: (r - l) * (b - t))(*_rect(h)))
+
+
+def own(h: int, near: tuple[int, int] | None = None) -> None:
+    """Keep the page above the app: make the app window its owner."""
+    if near is None:
+        l, t, r, b = _rect(h)
+        near = ((l + r) // 2, (t + b) // 2)
+    app = app_window(near, skip=h)
+    if app and int(user32.GetWindow(h, GW_OWNER) or 0) != app:
+        user32.SetWindowLongPtrW(h, GWLP_HWNDPARENT, app)
+
+
+def show(h: int) -> None:
+    """Back over the panel, owned by the app, without taking the keyboard from the chat."""
+    if user32.IsIconic(h):
+        user32.ShowWindow(h, SW_RESTORE)
+    own(h)
+    user32.SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
+
+
+def park(h: int) -> None:
+    """The panel is hidden or shows another tab: let the page drop behind the app again.
+
+    Not hidden: a video in it may still be playing, and you should be able to find it.
+    """
+    app = int(user32.GetWindow(h, GW_OWNER) or 0)
+    if app:
+        user32.SetWindowLongPtrW(h, GWLP_HWNDPARENT, 0)
+        user32.SetWindowPos(h, app, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+
+
 def forward(h: int) -> None:
     if user32.IsIconic(h):
         user32.ShowWindow(h, SW_RESTORE)
+    own(h)
     # Windows only lets the foreground app hand focus over; borrow the foreground
     # thread's input for a moment so the new window can come to the front.
     fg = user32.GetForegroundWindow()
@@ -85,6 +177,7 @@ def place(h: int, x: int, y: int, w: int, hgt: int) -> None:
     if user32.IsIconic(h):
         user32.ShowWindow(h, SW_RESTORE)
     user32.SetWindowPos(h, HWND_TOP, x, y, max(320, w), max(240, hgt), SWP_SHOWWINDOW)
+    own(h, (x + w // 2, y + hgt // 2))
     forward(h)
 
 
@@ -124,6 +217,10 @@ def main(argv: list[str]) -> int:
         return 0
     if cmd == "place":
         place(h, *(int(float(n)) for n in argv[3:7]))
+    elif cmd == "show":
+        show(h)
+    elif cmd == "park":
+        park(h)
     elif cmd == "focus":
         forward(h)
     elif cmd == "close":

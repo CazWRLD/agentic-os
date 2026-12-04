@@ -11,7 +11,9 @@ export const dynamic = "force-dynamic";
  * The browser panel's real windows. A site that won't load in a frame opens in an
  * Edge app window (your normal profile, so sign-ins work) placed right over the
  * panel. The app window itself silently refuses pop-ups, so the server opens it.
- *   open  { url, rect }   focus { hwnd }   place { hwnd, rect }   close { hwnd }   alive { hwnd }
+ *   open  { url, rect }   focus { hwnd }   place { hwnd, rect }   show { hwnd }   park { hwnd }
+ *   close { hwnd }   alive { hwnd }
+ * While shown, the page window is owned by the app window, so the chat can't cover it.
  * rect is in physical screen pixels: { x, y, w, h }.
  */
 const SCRIPT = join(process.cwd(), "scripts", "browser_window.py");
@@ -45,7 +47,7 @@ export async function POST(req: NextRequest) {
     const hwnd = Math.floor(Number(body.hwnd));
     if (!(hwnd > 0)) return NextResponse.json({ ok: false, error: "no window" }, { status: 400 });
     const action = body.action;
-    if (action !== "focus" && action !== "close" && action !== "alive" && action !== "place") {
+    if (action !== "focus" && action !== "close" && action !== "alive" && action !== "place" && action !== "show" && action !== "park") {
       return NextResponse.json({ ok: false, error: "unknown action" }, { status: 400 });
     }
     const out = await run(action === "place" ? ["place", String(hwnd), ...rect] : [action, String(hwnd)]);
