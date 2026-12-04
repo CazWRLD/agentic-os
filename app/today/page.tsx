@@ -11,6 +11,12 @@ import matter from "gray-matter";
 import { getConfig } from "@/lib/config";
 import { getOrCreateToken } from "@/lib/auth";
 import { DailyBrief } from "@/components/home/daily-brief";
+import { AskBar } from "@/components/home/ask-bar";
+
+function greeting(d: Date): string {
+  const h = d.getHours();
+  return h < 5 ? "Working late." : h < 12 ? "Good morning." : h < 18 ? "Good afternoon." : "Good evening.";
+}
 
 export const dynamic = "force-dynamic";
 
@@ -108,24 +114,32 @@ export default async function HomePage() {
   ]);
   const sparkline = loadVaultSparkline();
   const today = new Date();
+  const agent = getConfig().agent_name || "Celeste";
 
   return (
     <div className="flex flex-col">
       {/* Hero zone */}
-      <section className="hero-glow border-b border-[hsl(var(--border-default))] px-6 py-12">
+      <section className="hero-glow border-b border-[hsl(var(--border-default))] px-6 pb-10 pt-12">
         <div className="container mx-auto max-w-6xl">
-          <h1 className="text-3xl font-semibold tracking-tight">
-            {today.toLocaleDateString("en-US", {
-              weekday: "long",
-              month: "long",
-              day: "numeric",
-            })}
-          </h1>
-          <p className="mt-2 text-sm text-[hsl(var(--fg-dim))] font-mono">
-            {jobs.length > 0
-              ? `${jobs.filter((j) => j.enabled).length} active automations · ${activity.length} vault items moved`
-              : "No automations scheduled yet"}
+          <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[hsl(var(--accent-base))]">
+            {today.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}
           </p>
+          <h1 className="mt-2 bg-gradient-to-r from-[hsl(var(--fg-primary))] to-[hsl(var(--fg-secondary))] bg-clip-text text-4xl font-semibold tracking-tight text-transparent md:text-5xl">
+            {greeting(today)}
+          </h1>
+          <div className="mt-3 flex flex-wrap items-center gap-2 font-mono text-[11px] text-[hsl(var(--fg-dim))]">
+            <span className="flex items-center gap-1.5 rounded-full border border-[hsl(var(--border-default))] px-2.5 py-1">
+              <span className={`h-1.5 w-1.5 rounded-full ${status.running ? "bg-[hsl(var(--status-ok))] status-pulsing" : "bg-[hsl(var(--status-err))]"}`} />
+              {status.running ? `${agent} online` : `${agent} offline`}
+            </span>
+            <span className="rounded-full border border-[hsl(var(--border-default))] px-2.5 py-1">
+              {jobs.length > 0 ? `${jobs.filter((j) => j.enabled).length} automations running` : "No automations yet"}
+            </span>
+            <span className="rounded-full border border-[hsl(var(--border-default))] px-2.5 py-1">
+              {activity.length} vault items moved
+            </span>
+          </div>
+          <AskBar agent={agent} />
         </div>
       </section>
 

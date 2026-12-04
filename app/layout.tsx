@@ -5,8 +5,10 @@ import { Nav } from "@/components/nav";
 import { TopBar } from "@/components/top-bar";
 import { ThemeProvider } from "@/components/theme-provider";
 import { VoiceDock } from "@/components/voice/voice-dock";
+import { TaskNotifier } from "@/components/task-notifier";
 import { getOrCreateToken } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
+import { profileSkills } from "@/lib/hermes-profile";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -44,13 +46,14 @@ export default function RootLayout({
       <body className="min-h-screen antialiased font-sans">
         <ThemeProvider>
           <div className="flex min-h-screen flex-col md:flex-row">
-            <Nav />
+            <Nav agent={getConfig().agent_name || "Celeste"} skills={profileSkills().map(({ name, suite, description }) => ({ name, suite, description: description.slice(0, 140) }))} />
             <main className="flex-1 overflow-x-hidden flex flex-col">
-              <TopBar />
+              <TopBar agent={getConfig().agent_name || "Celeste"} />
               <div className="flex-1">{children}</div>
             </main>
           </div>
           <VoiceDock token={getOrCreateToken()} agent={getConfig().agent_name || "Celeste"} />
+          <TaskNotifier token={getOrCreateToken()} agent={getConfig().agent_name || "Celeste"} />
         </ThemeProvider>
       </body>
     </html>

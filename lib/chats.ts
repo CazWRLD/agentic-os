@@ -1,0 +1,108 @@
+/**
+ * Chat threads for the Console's Chat page.
+ *
+ * Each thread is one JSON file in ~/.hermes/agentic-os/chats/<id>.json
+ * (override with AGENTIC_OS_CHATS_DIR). The Console only stores what it showed
+ * you: the turns, the tool steps Hermes reported and how each turn ended.
+ * Hermes keeps its own memory and session history; this is the Console's view.
+ */
+
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+
+export type ChatStep = {
+  tool: string;
+  /** What Hermes said the tool was doing when it started (args, URL, query). */
+  input?: string;
+  /** What Hermes said when it finished. */
+  output?: string;
+  status: "running" | "done";
+  started: number;
+  ended?: number;
+};
+
+/** An assistant turn is an ordered mix of text and tool steps, as they happened. */
+export type ChatPart = { kind: "text"; text: string } | { kind: "step"; step: ChatStep };
+
+export type ChatTurn =
+  | { role: "user"; content: string; at: number }
+  | {
+      role: "assistant";
+      parts: ChatPart[];
+      at: number;
+      status: "streaming" | "done" | "stopped" | "error";
+      error?: string;
+      usage?: { input_tokens: number; output_tokens: number };
+    };
+
+export type ChatThread = { id: string; title: string; created: number; updated: number; turns: ChatTurn[] };
+export type ChatSummary = { id: string; title: string; updated: number; turns: number };
+
+const DIR = process.env.AGENTIC_OS_CHATS_DIR ?? join(homedir(), ".hermes", "agentic-os", "chats");
+const ID = /^[a-z0-9]{6,32}$/;
+
+function pathFor(id: string): string {
+  if (!ID.test(id)) throw new Error("bad thread id");
+  return join(DIR, `${id}.json`);
+}
+
+export function newThreadId(): string {
+  return Date.now().toString(36) + randomBytes(4).toString("hex");
+}
+
+export function titleFrom(text: string): string {
+  const line = text.replace(/\[Attached [^\]]*\]/g, "").replace(/\[Reading: [^\]]*\]/g, "").replace(/^> .*$/gm, "").replace(/\(Open the attached files[^)]*\)/g, "").replace(/\s+/g, " ").trim();
+  return line.length > 60 ? `${line.slice(0, 57)}…` : line || "New chat";
+}
+
+export function readThread(id: string): ChatThread | null {
+  try {
+    return JSON.parse(readFileSync(pathFor(id), "utf8")) as ChatThread;
+  } catch {
+    return null;
+  }
+}
+
+export function saveThread(t: ChatThread): void {
+  mkdirSync(DIR, { recursive: true });
+  const p = pathFor(t.id);
+  const tmp = `${p}.tmp`;
+  writeFileSync(tmp, JSON.stringify(t), { mode: 0o600 });
+  renameSync(tmp, p);
+}
+
+export function deleteThread(id: string): boolean {
+  const p = pathFor(id);
+  if (!existsSync(p)) return false;
+  rmSync(p);
+  return true;
+}
+
+export function listThreads(limit = 100): ChatSummary[] {
+  if (!existsSync(DIR)) return [];
+  const out: ChatSummary[] = [];
+  for (const f of readdirSync(DIR)) {
+    if (!f.endsWith(".json")) continue;
+    const t = readThread(f.slice(0, -5));
+    if (t) out.push({ id: t.id, title: t.title, updated: t.updated, turns: t.turns.length });
+  }
+  return out.sort((a, b) => b.updated - a.updated).slice(0, limit);
+}
+
+/** Plain-text history for Hermes: user text and the assistant's final words, newest last. */
+export function historyFor(t: ChatThread, maxTurns = 20): Array<{ role: "user" | "assistant"; content: string }> {
+  return t.turns
+    .map((turn) =>
+      turn.role === "user"
+        ? { role: "user" as const, content: turn.content }
+        : {
+            role: "assistant" as const,
+            content: turn.parts.filter((p): p is { kind: "text"; text: string } => p.kind === "text").map((p) => p.text).join(""),
+          },
+    )
+    .filter((m) => m.content.trim())
+    .slice(-maxTurns)
+    .map((m) => ({ ...m, content: m.content.slice(0, 8000) }));
+}

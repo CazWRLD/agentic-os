@@ -1,10 +1,10 @@
 "use client";
 import { usePathname } from "next/navigation";
 import Link from "next/link";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, MessageSquare, Search } from "lucide-react";
+import { cn } from "@/lib/cn";
 
 const SEGMENT_LABELS: Record<string, string> = {
-  "": "Today",
   skills: "Skills",
   ceo: "CEO Pack",
   cro: "Revenue Pack",
@@ -18,43 +18,73 @@ const SEGMENT_LABELS: Record<string, string> = {
   sources: "Sources",
   automations: "Automations",
   settings: "Settings",
+  media: "Media Lab",
 };
 
 function humanize(seg: string): string {
   if (SEGMENT_LABELS[seg] !== undefined) return SEGMENT_LABELS[seg];
   if (seg.startsWith("[")) return seg;
-  return seg.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  return decodeURIComponent(seg).replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-export function TopBar() {
+export function TopBar({ agent = "Celeste" }: { agent?: string }) {
   const path = usePathname();
   const segments = path.split("/").filter(Boolean);
   const trail = segments.length === 0 ? ["Brain"] : segments.map(humanize);
+  // Only the top-level section is linked: deeper segments are not always pages of their own.
+  const hrefs = segments.map((s, i) => (i === 0 ? "/" + s : null));
+  const onChat = path.startsWith("/chat");
 
   return (
-    <div className="hidden md:flex h-12 items-center justify-between border-b border-[hsl(var(--border-default))] px-6 dense">
-      <div className="flex items-center gap-1.5 text-xs">
+    <div className="hidden md:flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface)/0.7)] px-6 backdrop-blur dense">
+      <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-xs">
         <Link href="/" className="text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-secondary))] transition-colors">
           Console
         </Link>
-        {trail.map((label, i) => (
-          <span key={i} className="flex items-center gap-1.5">
-            <ChevronRight className="h-3 w-3 text-[hsl(var(--fg-dim))]" />
-            <span
-              className={
-                i === trail.length - 1
-                  ? "text-[hsl(var(--fg-primary))] font-medium"
-                  : "text-[hsl(var(--fg-dim))]"
-              }
-            >
-              {label}
+        {trail.map((label, i) => {
+          const last = i === trail.length - 1;
+          return (
+            <span key={i} className="flex min-w-0 items-center gap-1.5">
+              <ChevronRight className="h-3 w-3 shrink-0 text-[hsl(var(--fg-dim))]" />
+              {last || !hrefs[i] ? (
+                <span
+                  aria-current={last ? "page" : undefined}
+                  className={cn("truncate", last ? "text-[hsl(var(--fg-primary))] font-medium" : "text-[hsl(var(--fg-dim))]")}
+                >
+                  {label}
+                </span>
+              ) : (
+                <Link href={hrefs[i]} className="truncate text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-secondary))] transition-colors">
+                  {label}
+                </Link>
+              )}
             </span>
-          </span>
-        ))}
-      </div>
+          );
+        })}
+      </nav>
 
-      <div className="flex items-center gap-3 font-mono text-[10px] text-[hsl(var(--fg-dim))]">
-        <span>{new Date().toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}</span>
+      <div className="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new Event("aos:quickjump"))}
+          className="flex h-8 w-56 items-center gap-2 rounded-md border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-elevated))] px-2.5 text-xs text-[hsl(var(--fg-dim))] transition-colors hover:border-[hsl(var(--border-strong))] hover:text-[hsl(var(--fg-secondary))]"
+        >
+          <Search className="h-3.5 w-3.5 shrink-0" />
+          <span className="flex-1 text-left">Jump to a page…</span>
+          <kbd className="rounded border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] px-1 font-mono text-[10px]">Ctrl K</kbd>
+        </button>
+        {!onChat && (
+          <Link
+            href="/chat"
+            className="flex h-8 items-center gap-1.5 rounded-md bg-gradient-to-br from-[hsl(var(--accent-base))] to-[hsl(var(--accent-glow))] px-3 text-xs font-medium text-white shadow-sm transition-opacity hover:opacity-90"
+          >
+            <MessageSquare className="h-3.5 w-3.5" />
+            Ask {agent}
+          </Link>
+        )}
+        <span className="ml-1 font-mono text-[10px] text-[hsl(var(--fg-dim))]">
+          {new Date().toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}
+        </span>
       </div>
     </div>
   );

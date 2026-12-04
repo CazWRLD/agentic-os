@@ -6,10 +6,10 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   return (
     <NextThemeProvider
       attribute="class"
-      defaultTheme="light"
+      defaultTheme="dark"
       enableSystem={false}
       disableTransitionOnChange
-      storageKey="agentic-os-theme"
+      storageKey="agentic-os-theme-v2"
     >
       {children}
     </NextThemeProvider>

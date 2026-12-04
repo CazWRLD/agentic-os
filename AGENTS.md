@@ -100,7 +100,7 @@ Don't add new Hermes mutation paths in the Next.js app. Add a bridge skill inste
 
 ## Don't do
 
-- Don't add a chat app to the Console (threads, history, a chat page): Hermes already has chat (CLI/TUI/`hermes dashboard`/Telegram/etc.). Per Hermes' own AGENTS.md guidance, "do not re-implement the primary chat experience in React." The one exception is the voice dock (`components/voice/voice-dock.tsx`): a single text box and mic that send one turn via `/api/brain/ask` and show one reply. Keep it that small.
+- Chat lives in two places only: the voice dock (`components/voice/voice-dock.tsx`, one turn via `/api/brain/ask`, saved into the same chat thread as the Chat page through `lib/current-chat.ts`) and the Chat page (`app/chat`, `components/chat/`). The Chat page streams Hermes runs through `/api/chat` (`/v1/runs` events), shows each tool call as a step, and keeps its threads in `~/.hermes/agentic-os/chats/`. It is a window onto Hermes, not a second agent: no model calls, tool execution or memory of its own in the Console. Don't add chat UI anywhere else.
 - Don't add paid-tier feature flags or upsell prompts in the OSS code. Kodax features live in a separate private repo.
 - Don't run `git push` from any tool unless the user explicitly asks.
 - Don't introduce paid search APIs (Tavily, Perplexity, Bing). The ddgr/gogcli/browser cascade is a deliberate differentiator.

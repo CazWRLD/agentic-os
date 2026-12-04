@@ -109,14 +109,18 @@ export type RunEvent =
       event: "tool.started";
       run_id: string;
       timestamp: number;
-      tool_name: string;
+      /** Newer Hermes sends `tool`; older builds sent `tool_name`. */
+      tool?: string;
+      tool_name?: string;
       preview?: string;
     }
   | {
       event: "tool.completed";
       run_id: string;
       timestamp: number;
-      tool_name: string;
+      /** Newer Hermes sends `tool`; older builds sent `tool_name`. */
+      tool?: string;
+      tool_name?: string;
       preview?: string;
     }
   | {

@@ -106,7 +106,11 @@ function field(raw: string, key: string): string {
 }
 
 /** Walk <home>/skills/<category>/<skill>/SKILL.md (and flat <pack>/<name>.md). */
+let skillCache: { at: number; list: ProfileSkill[] } | null = null;
+
+/** Every skill in the profile. Cached for 30 s: the nav and Chat read it on each page load. */
 export function profileSkills(): ProfileSkill[] {
+  if (skillCache && Date.now() - skillCache.at < 30_000) return skillCache.list;
   const out: ProfileSkill[] = [];
   const root = join(hermesHome(), "skills");
   if (!existsSync(root)) return out;
@@ -131,5 +135,6 @@ export function profileSkills(): ProfileSkill[] {
     }
   };
   walk(root, "skills", 0);
+  skillCache = { at: Date.now(), list: out };
   return out;
 }
