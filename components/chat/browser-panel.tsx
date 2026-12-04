@@ -28,6 +28,8 @@ export type BrowserTab = {
   popped?: boolean | "opening";
   /** YouTube refused to play this video in the panel's player (music videos often do). */
   noEmbed?: boolean;
+  /** The page's name, when known (kept with the saved tabs). */
+  title?: string;
 };
 
 const DEVICES = {
@@ -71,6 +73,20 @@ function rememberRefused(url: string) {
   const id = youtubeId(url);
   if (!id) return;
   try { localStorage.setItem(REFUSED_KEY, JSON.stringify([...refusedIds().filter((x) => x !== id), id].slice(-200))); } catch { /* no storage */ }
+}
+
+// The open tabs, kept in this browser's localStorage so they come back after a reload or a
+// restart of the app. One set for the whole Chat page (the panel isn't per chat). Only the
+// pages are kept: real windows and frame checks start fresh, and nothing pops out on restore.
+const TABS_KEY = "darkhorses.browser.tabs";
+type SavedTabs = { tabs: { url: string; title?: string; by: "agent" | "you" }[]; active: number; open: boolean };
+function readSavedTabs(): SavedTabs | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(TABS_KEY) ?? "null") as SavedTabs | null;
+    if (!v || !Array.isArray(v.tabs)) return null;
+    const tabs = v.tabs.filter((t) => t && typeof t.url === "string" && normalizeUrl(t.url) === t.url).slice(-12);
+    return { tabs, active: typeof v.active === "number" ? v.active : -1, open: v.open === true };
+  } catch { return null; }
 }
 
 /** Tab state for the panel; lives in the Chat page so replies and tool steps can open tabs. */
@@ -296,6 +312,30 @@ export function useBrowser(token: string) {
   }, [markNoEmbed, popOut]);
 
   const reload = useCallback((id: number) => commit(tabsRef.current.map((t) => (t.id === id ? { ...t, nonce: t.nonce + 1 } : t))), [commit]);
+
+  // Bring back the tabs from last time, then keep the saved copy current. Restored pages
+  // that won't load in a frame wait for a click to open their window (mine = false).
+  const [restored, setRestored] = useState(false);
+  useEffect(() => {
+    const saved = readSavedTabs();
+    if (saved?.tabs.length && !tabsRef.current.length) {
+      const back = saved.tabs.map((t) => ({ id: nextId++, url: t.url, by: t.by === "agent" ? "agent" as const : "you" as const, nonce: 0, embeddable: null, title: t.title, noEmbed: videoRefused(t.url) || undefined } satisfies BrowserTab));
+      commit(back);
+      setActive(back[saved.active]?.id ?? back[back.length - 1].id);
+      if (saved.open) setOpen(true);
+      for (const t of back) void check(t.id, t.url, false);
+    }
+    setRestored(true);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!restored) return;
+    const save: SavedTabs = {
+      tabs: tabs.map((t) => ({ url: t.url, by: t.by, ...(t.title ? { title: t.title } : { title: hostOf(t.url) }) })),
+      active: tabs.findIndex((t) => t.id === active),
+      open,
+    };
+    try { localStorage.setItem(TABS_KEY, JSON.stringify(save)); } catch { /* not remembered */ }
+  }, [restored, tabs, active, open]);
 
   const close = useCallback((id: number) => {
     closeWindow(id);
