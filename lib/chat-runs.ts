@@ -349,8 +349,14 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
         if (untouched(attempt)) { await new Promise((r) => setTimeout(r, 8000)); continue; }
         turn.status = live.stopRequested ? "stopped" : "error";
         if (turn.status === "error") {
-          turn.error = modelErrorMessage((e as Error).message);
-          recordModelRun(false, (e as Error).message);
+          const msg = (e as Error).message ?? "";
+          // The stream to Hermes was cut (it restarted or went down): not the model's fault, and the work so far is kept.
+          if (/^terminated$|ECONNRESET|ECONNREFUSED|socket|other side closed|fetch failed/i.test(msg)) {
+            turn.error = `Lost the connection to ${agentName()} before this finished (Hermes may have restarted). Say “continue” to pick it up.`;
+          } else {
+            turn.error = modelErrorMessage(msg);
+            recordModelRun(false, msg);
+          }
         }
       }
       break;
