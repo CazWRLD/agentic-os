@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
+import { homedir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { validateToken } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
@@ -31,6 +33,27 @@ function run(args: string[]): Promise<string> {
 
 const n = (v: unknown) => String(Math.round(Number(v) || 0));
 
+/**
+ * One real window at a time: opening a page closes the window opened before it, so pages never
+ * pile up as duplicate windows (other tabs, a reloaded panel, the orb). Kept on disk so a
+ * restarted Console still closes the window it opened last.
+ */
+const OPENED = join(homedir(), ".hermes", "agentic-os", "browser-windows.json");
+type Opened = { hwnd: number; pid: number };
+function openedWindows(): Opened[] {
+  try {
+    return (JSON.parse(readFileSync(OPENED, "utf8")) as Opened[]).filter((o) => Number.isInteger(o?.hwnd) && o.hwnd > 0 && Number.isInteger(o?.pid) && o.pid > 0);
+  } catch { return []; }
+}
+function saveOpened(list: Opened[]) {
+  try { mkdirSync(join(homedir(), ".hermes", "agentic-os"), { recursive: true }); writeFileSync(OPENED, JSON.stringify(list), "utf8"); } catch { /* best effort */ }
+}
+/** Close the page windows opened before (only if each is still that same Edge window). */
+async function closeOpened() {
+  for (const o of openedWindows()) await run(["close_if_ours", String(o.hwnd), String(o.pid)]).catch(() => "");
+  saveOpened([]);
+}
+
 export async function POST(req: NextRequest) {
   if (!validateToken(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   if (process.platform !== "win32") return NextResponse.json({ ok: false, error: "real windows open on Windows only" });
@@ -42,7 +65,10 @@ export async function POST(req: NextRequest) {
       let url: URL;
       try { url = new URL(String(body.url ?? "")); } catch { return NextResponse.json({ ok: false, error: "not a URL" }, { status: 400 }); }
       if (url.protocol !== "http:" && url.protocol !== "https:") return NextResponse.json({ ok: false, error: "only http and https pages open" }, { status: 400 });
+      await closeOpened();
       const hwnd = Number(await run(["open", url.toString(), ...rect]));
+      const pid = hwnd > 0 ? Number(await run(["pid", String(hwnd)]).catch(() => "0")) : 0;
+      if (hwnd > 0 && pid > 0) saveOpened([{ hwnd, pid }]);
       return NextResponse.json({ ok: hwnd > 0, hwnd });
     }
     if (body.action === "capture") {

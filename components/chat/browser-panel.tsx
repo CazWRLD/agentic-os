@@ -196,7 +196,7 @@ export function useBrowser(token: string) {
     const dpr = window.devicePixelRatio || 1;
     let w: Window | null = null;
     try {
-      w = window.open(target, `darkhorses-tab-${id}`, `popup=yes,width=${Math.round(r.w / dpr)},height=${Math.round(r.h / dpr)},left=${Math.round(r.x / dpr)},top=${Math.round(r.y / dpr)}`);
+      w = window.open(target, "darkhorses-page", `popup=yes,width=${Math.round(r.w / dpr)},height=${Math.round(r.h / dpr)},left=${Math.round(r.x / dpr)},top=${Math.round(r.y / dpr)}`);
     } catch { w = null; }
     if (w) { windows.current.set(id, w); setPopped(id, true); return true; }
     setPopped(id, false);

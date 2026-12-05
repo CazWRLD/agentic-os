@@ -403,6 +403,25 @@ def open_window(url: str, x: int, y: int, w: int, hgt: int) -> int:
     return 0
 
 
+def window_pid(h: int) -> int:
+    pid = wt.DWORD(0)
+    user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+    return int(pid.value)
+
+
+def close_if_ours(h: int, pid: int) -> int:
+    """Close a page window opened earlier, only if it is still that same window: same Edge
+    process, an Edge window, and not the app's own window (handles get reused after it closes)."""
+    if not user32.IsWindow(h) or h not in edge_windows() or window_pid(h) != pid:
+        return 0
+    buf = ctypes.create_unicode_buffer(512)
+    user32.GetWindowTextW(h, buf, 512)
+    if buf.value.rstrip().endswith(TITLE_ENDINGS):
+        return 0
+    user32.PostMessageW(h, WM_CLOSE, 0, 0)
+    return 1
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print(__doc__)
@@ -411,6 +430,12 @@ def main(argv: list[str]) -> int:
     if cmd == "open":
         url, *nums = argv[2:7]
         print(open_window(url, *(int(float(n)) for n in nums)))
+        return 0
+    if cmd == "pid":
+        print(window_pid(int(argv[2])) if user32.IsWindow(int(argv[2])) else 0)
+        return 0
+    if cmd == "close_if_ours":
+        print(close_if_ours(int(argv[2]), int(argv[3])))
         return 0
     if cmd == "capture":
         h = int(argv[2])
