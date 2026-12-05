@@ -67,13 +67,16 @@ function providerProblem(provider: string): string | undefined {
 
 const LABELS: Record<string, string> = {
   opus: "Claude Opus 5.5", sonnet: "Claude Sonnet 5.5", haiku: "Claude Haiku 5.5", chatgpt: "ChatGPT GPT-6 Luna", gpt: "ChatGPT GPT-6 Luna",
+  "gemini-4": "Gemini 4 Hydrogen", gemini: "Gemini 3.8 Flash",
 };
 /**
  * Cloud routes proven with a real gateway call on this machine. Others configured in the profile
- * (Fable: no credit; Gemini: Nous usage cap; abliteration.ai DeepSeek: billing error) stay out
+ * (Fable: no credit; Gemini via Nous: usage cap; abliteration.ai DeepSeek: billing error) stay out
  * until they answer; add them here once they do.
  */
-const VERIFIED = new Set(["anthropic/claude-opus-5-5", "anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5", "openai-codex/gpt-6-luna"]);
+const VERIFIED = new Set(["anthropic/claude-opus-5-5", "anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5", "openai-codex/gpt-6-luna",
+  // Gemini straight from Google AI Studio (GEMINI_API_KEY in the profile .env). Picked only, never a fallback.
+  "gemini/gemini-4-hydrogen", "gemini/gemini-3.8-flash"]);
 /** Ollama tags Hermes can use: the 64k-context variants (tools need the long context). */
 const LOCAL = [
   { tag: "huihui_ai/qwen3.5-abliterated:9b-64k", id: "qwen-abliterated", label: "Qwen 3.5 9B Abliterated (local)" },
