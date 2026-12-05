@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { isVideoUrl, youtubeId } from "./use-learning";
 import { bare, forget, hostOf, remember, suggest, type Visit } from "./browser-history";
 import { searchUrl } from "@/lib/search-engine";
-import { AppWindow, Bot, BookOpen, Sparkles, Clock, ExternalLink, Eye, EyeOff, Globe, Loader2, Lock, LockOpen, Maximize2, Monitor, MonitorPlay, Plus, RotateCw, ShieldAlert, Smartphone, Tablet, X } from "lucide-react";
+import { AppWindow, Bot, BookOpen, Sparkles, Clock, ExternalLink, Eye, EyeOff, Globe, Loader2,  Maximize2, Monitor, MonitorPlay, Plus, RotateCw, ShieldAlert, Smartphone, Tablet, X } from "lucide-react";
 
 /**
  * Browser panel beside the chat: tabs of pages you or the assistant opened.
@@ -145,17 +145,10 @@ export function useBrowser(token: string) {
     };
   }, []);
 
-  // Lock: the page window stays locked onto the panel. When the app window moves or resizes,
-  // the panel is resized, or you drag or maximize the page window itself, it snaps back over
-  // the panel. On by default; the lock button beside the address bar turns it off (remembered).
-  const [locked, setLockedState] = useState(true);
-  useEffect(() => {
-    try { if (localStorage.getItem("darkhorses.browser.lock") === "0") setLockedState(false); } catch { /* no storage */ }
-  }, []);
-  const setLocked = useCallback((on: boolean) => {
-    setLockedState(on);
-    try { localStorage.setItem("darkhorses.browser.lock", on ? "1" : "0"); } catch { /* no storage */ }
-  }, []);
+  // Lock: the page window always stays locked onto the panel. When the app window moves or
+  // resizes, the panel is resized, or you drag or maximize the page window itself, it snaps
+  // back over the panel. There is no unlock.
+  const locked = true;
   // The last spot each window was fitted to, and when, so moves are cheap and a dragged
   // window still snaps back within a couple of seconds.
   const fitted = useRef(new Map<number, { key: string; at: number }>());
@@ -432,7 +425,7 @@ export function useBrowser(token: string) {
   }, []);
 
   return { token, tabs, active, setActive, open, setOpen, openUrl, openTradingView, navigate, reload, close, screen, showScreen, hideScreen,
-    popOut, focusWindow, closeWindow, showOnly, placeRef, slotRef, autoPopRef, markNoEmbed, refuseVideo, locked, setLocked, share, setShare, capture };
+    popOut, focusWindow, closeWindow, showOnly, placeRef, slotRef, autoPopRef, markNoEmbed, refuseVideo, locked, share, setShare, capture };
 }
 
 /** The active-tab id of the assistant's screen tab. */
@@ -586,14 +579,6 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen, onAsk }
           <>
             <button type="button" onClick={() => (tab.popped ? void b.popOut(tab.id) : b.reload(tab.id))} title="Reload" aria-label="Reload" className="rounded p-1.5 hover:bg-[hsl(var(--border-default))]/40"><RotateCw className="h-3.5 w-3.5" /></button>
             <button type="button" onClick={() => void b.popOut(tab.id)} title="Open in its own window" aria-label="Open in its own window" className="rounded p-1.5 hover:bg-[hsl(var(--border-default))]/40"><ExternalLink className="h-3.5 w-3.5" /></button>
-            {tab.popped && (
-              <button type="button" onClick={() => b.setLocked(!b.locked)} aria-pressed={b.locked}
-                title={b.locked ? "Locked to the panel: the page window follows the panel and snaps back if moved. Click to unlock." : "Unlocked: you can move the page window anywhere. Click to lock it to the panel."}
-                aria-label={b.locked ? "Unlock page window from the panel" : "Lock page window to the panel"}
-                className={`rounded p-1.5 hover:bg-[hsl(var(--border-default))]/40 ${b.locked ? "text-cyan-400" : "text-[hsl(var(--fg-dim))]"}`}>
-                {b.locked ? <Lock className="h-3.5 w-3.5" /> : <LockOpen className="h-3.5 w-3.5" />}
-              </button>
-            )}
             <button type="button" onClick={() => b.setShare(!b.share)} aria-pressed={b.share} data-slot="panel-share"
               title={b.share
                 ? `${agent} sees this panel: each message you send carries one screenshot of what it shows right now (only while the panel is open). It isn't saved. Click to stop.`
