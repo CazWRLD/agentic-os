@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Archive, ArchiveRestore, ArrowUp, AudioLines, CalendarCheck, Camera, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleDashed, CircleSlash, Clock3, Eye, Film, Forward, Globe, ImagePlus, Inbox, Loader2, Mic, Orbit, ListChecks, MessageSquarePlus, PanelLeftOpen, Pencil,
+  Archive, ArchiveRestore, ArrowDown, ArrowUp, AudioLines, CalendarCheck, Camera, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleDashed, CircleSlash, Clock3, Eye, Film, Forward, Globe, ImagePlus, Inbox, Loader2, Mic, Orbit, ListChecks, MessageSquarePlus, PanelLeftOpen, Pencil,
   PanelRightClose, PanelRightOpen, Plus, Search, Sparkles, Square, Volume2, VolumeX, Wrench, X, GraduationCap, BookOpen, Layers, ShieldAlert,
 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
@@ -833,14 +833,28 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
 
   // ---- scroll: follow the stream unless you scrolled up --------------------
 
+  // The jump-to-latest button shows once you're more than about a screen above the newest message.
+  const [farUp, setFarUp] = useState(false);
+  const measure = () => {
+    const el = scroller.current;
+    if (!el) return;
+    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stick.current = gap < 80;
+    setFarUp(gap > Math.max(400, el.clientHeight * 0.75));
+  };
+
   useEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
+    measure();
   }, [turns]);
 
-  const onScroll = () => {
+  const onScroll = measure;
+  const toLatest = () => {
     const el = scroller.current;
-    if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    if (!el) return;
+    stick.current = true;
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   };
 
   // ---- composer ------------------------------------------------------------
@@ -1128,6 +1142,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               onOpen={(u) => browser.openUrl(u, "you")} onExit={() => learning.setOn(false)} />
           )}
 
+          <div className="relative flex min-h-0 flex-1 flex-col">
           <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
             <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 py-6">
               {turns.length === 0 && (learning.on
@@ -1148,6 +1163,13 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               )}
               {error && <p className="rounded-md border border-[hsl(var(--status-err)/0.3)] bg-[hsl(var(--status-err-dim))] px-3 py-2 text-xs text-[hsl(var(--status-err))]">{error}</p>}
             </div>
+          </div>
+          {farUp && (
+            <button type="button" onClick={toLatest} aria-label="Jump to the latest message" title="Jump to the latest message"
+              className="absolute bottom-3 left-1/2 z-10 flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-elevated))] text-[hsl(var(--fg-secondary))] shadow-lg transition-colors hover:text-[hsl(var(--fg-primary))]">
+              <ArrowDown className="h-4 w-4" />
+            </button>
+          )}
           </div>
 
           {/* Composer */}
