@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { isVideoUrl, youtubeId } from "./use-learning";
 import { bare, forget, hostOf, remember, suggest, type Visit } from "./browser-history";
 import { searchUrl } from "@/lib/search-engine";
-import { AppWindow, Bot, BookOpen, Sparkles, Clock, ExternalLink, Eye, EyeOff, Globe, Loader2,  Maximize2, Monitor, MonitorPlay, Plus, RotateCw, ShieldAlert, Smartphone, Tablet, X } from "lucide-react";
+import { AppWindow, Bot, BookOpen, Sparkles, Clock, Eye, EyeOff, Globe, Loader2, Maximize2, Monitor, MonitorPlay, Plus, RotateCw, ShieldAlert, Smartphone, Tablet, X } from "lucide-react";
 
 /**
  * Browser panel beside the chat: tabs of pages you or the assistant opened.
@@ -578,7 +578,6 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen, onAsk }
         {tab && (
           <>
             <button type="button" onClick={() => (tab.popped ? void b.popOut(tab.id) : b.reload(tab.id))} title="Reload" aria-label="Reload" className="rounded p-1.5 hover:bg-[hsl(var(--border-default))]/40"><RotateCw className="h-3.5 w-3.5" /></button>
-            <button type="button" onClick={() => void b.popOut(tab.id)} title="Open in its own window" aria-label="Open in its own window" className="rounded p-1.5 hover:bg-[hsl(var(--border-default))]/40"><ExternalLink className="h-3.5 w-3.5" /></button>
             <button type="button" onClick={() => b.setShare(!b.share)} aria-pressed={b.share} data-slot="panel-share"
               title={b.share
                 ? `${agent} sees this panel: each message you send carries one screenshot of what it shows right now (only while the panel is open). It isn't saved. Click to stop.`
@@ -640,11 +639,11 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen, onAsk }
             {tab.popped === "opening"
               ? <Loader2 className="mx-auto mb-2 h-6 w-6 animate-spin text-cyan-400" />
               : <AppWindow className="mx-auto mb-2 h-6 w-6 text-cyan-400" />}
-            <p className="mb-1 font-medium">{tab.popped === "opening" ? `Opening ${hostOf(tab.url)}…` : "Open in its own window"}</p>
+            <p className="mb-1 font-medium">{tab.popped === "opening" ? `Opening ${hostOf(tab.url)}…` : "Showing in the panel"}</p>
             <p className="mb-4 text-xs text-[hsl(var(--fg-dim))]">
               {tab.noEmbed
-                ? "YouTube won't play this video inside the panel, so it opened in a real browser window right over it."
-                : `${hostOf(tab.url)} won't load inside the panel, so it opened in a real browser window right over it, where sign-ins work normally.`}
+                ? "YouTube won't play this video inside the panel, so it plays in a browser window locked over the panel."
+                : `${hostOf(tab.url)} won't load inside the panel, so it opened in a browser window locked over the panel, where sign-ins work normally.`}
             </p>
             <div className="flex flex-wrap justify-center gap-2">
               <button type="button" onClick={() => void b.focusWindow(tab.id)}
@@ -662,11 +661,11 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen, onAsk }
           <div className="m-auto max-w-sm rounded-lg border border-[hsl(var(--border-default))] p-5 text-center text-sm">
             <ShieldAlert className="mx-auto mb-2 h-6 w-6 text-amber-400" />
             <p className="mb-1 font-medium">{hostOf(tab.url)} won&apos;t load inside the panel</p>
-            <p className="mb-4 text-xs text-[hsl(var(--fg-dim))]">Open it in a real browser window over the panel, where sign-ins work normally.</p>
+            <p className="mb-4 text-xs text-[hsl(var(--fg-dim))]">Show it in a browser window locked over the panel, where sign-ins work normally.</p>
             <div className="flex flex-wrap justify-center gap-2">
               <button type="button" onClick={() => void b.popOut(tab.id)} autoFocus
                 className="inline-flex items-center gap-1.5 rounded-md bg-cyan-500/15 px-3 py-1.5 text-xs text-cyan-300 hover:bg-cyan-500/25">
-                <AppWindow className="h-3.5 w-3.5" /> Open in a window
+                <AppWindow className="h-3.5 w-3.5" /> Show in the panel
               </button>
               {onAgentOpen && (
                 <button type="button" onClick={() => onAgentOpen(tab.url)} title={`${agent} opens it in ${agent}'s own browser, and you watch it live here`}

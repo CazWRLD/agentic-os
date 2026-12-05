@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  BookmarkPlus, BookOpen, Check, Clock, ExternalLink, Film, Eye, Pause, Play, Square, MonitorUp, Volume2, VolumeX, GraduationCap, Highlighter, History, Loader2,
+  BookmarkPlus, BookOpen, Check, Clock, Film, Eye, Pause, Play, Square, MonitorUp, Volume2, VolumeX, GraduationCap, Highlighter, History, Loader2,
   MessageSquareQuote, Plus, Save, Sparkles, X,
 } from "lucide-react";
 import { Markdown } from "./markdown";
@@ -74,12 +74,7 @@ export function ReaderView({ learning, tab, onLink, onAsk, player }: {
         <p className="mb-1 font-medium">Couldn&apos;t read this page</p>
         <p className="mb-4 text-xs text-[hsl(var(--fg-dim))]">{page.error}</p>
         <div className="flex justify-center gap-2">
-          {tab.embeddable !== false && (
-            <button type="button" onClick={() => learning.setReader(false)} className="rounded-md border border-[hsl(var(--border-default))] px-3 py-1.5 text-xs hover:bg-[hsl(var(--border-default))]/40">Show the live page</button>
-          )}
-          <a href={tab.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-md bg-cyan-500/15 px-3 py-1.5 text-xs text-cyan-300 hover:bg-cyan-500/25">
-            <ExternalLink className="h-3.5 w-3.5" /> Open in a new window
-          </a>
+          <button type="button" onClick={() => learning.setReader(false)} className="inline-flex items-center gap-1.5 rounded-md bg-cyan-500/15 px-3 py-1.5 text-xs text-cyan-300 hover:bg-cyan-500/25">Show the live page</button>
         </div>
       </div>
     );
