@@ -1,5 +1,7 @@
 "use client";
 
+import { isSearchUrl } from "@/lib/search-engine";
+
 /**
  * Sites you've visited in the browser panel, kept in this browser's localStorage,
  * so the address bar can suggest them as you type (most visited and most recent first).
@@ -29,7 +31,7 @@ function write(list: Visit[]) {
 
 /** Pages that aren't worth suggesting: searches the panel made up from words you typed. */
 function skip(url: string) {
-  return /^https:\/\/(www\.bing\.com\/search\?q=|en\.wikipedia\.org\/w\/index\.php\?search=)/.test(url);
+  return isSearchUrl(url);
 }
 
 export function remember(url: string) {

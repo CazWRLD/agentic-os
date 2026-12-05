@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isVideoUrl, youtubeId } from "./use-learning";
 import { bare, forget, hostOf, remember, suggest, type Visit } from "./browser-history";
+import { searchUrl } from "@/lib/search-engine";
 import { AppWindow, Bot, BookOpen, Sparkles, Clock, ExternalLink, Eye, EyeOff, Globe, Loader2, Lock, LockOpen, Maximize2, Monitor, MonitorPlay, Plus, RotateCw, ShieldAlert, Smartphone, Tablet, X } from "lucide-react";
 
 /**
@@ -44,9 +45,9 @@ export function normalizeUrl(raw: string): string | null {
   let s = raw.trim();
   if (!s) return null;
   if (/^\d{2,5}$/.test(s)) s = `localhost:${s}`;
-  // Words, not an address: search Bing, Edge's own search engine (the browser's default).
+  // Words, not an address: search on the engine picked in Settings (Bing, Edge's own, by default).
   else if (!/^https?:\/\//i.test(s) && (/\s/.test(s) || !/[.:]/.test(s)) && !/^localhost\b/i.test(s)) {
-    return `https://www.bing.com/search?q=${encodeURIComponent(s)}`;
+    return searchUrl(s);
   }
   if (!/^https?:\/\//i.test(s)) s = `${/^(localhost|127\.|\[::1\])/.test(s) ? "http" : "https"}://${s}`;
   try {
@@ -572,14 +573,14 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen, onAsk }
       <div className="flex items-center gap-1.5 border-b border-[hsl(var(--border-default))] px-2 py-1.5">
         {onAsk && (
           <button type="button" onClick={() => setAsking((a) => !a)} aria-pressed={asking}
-            title={asking ? `Ask ${agent} is on: Enter sends your question to ${agent}, who answers in the chat with sources. Click for Bing search.` : `Ask ${agent}: get her answer with sources instead of a Bing results page (or start with ?)`}
+            title={asking ? `Ask ${agent} is on: Enter sends your question to ${agent}, who answers in the chat with sources. Click to search the web instead.` : `Ask ${agent}: get her answer with sources instead of a results page (or start with ?)`}
             aria-label={asking ? `Turn off Ask ${agent}` : `Ask ${agent}`}
             className={`rounded p-1.5 hover:bg-[hsl(var(--border-default))]/40 ${asking ? "text-cyan-400" : "text-[hsl(var(--fg-dim))]"}`}>
             <Sparkles className="h-3.5 w-3.5" />
           </button>
         )}
         <AddressBar value={address} onChange={setAddress} onGo={go}
-          placeholder={asking ? `Ask ${agent} anything. She answers with sources` : onScreen ? `Send ${agent} to an address or topic` : learn ? "Address, or a topic to look up" : "Search Bing, type an address, or ? to ask " + agent}
+          placeholder={asking ? `Ask ${agent} anything. She answers with sources` : onScreen ? `Send ${agent} to an address or topic` : learn ? "Address, or a topic to look up" : "Search, type an address, or ? to ask " + agent}
           title={asking ? `Press Enter to ask ${agent}` : onScreen ? `Press Enter to send ${agent} there` : undefined} />
         {tab && (
           <>
