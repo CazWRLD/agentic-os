@@ -1347,6 +1347,11 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
                 browser.showScreen();
                 // Busy here: it waits its turn, right after the current reply.
                 void sendRef.current(ask);
+              }} onAsk={(q) => {
+                // Ask mode in the address bar: the question goes to the chat, answered with sources.
+                void sendRef.current(`${q}
+
+Look this up on the web and answer in a short paragraph or a few bullets, with the source links you used.`);
               }} />
             </div>
           </>

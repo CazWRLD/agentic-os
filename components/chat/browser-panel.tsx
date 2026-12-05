@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isVideoUrl, youtubeId } from "./use-learning";
 import { bare, forget, hostOf, remember, suggest, type Visit } from "./browser-history";
-import { AppWindow, Bot, BookOpen, Clock, ExternalLink, Eye, EyeOff, Globe, Loader2, Lock, LockOpen, Maximize2, Monitor, MonitorPlay, Plus, RotateCw, ShieldAlert, Smartphone, Tablet, X } from "lucide-react";
+import { AppWindow, Bot, BookOpen, Sparkles, Clock, ExternalLink, Eye, EyeOff, Globe, Loader2, Lock, LockOpen, Maximize2, Monitor, MonitorPlay, Plus, RotateCw, ShieldAlert, Smartphone, Tablet, X } from "lucide-react";
 
 /**
  * Browser panel beside the chat: tabs of pages you or the assistant opened.
@@ -427,12 +427,14 @@ export type PanelLearn = {
   renderReader: (tab: BrowserTab) => React.ReactNode;
 };
 
-export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
+export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen, onAsk }: {
   b: Browser;
   learn?: PanelLearn;
   agent?: string;
   /** Ask the assistant to open a page in its own browser (shown live in the screen tab). */
   onAgentOpen?: (url: string) => void;
+  /** Ask mode: a question typed in the address bar goes to the assistant (answer with sources, in the chat). */
+  onAsk?: (question: string) => void;
 }) {
   const onScreen = b.screen && b.active === SCREEN;
   const tab = onScreen ? null : (b.tabs.find((t) => t.id === b.active) ?? null);
@@ -490,7 +492,15 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
     b.autoPopRef.current = !learn;
   }, [b.placeRef, b.autoPopRef, learn]);
 
+  // Ask mode (the sparkle in the address bar, or start with "?"): the words go to the assistant, not to Bing.
+  const [asking, setAsking] = useState(false);
   const go = (value: string) => {
+    const q = value.trim();
+    if (onAsk && (asking || q.startsWith("?"))) {
+      const question = q.replace(/^\?+\s*/, "");
+      if (question) { onAsk(question); setAddress(""); }
+      return;
+    }
     if (onScreen) {
       const url = normalizeUrl(value);
       if (url && url !== agentUrl && onAgentOpen) { remember(url); onAgentOpen(url); }
@@ -540,9 +550,17 @@ export function BrowserPanel({ b, learn, agent = "Celeste", onAgentOpen }: {
 
       {/* Address bar + sizes */}
       <div className="flex items-center gap-1.5 border-b border-[hsl(var(--border-default))] px-2 py-1.5">
+        {onAsk && (
+          <button type="button" onClick={() => setAsking((a) => !a)} aria-pressed={asking}
+            title={asking ? `Ask ${agent} is on: Enter sends your question to ${agent}, who answers in the chat with sources. Click for Bing search.` : `Ask ${agent}: get her answer with sources instead of a Bing results page (or start with ?)`}
+            aria-label={asking ? `Turn off Ask ${agent}` : `Ask ${agent}`}
+            className={`rounded p-1.5 hover:bg-[hsl(var(--border-default))]/40 ${asking ? "text-cyan-400" : "text-[hsl(var(--fg-dim))]"}`}>
+            <Sparkles className="h-3.5 w-3.5" />
+          </button>
+        )}
         <AddressBar value={address} onChange={setAddress} onGo={go}
-          placeholder={onScreen ? `Send ${agent} to an address or topic` : learn ? "Address, or a topic to look up" : "Address, a topic, or a port like 3000"}
-          title={onScreen ? `Press Enter to send ${agent} there` : undefined} />
+          placeholder={asking ? `Ask ${agent} anything. She answers with sources` : onScreen ? `Send ${agent} to an address or topic` : learn ? "Address, or a topic to look up" : "Search Bing, type an address, or ? to ask " + agent}
+          title={asking ? `Press Enter to ask ${agent}` : onScreen ? `Press Enter to send ${agent} there` : undefined} />
         {tab && (
           <>
             <button type="button" onClick={() => (tab.popped ? void b.popOut(tab.id) : b.reload(tab.id))} title="Reload" aria-label="Reload" className="rounded p-1.5 hover:bg-[hsl(var(--border-default))]/40"><RotateCw className="h-3.5 w-3.5" /></button>
