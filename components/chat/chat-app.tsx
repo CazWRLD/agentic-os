@@ -637,7 +637,9 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
           } else if (ev.type === "step") {
             apply(ev);
             // Its own browser: watch it live. Page readers (web_extract and the like): open the page as a tab.
-            if (/^browser_/.test(ev.tool) && !/^browser_vault/.test(ev.tool)) browser.showScreen();
+            // Working the TradingView chart (scripts/tradingview.mjs): its window shows over the panel.
+            if (/tradingview\.(mjs|cmd|bat)\b/i.test(ev.input ?? "")) browser.openTradingView();
+            else if (/^browser_/.test(ev.tool) && !/^browser_vault/.test(ev.tool)) browser.showScreen();
             else {
               const url = BROWSING_TOOL.test(ev.tool) ? URL_RE.exec(ev.input ?? "")?.[0] : undefined;
               if (url) browser.openUrl(url, "agent");

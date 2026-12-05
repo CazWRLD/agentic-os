@@ -49,8 +49,8 @@ function saveOpened(list: Opened[]) {
   try { mkdirSync(join(homedir(), ".hermes", "agentic-os"), { recursive: true }); writeFileSync(OPENED, JSON.stringify(list), "utf8"); } catch { /* best effort */ }
 }
 /** Close the page windows opened before (only if each is still that same Edge window). */
-async function closeOpened() {
-  for (const o of openedWindows()) await run(["close_if_ours", String(o.hwnd), String(o.pid)]).catch(() => "");
+async function closeOpened(keepTradingView = false) {
+  for (const o of openedWindows()) await run(["close_if_ours", String(o.hwnd), String(o.pid), keepTradingView ? "1" : "0"]).catch(() => "");
   saveOpened([]);
 }
 
@@ -65,7 +65,8 @@ export async function POST(req: NextRequest) {
       let url: URL;
       try { url = new URL(String(body.url ?? "")); } catch { return NextResponse.json({ ok: false, error: "not a URL" }, { status: 400 }); }
       if (url.protocol !== "http:" && url.protocol !== "https:") return NextResponse.json({ ok: false, error: "only http and https pages open" }, { status: 400 });
-      await closeOpened();
+      // TradingView keeps one window of its own (the assistant drives it), so opening it again reuses that window.
+      await closeOpened(/(^|\.)tradingview\.com$/i.test(url.hostname));
       const hwnd = Number(await run(["open", url.toString(), ...rect]));
       const pid = hwnd > 0 ? Number(await run(["pid", String(hwnd)]).catch(() => "0")) : 0;
       if (hwnd > 0 && pid > 0) saveOpened([{ hwnd, pid }]);

@@ -5,6 +5,7 @@ in an Edge app window laid exactly over the panel, with your normal Edge profile
 sign-ins work. The page asks the Console server, and the server runs this:
 
   browser_window.py open  <url> <left> <top> <width> <height>   -> prints the window handle
+                                                                   (tradingview.com: its own profile, reused if open)
   browser_window.py place <hwnd> <left> <top> <width> <height>  -> moves it, brings it forward
   browser_window.py fit   <hwnd> <left> <top> <width> <height>  -> locks it onto the panel: moves/sizes it
                                                                    there if it isn't, never takes the keyboard
@@ -382,11 +383,59 @@ def capture(h: int, x: int, y: int, w: int, hgt: int, like: tuple[int, int, int,
     return base64.b64encode(data).decode("ascii") if data else ""
 
 
+# TradingView opens in its own Edge profile with a local debugging port, so the assistant can
+# drive the chart you see (scripts/tradingview.mjs). Edge won't allow that on your normal profile.
+TV_PORT = int(os.environ.get("TRADINGVIEW_CDP_PORT") or 9333)
+TV_PROFILE = os.path.join(os.path.expanduser("~"), ".hermes", "agentic-os", "tradingview-browser")
+
+
+def is_tradingview(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return host == "tradingview.com" or host.endswith(".tradingview.com")
+
+
+def _listening_pid(port: int) -> int:
+    """The process listening on 127.0.0.1:<port>, or 0."""
+    try:
+        out = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, timeout=5,
+                             creationflags=0x08000000).stdout
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 5 and parts[1].endswith(f":{port}") and parts[3].upper() == "LISTENING":
+            try:
+                return int(parts[4])
+            except ValueError:
+                return 0
+    return 0
+
+
+def tradingview_window() -> int:
+    """TradingView's window if its browser is already running (the assistant may have opened it)."""
+    pid = _listening_pid(TV_PORT)
+    if not pid:
+        return 0
+    mine = [h for h in edge_windows() if window_pid(h) == pid]
+    return max(mine) if mine else 0
+
+
 def open_window(url: str, x: int, y: int, w: int, hgt: int) -> int:
     if urlparse(url).scheme not in ("http", "https"):
         raise SystemExit("only http and https addresses open")
+    tv = is_tradingview(url)
+    if tv:
+        h = tradingview_window()
+        if h:  # already open: put it over the panel instead of opening a second one
+            for _ in range(3):
+                place(h, x, y, w, hgt)
+                time.sleep(0.12)
+            return h
+        os.makedirs(TV_PROFILE, exist_ok=True)
     before = edge_windows()
-    subprocess.Popen([edge(), f"--app={url}", f"--window-position={x},{y}", f"--window-size={w},{hgt}"],
+    extra = [f"--user-data-dir={TV_PROFILE}", f"--remote-debugging-port={TV_PORT}", "--no-first-run",
+             "--no-default-browser-check"] if tv else []
+    subprocess.Popen([edge(), *extra, f"--app={url}", f"--window-position={x},{y}", f"--window-size={w},{hgt}"],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      creationflags=0x00000008 | 0x08000000)  # detached, no console
     deadline = time.time() + 12
@@ -409,11 +458,13 @@ def window_pid(h: int) -> int:
     return int(pid.value)
 
 
-def close_if_ours(h: int, pid: int) -> int:
+def close_if_ours(h: int, pid: int, keep_tradingview: bool = False) -> int:
     """Close a page window opened earlier, only if it is still that same window: same Edge
     process, an Edge window, and not the app's own window (handles get reused after it closes)."""
     if not user32.IsWindow(h) or h not in edge_windows() or window_pid(h) != pid:
         return 0
+    if keep_tradingview and pid == _listening_pid(TV_PORT):
+        return 0  # TradingView is opening again: its window is reused, not closed
     buf = ctypes.create_unicode_buffer(512)
     user32.GetWindowTextW(h, buf, 512)
     if buf.value.rstrip().endswith(TITLE_ENDINGS):
@@ -435,7 +486,7 @@ def main(argv: list[str]) -> int:
         print(window_pid(int(argv[2])) if user32.IsWindow(int(argv[2])) else 0)
         return 0
     if cmd == "close_if_ours":
-        print(close_if_ours(int(argv[2]), int(argv[3])))
+        print(close_if_ours(int(argv[2]), int(argv[3]), len(argv) > 4 and argv[4] == "1"))
         return 0
     if cmd == "capture":
         h = int(argv[2])

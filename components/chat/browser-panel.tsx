@@ -287,6 +287,26 @@ export function useBrowser(token: string) {
     if (reveal) setOpen(true);
   }, [check, commit, closeWindow, focusWindow]);
 
+  /**
+   * The assistant is working the TradingView chart: show TradingView's window over the panel.
+   * Unlike other pages it opened, this one pops out straight away (you asked it to drive the
+   * chart, so you'll want to watch). An already-open window is left as it is.
+   */
+  const openTradingView = useCallback((raw = "https://www.tradingview.com/chart/") => {
+    const isTv = (u: string) => { try { return /(^|\.)tradingview\.com$/i.test(new URL(u).hostname); } catch { return false; } };
+    let hit = tabsRef.current.find((t) => isTv(t.url));
+    if (!hit) {
+      const id = nextId++;
+      hit = { id, url: raw, by: "agent", nonce: 0, embeddable: false, noEmbed: true } satisfies BrowserTab;
+      const kept = [...tabsRef.current, hit];
+      for (const gone of kept.slice(0, -12)) closeWindow(gone.id);
+      commit(kept.slice(-12));
+    }
+    setActive(hit.id);
+    setOpen(true);
+    if (!windows.current.has(hit.id)) void popOut(hit.id);
+  }, [commit, closeWindow, popOut]);
+
   const navigate = useCallback((id: number, raw: string) => {
     const url = normalizeUrl(raw);
     if (!url) return;
@@ -410,7 +430,7 @@ export function useBrowser(token: string) {
     setActive((cur) => (cur === SCREEN ? (tabsRef.current[tabsRef.current.length - 1]?.id ?? null) : cur));
   }, []);
 
-  return { token, tabs, active, setActive, open, setOpen, openUrl, navigate, reload, close, screen, showScreen, hideScreen,
+  return { token, tabs, active, setActive, open, setOpen, openUrl, openTradingView, navigate, reload, close, screen, showScreen, hideScreen,
     popOut, focusWindow, closeWindow, showOnly, placeRef, slotRef, autoPopRef, markNoEmbed, refuseVideo, locked, setLocked, share, setShare, capture };
 }
 
