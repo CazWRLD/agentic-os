@@ -42,6 +42,8 @@ export function useWatch(token: string, opts: {
   const [lastFrame, setLastFrame] = useState<string | null>(null);
 
   const stream = useRef<MediaStream | null>(null);
+  /** Screen watching from the browser panel: grabs what the panel shows (no screen picker). */
+  const panel = useRef<(() => Promise<string | null>) | null>(null);
   const vid = useRef<HTMLVideoElement | null>(null);
   const lastThumb = useRef<Uint8ClampedArray | null>(null);
   const lastSent = useRef(0);
@@ -67,6 +69,7 @@ export function useWatch(token: string, opts: {
     stream.current?.getTracks().forEach((t) => t.stop());
     stream.current = null;
     if (vid.current) { vid.current.srcObject = null; vid.current = null; }
+    panel.current = null;
     lastThumb.current = null;
     since.current = null;
     setMode(null);
@@ -94,6 +97,23 @@ export function useWatch(token: string, opts: {
     return { jpeg: c.toDataURL("image/jpeg", 0.72), thumb: grey };
   }, []);
 
+  /** The browser panel's picture as a JPEG, and its grey thumbnail. */
+  const grabPanel = async (get: () => Promise<string | null>): Promise<{ jpeg: string; thumb: Uint8ClampedArray } | null> => {
+    const jpeg = await get().catch(() => null);
+    if (!jpeg) return null;
+    const img = new Image();
+    img.src = jpeg;
+    try { await img.decode(); } catch { return null; }
+    const t = document.createElement("canvas");
+    t.width = 32; t.height = 18;
+    const tx = t.getContext("2d")!;
+    tx.drawImage(img, 0, 0, 32, 18);
+    const px = tx.getImageData(0, 0, 32, 18).data;
+    const grey = new Uint8ClampedArray(32 * 18);
+    for (let i = 0; i < grey.length; i++) grey[i] = (px[i * 4] + px[i * 4 + 1] + px[i * 4 + 2]) / 3;
+    return { jpeg, thumb: grey };
+  };
+
   const changed = (a: Uint8ClampedArray | null, b: Uint8ClampedArray) => {
     if (!a) return true;
     let diff = 0;
@@ -118,8 +138,8 @@ export function useWatch(token: string, opts: {
       at = now;
       body = { mode: "video", url, at: now, since: since.current ?? Math.max(0, now - s.pace * 1.5) };
     } else {
-      const g = grab();
-      if (!g) return;
+      const g = panel.current ? await grabPanel(panel.current) : grab();
+      if (!g || !st.current.mode) return;
       // Same screen as last time: skip unless it's been a while.
       if (!force && !changed(lastThumb.current, g.thumb) && Date.now() - lastSent.current < s.pace * 3000) return;
       lastThumb.current = g.thumb;
@@ -189,6 +209,16 @@ export function useWatch(token: string, opts: {
     }
   }, [stop, tick]);
 
+  /** Watch what the browser panel shows (its "sees this" switch is on). */
+  const startPanel = useCallback((get: () => Promise<string | null>) => {
+    stop();
+    setError(null);
+    panel.current = get;
+    lastSent.current = 0;
+    setMode("screen");
+    setTimeout(() => void tick(true), 1500);
+  }, [stop, tick]);
+
   const startVideo = useCallback(() => {
     stop();
     setError(null);
@@ -201,7 +231,7 @@ export function useWatch(token: string, opts: {
 
   return {
     mode, paused, setPaused, pace, setPace, aloud, setAloud, thinking, thoughts, error, lastFrame,
-    startScreen, startVideo, stop, now: () => void tick(true), clear: () => setThoughts([]),
+    startScreen, startPanel, startVideo, stop, now: () => void tick(true), clear: () => setThoughts([]),
   };
 }
 

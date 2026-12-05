@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  BookmarkPlus, BookOpen, Check, Clock, Film, Eye, Pause, Play, Square, MonitorUp, Volume2, VolumeX, GraduationCap, Highlighter, History, Loader2,
+  BookmarkPlus, BookOpen, Check, Clock, Film, Eye, Pause, Play, Square, Volume2, VolumeX, GraduationCap, Highlighter, History, Loader2,
   MessageSquareQuote, Plus, Save, Sparkles, X,
 } from "lucide-react";
 import { Markdown } from "./markdown";
@@ -267,7 +267,7 @@ function VideoView({ video, learning, pending, autoplay, player, windowed }: {
 
 // ---- Learn bar (top of the conversation) --------------------------------------
 
-export function LearnBar({ learning, watch, agent, running, onPrompt, onOpen, onExit }: {
+export function LearnBar({ learning, watch, agent, running, onPrompt, onOpen, onExit, onStopWatch }: {
   learning: Learning;
   watch: Watch;
   agent: string;
@@ -275,6 +275,8 @@ export function LearnBar({ learning, watch, agent, running, onPrompt, onOpen, on
   onPrompt: (prompt: string) => void;
   onOpen: (url: string) => void;
   onExit: () => void;
+  /** Stop watching along: turns the panel's "sees this" switch to Private. */
+  onStopWatch: () => void;
 }) {
   const [showSession, setShowSession] = useState(false);
   const [saving, setSaving] = useState<"idle" | "saving" | "saved" | string>("idle");
@@ -309,7 +311,7 @@ export function LearnBar({ learning, watch, agent, running, onPrompt, onOpen, on
           className="dense shrink-0 rounded-md p-1 text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40"><X className="h-3.5 w-3.5" /></button>
       </div>
 
-      <WatchControls watch={watch} agent={agent} canVideo={!!p?.video?.youtube && p.video.transcript.length > 0} />
+      <WatchControls watch={watch} agent={agent} onStop={onStopWatch} />
 
       <div className="dense mt-2 flex flex-wrap gap-1.5">
         {(p?.video ? VIDEO_PROMPTS : LEARN_PROMPTS).map((q) => (
@@ -383,25 +385,12 @@ export function LearnBar({ learning, watch, agent, running, onPrompt, onOpen, on
 
 // ---- Watching along: controls and the live thoughts feed ---------------------
 
-function WatchControls({ watch, agent, canVideo }: { watch: Watch; agent: string; canVideo: boolean }) {
+function WatchControls({ watch, agent, onStop }: { watch: Watch; agent: string; onStop: () => void }) {
   const btn = "dense flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] hover:bg-[hsl(var(--border-default))]/40";
+  // Watching along is the browser panel's "sees this" switch: on, the assistant follows the video
+  // (by its transcript) or the page the panel shows; Private, it doesn't watch at all.
   if (!watch.mode) {
-    return (
-      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
-        <span className="text-[hsl(var(--fg-dim))]">Watch along:</span>
-        {canVideo && (
-          <button type="button" onClick={watch.startVideo} className={`${btn} border border-[hsl(var(--border-default))] text-[hsl(var(--fg-secondary))]`}
-            title={`${agent} follows the video's transcript as you watch and shares thoughts. No screenshots.`}>
-            <Film className="h-3.5 w-3.5" /> This video
-          </button>
-        )}
-        <button type="button" onClick={() => void watch.startScreen()} className={`${btn} border border-[hsl(var(--border-default))] text-[hsl(var(--fg-secondary))]`}
-          title={`Share a screen, window or tab. ${agent} looks at it every so often and shares thoughts. Stop any time.`}>
-          <MonitorUp className="h-3.5 w-3.5" /> Share my screen
-        </button>
-        {watch.error && <span className="text-[hsl(var(--status-err))]">{watch.error}</span>}
-      </div>
-    );
+    return watch.error ? <p className="mt-2 text-[11px] text-[hsl(var(--status-err))]">{watch.error}</p> : null;
   }
   const what = watch.mode === "screen" ? "your screen" : "along";
   return (
@@ -426,7 +415,7 @@ function WatchControls({ watch, agent, canVideo }: { watch: Watch; agent: string
       <button type="button" onClick={() => watch.setPaused(!watch.paused)} className={btn}>
         {watch.paused ? <><Play className="h-3.5 w-3.5" /> Resume</> : <><Pause className="h-3.5 w-3.5" /> Pause</>}
       </button>
-      <button type="button" onClick={watch.stop} className={`${btn} text-red-300`}><Square className="h-3 w-3 fill-current" /> Stop</button>
+      <button type="button" onClick={onStop} title="Go private: stop watching and stop sharing the panel" className={`${btn} text-red-300`}><Square className="h-3 w-3 fill-current" /> Stop</button>
     </div>
   );
 }

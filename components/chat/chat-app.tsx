@@ -185,6 +185,18 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   });
   const stopWatch = watch.stop;
   useEffect(() => { if (!learning.on) stopWatch(); }, [learning.on, stopWatch]);
+  // One switch: the browser panel's "sees this" / Private. In the Learning Station, on means the
+  // assistant watches along: a video with captions by its transcript, anything else by looking at
+  // what the panel shows every so often. Private stops both.
+  const canFollowVideo = !!learning.page?.video?.youtube && (learning.page.video.transcript?.length ?? 0) > 0;
+  const watchWant = learning.on && browser.share ? (canFollowVideo ? "video" : "screen") : null;
+  const { startVideo, startPanel } = watch;
+  const capturePanel = browser.capture;
+  useEffect(() => {
+    if (watchWant === null) { stopWatch(); return; }
+    if (watchWant === "video") startVideo();
+    else startPanel(capturePanel);
+  }, [watchWant, learning.page?.url, startVideo, startPanel, capturePanel, stopWatch]);
 
   // Tell the system banner not to reload the page onto a new Console build
   // while a turn runs, an approval waits, talk/voice is on, or a draft is typed.
@@ -1141,7 +1153,8 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
           </header>
           {learning.on && (
             <LearnBar learning={learning} watch={watch} agent={agent} running={running} onPrompt={(p) => void send(p)}
-              onOpen={(u) => browser.openUrl(u, "you")} onExit={() => learning.setOn(false)} />
+              onOpen={(u) => browser.openUrl(u, "you")} onExit={() => learning.setOn(false)}
+              onStopWatch={() => browser.setShare(false)} />
           )}
 
           <div className="relative flex min-h-0 flex-1 flex-col">
