@@ -40,19 +40,26 @@ function readConfig(): Cfg {
   }
 }
 
-/** Why a provider's credentials can't answer right now (usage limit, credit, sign-in), if they can't. */
+/**
+ * Why a provider's credentials can't answer right now, if they can't: Hermes benched every one
+ * after an error (a 429 rate limit, credit, sign-in) and its retry time hasn't come yet.
+ * (expires_at_ms is only when the sign-in token renews, not a limit.)
+ */
 function providerProblem(provider: string): string | undefined {
   try {
     const auth = JSON.parse(readFileSync(join(hermesHome(), "auth.json"), "utf8")) as {
-      credential_pool?: Record<string, { expires_at_ms?: number; last_status?: string }[]>;
+      credential_pool?: Record<string, { last_status?: string | null; last_error_code?: number; last_error_reset_at?: number | null }[]>;
     };
     const pool = auth.credential_pool?.[provider] ?? [];
-    if (!pool.length || pool.some((x) => !x.last_status || x.last_status === "ok")) return undefined;
-    const until = Math.min(...pool.map((x) => x.expires_at_ms ?? Infinity));
-    const when = Number.isFinite(until) && until > Date.now()
-      ? ` until ${new Date(until).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`
+    const now = Date.now() / 1000;
+    const benched = pool.filter((x) => x.last_status && x.last_status !== "ok" && (!x.last_error_reset_at || x.last_error_reset_at > now));
+    if (!pool.length || benched.length < pool.length) return undefined;
+    const until = Math.min(...benched.map((x) => x.last_error_reset_at ?? Infinity));
+    const when = Number.isFinite(until)
+      ? ` until ${new Date(until * 1000).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" })}`
       : "";
-    return `${pool.some((x) => x.last_status === "exhausted") ? "usage limit hit" : "sign-in or credit problem"}${when}`;
+    const why = benched.some((x) => x.last_error_code === 429 || x.last_status === "exhausted") ? "paused after a rate limit" : "sign-in or credit problem";
+    return `${why}${when}`;
   } catch {
     return undefined;
   }
