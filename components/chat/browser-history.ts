@@ -29,7 +29,7 @@ function write(list: Visit[]) {
 
 /** Pages that aren't worth suggesting: searches the panel made up from words you typed. */
 function skip(url: string) {
-  return /^https:\/\/en\.wikipedia\.org\/w\/index\.php\?search=/.test(url);
+  return /^https:\/\/(www\.bing\.com\/search\?q=|en\.wikipedia\.org\/w\/index\.php\?search=)/.test(url);
 }
 
 export function remember(url: string) {

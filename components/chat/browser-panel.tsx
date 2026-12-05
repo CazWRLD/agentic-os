@@ -44,9 +44,9 @@ export function normalizeUrl(raw: string): string | null {
   let s = raw.trim();
   if (!s) return null;
   if (/^\d{2,5}$/.test(s)) s = `localhost:${s}`;
-  // Words, not an address: look the topic up (Wikipedia jumps straight to the article on a match).
+  // Words, not an address: search Bing, Edge's own search engine (the browser's default).
   else if (!/^https?:\/\//i.test(s) && (/\s/.test(s) || !/[.:]/.test(s)) && !/^localhost\b/i.test(s)) {
-    return `https://en.wikipedia.org/w/index.php?search=${encodeURIComponent(s)}`;
+    return `https://www.bing.com/search?q=${encodeURIComponent(s)}`;
   }
   if (!/^https?:\/\//i.test(s)) s = `${/^(localhost|127\.|\[::1\])/.test(s) ? "http" : "https"}://${s}`;
   try {
