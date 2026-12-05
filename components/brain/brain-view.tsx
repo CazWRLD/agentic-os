@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Crosshair, Square, Volume2, VolumeX, X } from "lucide-react";
 import type { Brain, BrainNode, BrainType } from "@/lib/brain";
 import { speakableFromHtml, useVoice } from "@/components/voice/use-voice";
+import { stopAllSpeech } from "@/components/voice/speech";
 import { SessionCards } from "@/components/brain/session-cards";
 import { foldIntoOrb } from "@/components/orb/orb-bridge";
 import { Ring, modelLabel, themeForModel } from "@/components/orb/ring";
@@ -690,7 +691,7 @@ export function BrainView({
                 <span style={{ color: accent }} className="font-bold tracking-[0.15em]">TEARDOWN</span> {td.target}
               </div>
               <div className="flex gap-1.5">
-                <button onClick={() => (voice.speaking ? voice.stop() : void voice.speak(speakableFromHtml(report.html)))}
+                <button onClick={() => (voice.speaking ? (voice.stop(), stopAllSpeech()) : void voice.speak(speakableFromHtml(report.html)))}
                   className={`${mono} inline-flex items-center gap-1 rounded border border-white/10 px-2 py-0.5 text-[10px] text-white/70`}>
                   {voice.speaking ? <Square className="h-2.5 w-2.5" /> : <Volume2 className="h-2.5 w-2.5" />}{voice.speaking ? "Stop" : "Read aloud"}
                 </button>

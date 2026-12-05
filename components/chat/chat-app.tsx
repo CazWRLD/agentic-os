@@ -23,7 +23,7 @@ import { BrowserPanel, SCREEN, useBrowser } from "./browser-panel";
 import { useReplyVoice } from "./use-reply-voice";
 import { useTalkMode } from "./use-talk-mode";
 import { makeRecognizer, type Rec } from "@/components/voice/voice-dock";
-import { bargeIn, setHearing, speechBusy, stopAllSpeech, useSpeechBusy } from "@/components/voice/speech";
+import { bargeIn, playChime, setHearing, speechBusy, stopAllSpeech, useSpeechBusy } from "@/components/voice/speech";
 import type { ChatPart, ChatStep, ChatSummary, ChatThread, ChatTurn } from "@/lib/chats";
 import { getCurrentChat, setCurrentChat } from "@/lib/current-chat";
 import { editMessage, showVersion, versionOf } from "@/lib/chat-versions";
@@ -1229,7 +1229,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
             )}
             {running && approval && <ApprovalCard approval={approval} agent={agent} onAnswer={(c) => void answer(c)} />}
             {!learning.on && <WorkingStrip />}
-            {running && <NowBar turn={turns[turns.length - 1]} agent={agent} onStop={() => { stop(); voice.stop(); }} />}
+            {running && <NowBar turn={turns[turns.length - 1]} agent={agent} onStop={() => { stop(); voice.stop(); stopAllSpeech(); }} />}
             {queued.length > 0 && (
               <div className="mx-auto mb-2 max-w-3xl space-y-1" aria-label="Waiting to send">
                 {queued.map((q, i) => (
@@ -1245,7 +1245,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2.5 rounded-xl border border-[hsl(var(--accent-base)/0.35)] bg-[hsl(var(--bg-page))] px-3 py-2 text-xs shadow-lg" aria-live="polite">
                 <Volume2 className="h-3.5 w-3.5 shrink-0 animate-pulse text-[hsl(var(--accent-base))]" />
                 <span className="flex-1"><span className="font-medium text-[hsl(var(--fg-primary))]">{agent}</span><span className="text-[hsl(var(--fg-secondary))]"> is speaking…</span></span>
-                <button type="button" onClick={voice.stop} className="dense shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
+                <button type="button" onClick={() => { voice.stop(); stopAllSpeech(); }} className="dense shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
                   Stop talking <kbd className="font-mono text-[10px]">Esc</kbd>
                 </button>
               </div>
@@ -1864,22 +1864,15 @@ function StepRow({ step, onLink }: { step: ChatStep; onLink: (u: string) => void
 
 const APPROVAL_LABEL: Record<string, string> = { once: "Allow once", session: "Allow for this chat", always: "Always allow", deny: "Deny" };
 
-/** Get your attention when a command needs a yes: notification if the tab is hidden, plus a soft chime. */
+/** Get your attention when a command needs a yes: notification if the tab is hidden, plus a soft chime that waits for Celeste to finish talking. */
 function approvalAlert(a: Approval, agent: string) {
   try {
     if (document.hidden && "Notification" in window && Notification.permission === "granted") {
-      new Notification(`${agent} needs your OK`, { body: a.description || a.command?.slice(0, 140) || "A command is waiting for approval.", tag: `approval-${a.request_id ?? ""}` });
+      // While she's talking, no system sound on top of her: the queued chime follows when she's done.
+      new Notification(`${agent} needs your OK`, { body: a.description || a.command?.slice(0, 140) || "A command is waiting for approval.", tag: `approval-${a.request_id ?? ""}`, silent: speechBusy() });
     }
   } catch { /* not supported */ }
-  try {
-    const ctx = new AudioContext();
-    const o = ctx.createOscillator();
-    const g = ctx.createGain();
-    o.frequency.value = 880; g.gain.value = 0.05;
-    o.connect(g).connect(ctx.destination);
-    o.start(); o.stop(ctx.currentTime + 0.18);
-    o.onended = () => void ctx.close();
-  } catch { /* no audio */ }
+  playChime(`chime:approval:${a.request_id ?? Date.now()}`);
 }
 
 /** A command waiting for your answer. Hermes refuses it on its own when the countdown runs out. */

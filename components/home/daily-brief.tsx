@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Bot, CalendarDays, Loader2, Mail, RefreshCw, Square, Target, Volume2 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { useVoice } from "@/components/voice/use-voice";
+import { stopAllSpeech } from "@/components/voice/speech";
 
 type Event = { summary: string; start: string; end: string; all_day: boolean; time: string; location: string; link: string };
 type Mail = { id: string; from: string; subject: string; snippet: string; date: string };
@@ -80,7 +81,7 @@ export function DailyBrief({ token }: { token: string }) {
         </div>
         <div className="flex shrink-0 gap-2">
           {brief && (
-            <button onClick={() => (voice.speaking ? voice.stop() : void voice.speak(brief.headline))}
+            <button onClick={() => (voice.speaking ? (voice.stop(), stopAllSpeech()) : void voice.speak(brief.headline))}
               className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[hsl(var(--border-default))] px-3 text-xs hover:border-[hsl(var(--border-strong))]">
               {voice.speaking ? <Square className="h-3 w-3" /> : <Volume2 className="h-3.5 w-3.5" />} {voice.speaking ? "Stop" : "Read aloud"}
             </button>

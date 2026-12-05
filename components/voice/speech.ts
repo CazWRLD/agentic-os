@@ -16,9 +16,11 @@ import { useSyncExternalStore } from "react";
  * - Speech with a key (a message id, a run id) is said once, ever: the key is
  *   reserved in localStorage under a Web Lock, so re-renders, reconnects, extra
  *   listeners and a second window can't say it twice.
- * - Notices (thread reports, "heads up" lines) never talk over anyone: they wait
- *   until nothing is speaking and nobody is talking, and are dropped if that takes
- *   too long or the user barges in.
+ * - Notices (thread reports, "heads up" lines, the approval chime) never talk over
+ *   anyone: they queue, in order, until nothing is speaking in any window and
+ *   nobody is talking, however long that takes. One that a reply cuts off goes
+ *   back to the front of the queue. Only the user clears the queue: barge-in, a
+ *   Stop button, or Esc (stopAllSpeech).
  * - bargeIn(): the user started talking. Everything stops at once, everywhere.
  *
  * State lives on globalThis so a hot reload re-uses the same element and channel
@@ -37,23 +39,39 @@ export interface Claim {
 }
 
 type Owner = { n: number; kind: Kind; onCut?: () => void };
-type Notice = { key: string; render: () => Promise<string | null>; at: number };
+type Notice = {
+  key: string;
+  /** Renders the clip; absent for a chime. */
+  render?: () => Promise<string | null>;
+  at: number;
+  /** Reserved (said-once) by this window: it is ours to say, even after a cut-off. */
+  mine?: boolean;
+  url?: string;
+  fails?: number;
+};
 type Msg =
   | { t: "cut"; win: string }
   | { t: "barge"; win: string }
+  | { t: "stop"; win: string }
   | { t: "state"; win: string; busy: boolean; hearing: boolean }
-  | { t: "said"; win: string; key: string };
+  | { t: "said"; win: string; key: string }
+  | { t: "ask"; win: string };
 
 const CHANNEL = "aos-speech";
 const SAID_KEY = "aos.speech.said";
 const SAID_TTL_MS = 12 * 60 * 60_000;
 const SAID_MAX = 400;
-/** Another window that stops reporting is treated as quiet after this. */
-const REMOTE_TTL_MS = 12_000;
+/**
+ * Another window that stops reporting is treated as quiet after this. Long, because a minimized
+ * window's heartbeat timer can be throttled to once a minute; a closing window says so (pagehide).
+ */
+const REMOTE_TTL_MS = 75_000;
 const BEAT_MS = 4_000;
-/** A notice that can't get a word in for this long is skipped (its card is still on screen). */
-const NOTICE_WAIT_MS = 90_000;
 const NOTICE_GAP_MS = 500;
+/** How long a window that just joined waits for the others to say whether they are talking. */
+const SETTLE_MS = 600;
+/** A notice whose clip can't be rendered (voice offline) is retried this often, then left to its card on screen. */
+const NOTICE_TRIES = 3;
 
 type State = {
   win: string;
@@ -68,10 +86,14 @@ type State = {
   remote: Map<string, { until: number; busy: boolean; hearing: boolean }>;
   said: Set<string>;
   notices: Notice[];
+  /** Bumped whenever the user clears the queue (stop, barge-in), so a cut-off notice isn't re-queued. */
+  flush: number;
   draining: boolean;
   listeners: Set<() => void>;
   busy: boolean;
   beat: ReturnType<typeof setInterval> | null;
+  /** Other windows' answers to "ask" arrive by then; notices wait for it (a fresh window knows nothing yet). */
+  settled: number;
 };
 
 function state(): State {
@@ -80,7 +102,7 @@ function state(): State {
     g.__aosSpeech = {
       win: Math.random().toString(36).slice(2, 10),
       audio: null, chan: null, owner: null, seq: 0, clip: 0, finish: null, playing: false, hearing: false,
-      remote: new Map(), said: new Set(), notices: [], draining: false, listeners: new Set(), busy: false, beat: null,
+      remote: new Map(), said: new Set(), notices: [], flush: 0, draining: false, listeners: new Set(), busy: false, beat: null, settled: 0,
     };
     connect(g.__aosSpeech);
   }
@@ -95,14 +117,18 @@ function connect(s: State) {
       const m = e.data;
       if (!m || m.win === s.win) return;
       if (m.t === "cut") halt(s, true);
-      else if (m.t === "barge") { s.notices.length = 0; halt(s, true); }
+      else if (m.t === "barge" || m.t === "stop") { clearNotices(s); halt(s, true); }
       else if (m.t === "said") s.said.add(m.key);
+      else if (m.t === "ask") { if (s.owner || s.hearing) post(s, { t: "state", busy: !!s.owner, hearing: s.hearing }); }
       else if (m.t === "state") {
         if (m.busy || m.hearing) s.remote.set(m.win, { until: Date.now() + REMOTE_TTL_MS, busy: m.busy, hearing: m.hearing });
         else s.remote.delete(m.win);
         notify(s);
       }
     };
+    // A window that just joined (the first notice here) asks who is talking before it says anything.
+    s.settled = Date.now() + SETTLE_MS;
+    post(s, { t: "ask" });
   } catch { /* no BroadcastChannel: one window still gets one voice */ }
   window.addEventListener("pagehide", () => { halt(s, false); post(s, { t: "state", busy: false, hearing: false }); });
 }
@@ -239,15 +265,36 @@ export function speechBusy(): boolean {
 
 /**
  * Say a short notice (a thread report, a "heads up") without talking over
- * anyone: it waits until nothing is speaking and the user isn't talking, is said
- * once across all windows, and is dropped if it can't get a word in.
+ * anyone: it waits in the queue until nothing is speaking in any window and the
+ * user isn't talking, then plays, once across all windows. Never dropped for
+ * waiting; only the user clears it (barge-in, stop).
  */
 export function speakNotice(key: string, render: () => Promise<string | null>) {
+  enqueueNotice({ key, render, at: Date.now() });
+}
+
+/**
+ * A short alert chime (a command waiting for approval), on the same queue as
+ * notices: never over Celeste's voice, played as soon as she finishes.
+ */
+export function playChime(key: string) {
+  enqueueNotice({ key, at: Date.now() });
+}
+
+function enqueueNotice(n: Notice) {
   const s = state();
-  if (s.said.has(key) || s.notices.some((n) => n.key === key)) return;
-  s.notices.push({ key, render, at: Date.now() });
+  if (s.said.has(n.key) || s.notices.some((x) => x.key === n.key)) return;
+  s.notices.push(n);
   void drain(s);
 }
+
+/** The user wants quiet: forget every waiting notice. */
+function clearNotices(s: State) {
+  s.flush++;
+  for (const n of s.notices.splice(0)) if (n.url) URL.revokeObjectURL(n.url);
+}
+
+const quiet = (s: State) => Date.now() >= s.settled && !s.owner && !s.hearing && !remoteBusy(s, true);
 
 async function drain(s: State) {
   if (s.draining) return;
@@ -255,17 +302,32 @@ async function drain(s: State) {
   try {
     while (s.notices.length) {
       const n = s.notices[0];
-      if (Date.now() - n.at > NOTICE_WAIT_MS) { s.notices.shift(); continue; }
-      if (s.owner || s.hearing || remoteBusy(s, true)) { await sleep(400); continue; }
+      if (!quiet(s)) { await sleep(400); continue; }
+      const gen = s.flush;
+      if (!n.mine) {
+        if (!(await reserve(s, n.key))) { if (s.notices[0] === n) s.notices.shift(); continue; } // another window has it
+        n.mine = true;
+      }
+      if (n.render && !n.url) {
+        const url = await n.render().catch(() => null);
+        if (gen !== s.flush || s.notices[0] !== n) { if (url) URL.revokeObjectURL(url); continue; } // the user cleared it
+        if (!url) {
+          n.fails = (n.fails ?? 0) + 1;
+          if (n.fails >= NOTICE_TRIES) s.notices.shift(); // no voice to say it with; its card stays on screen
+          else await sleep(3000);
+          continue;
+        }
+        n.url = url;
+      }
+      // Something started while the clip rendered: keep the notice queued and wait for it to finish.
+      if (!quiet(s) || gen !== s.flush || s.notices[0] !== n) continue;
       s.notices.shift();
-      if (!(await reserve(s, n.key))) continue; // another window has it
-      const url = await n.render().catch(() => null);
-      // A reply may have started while the clip rendered: then the notice is skipped, not played over it.
-      if (!url || s.owner || s.hearing || remoteBusy(s, true)) { if (url) URL.revokeObjectURL(url); continue; }
       const c = take(s, "notice");
-      await c.play(url);
+      if (n.url) await c.play(n.url); else await chime();
+      const cut = !c.active();
       c.release();
-      URL.revokeObjectURL(url);
+      if (cut && gen === s.flush) { s.notices.unshift(n); continue; } // a reply cut in: say it after her
+      if (n.url) URL.revokeObjectURL(n.url);
       await sleep(NOTICE_GAP_MS);
     }
   } finally {
@@ -273,17 +335,34 @@ async function drain(s: State) {
   }
 }
 
-/** Stop all speech in every window (the user pressed stop / Esc). */
+/** The approval chime: 0.18 s, 880 Hz, quiet. Resolves when it's over. */
+function chime(): Promise<void> {
+  return new Promise((done) => {
+    try {
+      const ctx = new AudioContext();
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.frequency.value = 880; g.gain.value = 0.05;
+      o.connect(g).connect(ctx.destination);
+      o.start(); o.stop(ctx.currentTime + 0.18);
+      o.onended = () => { void ctx.close(); done(); };
+      setTimeout(done, 1000); // a suspended context never ends
+    } catch { done(); }
+  });
+}
+
+/** Stop all speech in every window and drop waiting notices (the user pressed stop / Esc). */
 export function stopAllSpeech() {
   const s = state();
+  clearNotices(s);
   halt(s, true);
-  post(s, { t: "cut" });
+  post(s, { t: "stop" });
 }
 
 /** The user started talking (mic, push-to-talk, wake word): stop speaking now, everywhere, and drop pending notices. */
 export function bargeIn() {
   const s = state();
-  s.notices.length = 0;
+  clearNotices(s);
   halt(s, true);
   post(s, { t: "barge" });
 }

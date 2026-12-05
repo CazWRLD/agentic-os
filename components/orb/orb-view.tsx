@@ -6,7 +6,7 @@ import { Ring, modelLabel, themeForModel } from "@/components/orb/ring";
 import { BrainSwitcher } from "@/components/brain-switcher";
 import { makeRecognizer, type Rec } from "@/components/voice/voice-dock";
 import { useVoice } from "@/components/voice/use-voice";
-import { bargeIn, setHearing } from "@/components/voice/speech";
+import { bargeIn, setHearing, stopAllSpeech } from "@/components/voice/speech";
 import { BRAIN_THEMES, loadBrainPrefs } from "@/lib/brain-prefs";
 import { getCurrentChat, setCurrentChat } from "@/lib/current-chat";
 import { runKey, useRuns } from "@/lib/run-watch";
@@ -375,7 +375,7 @@ export function OrbView({ token, agent, model, nonce }: { token: string; agent: 
                       Continue in Chat
                     </button>
                   )}
-                  <button type="button" onClick={() => (voice.speaking ? voice.stop() : void voice.speak(reply))} className="text-[11px] text-white/40 underline-offset-2 hover:text-white/75 hover:underline">
+                  <button type="button" onClick={() => (voice.speaking ? (voice.stop(), stopAllSpeech()) : void voice.speak(reply))} className="text-[11px] text-white/40 underline-offset-2 hover:text-white/75 hover:underline">
                     {voice.speaking ? "Stop reading" : "Read it aloud"}
                   </button>
                 </div>

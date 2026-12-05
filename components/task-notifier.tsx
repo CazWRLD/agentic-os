@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { AlertCircle, CheckCircle2, Layers, Loader2, X } from "lucide-react";
 import { isWatched, markSeen, runKey, useRuns, type RunSummary } from "@/lib/run-watch";
-import { renderVoice, speakNotice } from "@/components/voice/speech";
+import { renderVoice, speakNotice, speechBusy } from "@/components/voice/speech";
 
 type Toast = { key: string; run: RunSummary };
 
@@ -42,7 +42,8 @@ export function TaskNotifier({ token, agent }: { token: string; agent: string })
     const title = r.asks ? `${agent} needs you: ${r.title}` : ok ? `${agent} finished: ${r.title}` : `${agent} couldn't finish: ${r.title}`;
     try {
       if (document.visibilityState !== "visible" && "Notification" in window && Notification.permission === "granted") {
-        const n = new Notification(title, { body: (ok ? r.preview : r.error) ?? "", tag: key });
+        // No system sound over Celeste while she talks; the spoken heads-up waits its turn in the queue.
+        const n = new Notification(title, { body: (ok ? r.preview : r.error) ?? "", tag: key, silent: speechBusy() });
         n.onclick = () => { window.focus(); open(r); n.close(); };
       }
     } catch { /* notifications not supported */ }
