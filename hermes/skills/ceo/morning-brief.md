@@ -43,17 +43,18 @@ python "{{AGENTIC_OS_DIR}}/scripts/daily_brief.py"
 3. **Focus requests.** "What's on my calendar?" → the Today line. "Any email I need to deal with?" → the Email line. "What happened overnight?" → sessions and memory sync.
 4. **If Google isn't connected,** the brief says so. Offer to connect it (Hermes' `google-workspace` skill, Gmail and Calendar only via `scripts/google_connect.py`).
 5. **Follow-ups are separate requests:** reading an email in full, drafting a reply, moving a meeting. Use `google-workspace` for those and confirm before sending or changing anything.
+6. **The hard thing.** The headline ends with the daily discipline check-in from `scripts/hard_thing.py` (`H` = `python "{{AGENTIC_OS_DIR}}/scripts/hard_thing.py"`). When it asks about yesterday, wait for the answer and log it: yes → `H done --yesterday`, no → `H miss --yesterday`, "it was a rest day" → `H rest --yesterday`. "I did the hard thing" later in the day → `H done`. "My hard thing is X" → `H set "X"` (add `--quit` for something to stay off). "Stop asking about it" → `H off`. Say the one line `H` prints back; nothing else. State is local only: `~/.hermes/agentic-os/hard-thing.json`.
 
 ## Rules
 
-- Read-only. The brief never sends, archives or changes anything.
+- Read-only. The brief never sends, archives or changes anything. The only thing it writes is the hard-thing log, and only when the user answers.
 - "Needs you" is unread mail in the primary inbox from the last two days. Don't read out promotions or newsletters.
 - Keep spoken briefs under 20 seconds.
 
 ## Output format
 
 ```
-Good morning. 3 events today; next is Investor call at 10 AM. 2 unread in your primary inbox; latest from Sarah Kim: Contract redlines. Codex finished Preview dark mode.
+Good morning. 3 events today; next is Investor call at 10 AM. 2 unread in your primary inbox; latest from Sarah Kim: Contract redlines. Codex finished Preview dark mode. Yesterday's hard thing was two hours of deep work before noon. Did you do it? Say yes and that's 6 days straight.
 ```
 
 ## Example output (truncated)

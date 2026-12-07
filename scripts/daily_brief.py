@@ -11,6 +11,8 @@ through Hermes' google-workspace skill (scripts/google_api.py) with the assistan
   python daily_brief.py --cached     print the last saved brief without rebuilding
   python daily_brief.py --quiet      build and save only (for the scheduled job)
 
+The headline ends with the daily hard-thing check-in when one is set (scripts/hard_thing.py).
+
 The Hermes profile is the Console's (hermes_profile in ~/.hermes/agentic-os/config.json), else HERMES_HOME.
 """
 from __future__ import annotations
@@ -167,13 +169,23 @@ def priorities() -> dict:
     return {"profile": True, "items": items[:5]}
 
 
+def hard_thing(now: dt.datetime) -> dict:
+    """The daily discipline check-in (scripts/hard_thing.py). Local state only; never breaks the brief."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import hard_thing as ht
+        return ht.summary(ht.load(), now.date())
+    except Exception as e:  # noqa: BLE001 - a bad state file must not take the brief down
+        return {"active": False, "line": "", "error": str(e)[:200]}
+
+
 # -- headline -------------------------------------------------------------------------------
 
 def plural(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
-def headline(now: dt.datetime, cal: dict, mail: dict, night: dict, name: str) -> str:
+def headline(now: dt.datetime, cal: dict, mail: dict, night: dict, name: str, grit: dict | None = None) -> str:
     part = "morning" if now.hour < 12 else "afternoon" if now.hour < 18 else "evening"
     bits = [f"Good {part}{', ' + name if name else ''}."]
     if cal["ok"]:
@@ -197,15 +209,17 @@ def headline(now: dt.datetime, cal: dict, mail: dict, night: dict, name: str) ->
     done = [s for s in night["sessions"] if s["status"] == "done"]
     if done:
         bits.append(f"{done[0]['agent']} finished {done[0]['title']}" + (f" and {len(done) - 1} more" if len(done) > 1 else "") + ".")
+    if grit and grit.get("line"):
+        bits.append(grit["line"])
     return " ".join(bits)
 
 
 def build() -> dict:
     now = dt.datetime.now().astimezone()
     name = (cfg().get("user_name") or "").split(" ")[0]
-    cal, mail, night, pri = calendar(now), email(), overnight(now), priorities()
+    cal, mail, night, pri, grit = calendar(now), email(), overnight(now), priorities(), hard_thing(now)
     brief = {"generated": now.isoformat(timespec="seconds"), "date": now.date().isoformat(), "calendar": cal, "email": mail,
-             "overnight": night, "priorities": pri, "headline": headline(now, cal, mail, night, name)}
+             "overnight": night, "priorities": pri, "hard_thing": grit, "headline": headline(now, cal, mail, night, name, grit)}
     AOS.mkdir(parents=True, exist_ok=True)
     tmp = OUT.with_suffix(".tmp")
     tmp.write_text(json.dumps(brief, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -228,6 +242,17 @@ def as_text(b: dict) -> str:
     return "\n".join(lines)
 
 
+def refresh_hard_thing(b: dict) -> dict:
+    """A cached brief still says today's check-in as it stands now (logging it done shouldn't need a rebuild)."""
+    old, new = (b.get("hard_thing") or {}).get("line") or "", hard_thing(dt.datetime.now().astimezone())
+    head = b.get("headline", "")
+    if old and old in head:
+        head = head.replace(old, new.get("line", "")).rstrip()
+    elif new.get("line"):
+        head = f"{head} {new['line']}".strip()
+    return {**b, "hard_thing": new, "headline": head}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--text", action="store_true")
@@ -240,6 +265,7 @@ def main() -> int:
         except (OSError, ValueError):
             print("No brief yet.", file=sys.stderr)
             return 1
+        b = refresh_hard_thing(b)
     else:
         b = build()
     if a.quiet:
