@@ -21,7 +21,7 @@ export function HabitsTile({ token }: { token: string }) {
       ) : (
         <>
           <p className="mb-3 text-sm">{closed} of {live.length} closed today{data.perfect_today ? ". Perfect day." : "."}</p>
-          <ul className="space-y-1.5">
+          <ul className="dense space-y-1.5">
             {live.slice(0, 6).map((h) => {
               const done = h.today.status === "done";
               const quick = h.unit === "check" && h.kind === "build";

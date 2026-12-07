@@ -195,7 +195,7 @@ function HabitRow({ h, date, post, busy, timers, setTimers }: {
   } else if (h.unit === "check") {
     control = (
       <button disabled={busy} onClick={() => log(done ? "undo" : "done")} aria-label={done ? "Undo" : "Done"}
-        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 transition-colors"
+        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 transition-colors"
         style={{ borderColor: h.color, background: done ? h.color : "transparent" }}>
         {done && <Check className="h-5 w-5 text-black" />}
       </button>
