@@ -144,7 +144,7 @@ EOF
 
 ## Settings
 
-Brain view, autocorrect and search engine choices apply live from the browser's localStorage. Save settings on the Settings page writes them to `~/.hermes/agentic-os/ui-settings.json` (`lib/saved-settings.ts`, `/api/settings`), and every page load puts that file back in use (`components/settings/saved-settings.tsx`). A new setting on that page goes in `SavedSettings` (`lib/settings-sync.ts`) and `cleanSettings`, or Save won't keep it.
+Console settings apply live from the browser's localStorage, and are also kept on disk in `~/.hermes/agentic-os/ui-settings.json` (`lib/ui-settings.ts`, `/api/ui-settings`), so another browser profile, cleared site data or another port doesn't reset them. `components/settings-sync.tsx` loads the saved copy into each window when it opens and saves any change to a listed key a moment later; Save settings on the Settings page saves now. A new setting must have its localStorage key in `SYNCED_KEYS` (`lib/ui-settings.ts`) or it won't be kept.
 
 ## Desktop app (Windows)
 

@@ -9,8 +9,7 @@ import { SpeakButton } from "@/components/voice/speak-button";
 import { BrainViewSettings } from "@/components/settings/brain-view-settings";
 import { CelesteCard } from "@/components/settings/celeste-card";
 import { AutocorrectSettings } from "@/components/settings/autocorrect-settings";
-import { SaveSettingsBar } from "@/components/settings/saved-settings";
-import { readSavedSettings } from "@/lib/saved-settings";
+import { SaveSettingsButton } from "@/components/settings/save-settings-button";
 import { SearchEngineSettings } from "@/components/settings/search-engine-settings";
 
 export const dynamic = "force-dynamic";
@@ -23,14 +22,16 @@ export default async function SettingsPage() {
 
   return (
     <div className="container mx-auto max-w-4xl px-4 py-6">
-      <header className="mb-6">
-        <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
-        <p className="text-sm text-muted-foreground">
-          Brain view, autocorrect and browser search options, plus the Console&apos;s runtime configuration.
-        </p>
+      <header className="sticky top-0 z-10 -mx-4 mb-6 flex flex-wrap items-end justify-between gap-3 bg-[hsl(var(--bg-page)/0.9)] px-4 py-2 backdrop-blur">
+        <div className="min-w-[16rem] flex-1">
+          <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
+          <p className="text-sm text-muted-foreground">
+            Brain view, autocorrect and browser search options, plus the Console&apos;s runtime configuration.
+            Saved on this computer, so they stay put after restarts and updates.
+          </p>
+        </div>
+        <SaveSettingsButton />
       </header>
-
-      <SaveSettingsBar token={getOrCreateToken()} initial={readSavedSettings()} />
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <CelesteCard token={getOrCreateToken()} agent={cfg.agent_name || "Celeste"} />
