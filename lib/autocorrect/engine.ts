@@ -242,6 +242,32 @@ export function check(word: string, dict: Dict, ctx: CheckContext): Verdict {
   return null;
 }
 
+/**
+ * Up to `n` likely spellings for a word the dictionary doesn't know, best
+ * first, in the word's own case. Used by the underline card, which shows
+ * options rather than fixing on its own.
+ */
+export function suggestFor(word: string, dict: Dict, n = 3, agentName?: string): string[] {
+  const lower = word.toLowerCase();
+  const out: string[] = [];
+  const mapped = TYPO_MAP[lower];
+  if (mapped) out.push(matchCase(word, mapped));
+  const agent = agentName?.trim();
+  if (agent && /^[A-Za-z]+$/.test(agent) && lower.length >= 4 && distance(lower, agent.toLowerCase()) <= 1) out.push(agent);
+  if (WORD_RE.test(word) && !lower.includes("'")) {
+    const known = (s: string) => dict.rank.has(s);
+    let ranked = best(edits1(lower, known), dict);
+    if (ranked.length < n && lower.length >= 5) {
+      const two: Cand[] = [];
+      for (const c of edits1Raw(lower)) for (const d of edits1(c, known)) two.push({ word: d.word, bonus: d.bonus - 1 });
+      const more = best(two, dict).filter((r) => r.rank <= 30000);
+      ranked = [...ranked, ...more.filter((m) => !ranked.some((r) => r.word === m.word))];
+    }
+    for (const r of ranked) if (r.rank <= 60000) out.push(matchCase(word, r.word));
+  }
+  return [...new Set(out)].filter((s) => s.toLowerCase() !== lower).slice(0, n);
+}
+
 /** All strings one edit away (no dictionary filter), for the two-edit search. */
 function edits1Raw(w: string): string[] {
   const out = new Set<string>();

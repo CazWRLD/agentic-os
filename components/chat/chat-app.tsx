@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Archive, ArchiveRestore, ArrowDown, ArrowUp, AudioLines, CalendarCheck, Camera, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleDashed, CircleSlash, Clock3, Eye, Film, Forward, Globe, ImagePlus, Inbox, Loader2, Mic, Orbit, ListChecks, MessageSquarePlus, PanelLeftOpen, Pencil,
-  PanelRightClose, PanelRightOpen, Plus, Search, Sparkles, Square, Volume2, VolumeX, Wrench, X, GraduationCap, BookOpen, Layers, ShieldAlert,
+  Archive, ArchiveRestore, ArrowDown, ArrowUp, AudioLines, CalendarCheck, Camera, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleDashed, CircleSlash, Clock3, Copy, Eye, Film, Forward, Globe, ImagePlus, Inbox, Loader2, Mic, Orbit, ListChecks, MessageSquarePlus, PanelLeftOpen, Pencil,
+  PanelRightClose, PanelRightOpen, Plus, RotateCcw, Search, Sparkles, Square, Volume2, VolumeX, Wrench, X, GraduationCap, BookOpen, Layers, ShieldAlert,
 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useLearning, hostOf } from "./use-learning";
@@ -27,6 +27,7 @@ import { bargeIn, playChime, setHearing, speechBusy, stopAllSpeech, useSpeechBus
 import type { ChatPart, ChatStep, ChatSummary, ChatThread, ChatTurn } from "@/lib/chats";
 import { getCurrentChat, setCurrentChat } from "@/lib/current-chat";
 import { editMessage, showVersion, versionOf } from "@/lib/chat-versions";
+import { WritingAssist, type WritingAssistHandle } from "@/components/autocorrect/writing-assist";
 
 /**
  * The Chat page: a window onto Hermes.
@@ -172,6 +173,8 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   const scroller = useRef<HTMLDivElement | null>(null);
   const stick = useRef(true);
   const box = useRef<HTMLTextAreaElement | null>(null);
+  /** The composer's writing check (underlines, dictation cleanup). */
+  const assist = useRef<WritingAssistHandle | null>(null);
   const rec = useRef<Rec | null>(null);
   const split = useRef<HTMLDivElement | null>(null);
 
@@ -419,6 +422,12 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     finally { setBrainBusy(false); }
   }, [auth, threadId, onMain, brainBusy, globalBrain]);
 
+  /** The last few lines of the chat, so the dictation cleanup knows the names and words in play. */
+  const assistContext = useCallback(() => turnsRef.current.slice(-6).flatMap((t) => {
+    const text = t.role === "user" ? splitSent(t.content).typed : replyOf(t);
+    return text.trim() ? [`${t.role === "user" ? "User" : agent}: ${text.replace(/\s+/g, " ").slice(0, 600)}`] : [];
+  }), [agent]);
+
   const send = useCallback(async (raw: string) => {
     const typed = raw.trim();
     const files = attRef.current;
@@ -497,12 +506,13 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
    * and the reply starts fresh. What was there before stays as an earlier
    * version of the message (the < 1/2 > arrows on it).
    */
-  const editSent = useCallback(async (index: number, typed: string) => {
+  const editSent = useCallback(async (index: number, typed: string, regenerate = false) => {
     const id = viewThread.current;
     const old = turnsRef.current[index];
     if (running || abort.current || !id || !old || old.role !== "user") return;
-    const text = rejoinSent(typed, old.content);
-    if (!typed.trim() || text === old.content) return;
+    // Regenerate: the same message again, so the reply starts fresh and the old one stays as version 1.
+    const text = regenerate ? old.content : rejoinSent(typed, old.content);
+    if (!regenerate && (!typed.trim() || text === old.content)) return;
     const edited = editMessage(turnsRef.current, index, text);
     if (!edited) return;
     setError(null);
@@ -528,6 +538,16 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     if (viewThread.current === id && !abort.current) await reloadTurns(id);
     if (failed) setError(failed);
   }, [auth, running, beginVoice, reloadTurns]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Ask again: the reply at `at` is answered fresh from the message before it (Claude's Retry). */
+  const regenerate = useCallback((at: number) => {
+    const ts = turnsRef.current;
+    let u = at - 1;
+    while (u >= 0 && ts[u].role !== "user") u--;
+    const m = ts[u];
+    if (u < 0 || !m || m.role !== "user") return;
+    void editSent(u, splitSent(m.content).typed, true);
+  }, [editSent]);
 
   /** Show another version of an edited message, with the replies that version had. */
   const switching = useRef(false);
@@ -983,16 +1003,22 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     rec.current = r;
     const base = input ? `${input.replace(/\s+$/, "")} ` : "";
     let finalText = "";
+    let heardAny = false;
     r.onresult = (e) => {
       let interim = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const res = e.results[i];
         if (res.isFinal) finalText += res[0].transcript; else interim += res[0].transcript;
       }
+      heardAny = true;
       setInput(base + (finalText + interim).trim());
     };
     r.onerror = (e) => { if (e.error !== "no-speech" && e.error !== "aborted") setError(`mic: ${e.error}`); };
-    r.onend = () => { rec.current = null; setListening(false); setHearing(false); box.current?.focus(); };
+    r.onend = () => {
+      rec.current = null; setListening(false); setHearing(false); box.current?.focus();
+      // Speech recognition mishears ("word on" for "work on"): a cleanup pass, shown as a diff to keep or revert.
+      if (heardAny) setTimeout(() => assist.current?.reviewDictation(base), 80);
+    };
     // The user is about to talk: Celeste stops speaking now, in every window (barge-in).
     bargeIn();
     setHearing(true);
@@ -1172,6 +1198,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
                       onEdit={threadId ? (t) => void editSent(g.at, t) : undefined}
                       version={g.turn.versions?.length ? { ...versionOf(g.turn), pick: (to) => void pickVersion(g.at, to) } : undefined} />
                   : <AssistantBlock key={g.at} turn={g.turn} live={running && g.at === turns.length - 1} agent={agent} onLink={openLink} onSpeak={voice.readAloud}
+                      onRetry={threadId && !running && !g.turn.from && g.at === turns.length - 1 && turns.slice(0, g.at).some((x) => x.role === "user") ? () => regenerate(g.at) : undefined}
                       answered={(turns.slice(g.at + 1).find((x) => x.role === "user") as Extract<Turn, { role: "user" }> | undefined)?.content}
                       onForward={(t) => setForwarding({ text: replyOf(t), from: threadId ?? undefined, label: "this reply" })}
                       onSave={learning.on ? (text) => learning.save(`Notes: ${noteTitle}`, text) : undefined} />,
@@ -1316,6 +1343,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
                 autoFocus
                 placeholder={listening ? "Listening…" : running ? `${agent} is working. Anything you send now goes next.` : onMain ? `Message ${agent}. Real work becomes its own thread.` : threadId ? "Reply in this thread" : `Start a thread with ${agent}`}
                 aria-label={`Message ${agent}`}
+                data-writing-check=""
                 className="max-h-60 min-h-[36px] flex-1 resize-none bg-transparent px-2 py-2 text-sm outline-none placeholder:text-[hsl(var(--fg-dim))]"
               />
               <button type="button" onClick={dictate} title={listening ? "Stop dictation" : "Dictate"} aria-label={listening ? "Stop dictation" : "Dictate"} aria-pressed={listening}
@@ -1334,6 +1362,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
                 </button>
               )}
               </div>
+              <WritingAssist ref={assist} box={box} value={input} agent={agent} auth={auth} context={assistContext} />
             </div>
             <p className="mx-auto mt-1.5 max-w-3xl px-1 text-[10px] text-[hsl(var(--fg-dim))]">
               Enter to send{running ? " (it goes next)" : ""} · <span className="font-mono">/thread</span> starts work on its own · <span className="font-mono">/</span> picks a skill · paste or drop a photo · Esc stops a turn
@@ -1665,6 +1694,7 @@ export function UserBubble({ text, token, onLink, onEdit, busy, version }: {
                 className="dense rounded p-0.5 hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))] disabled:opacity-30"><ChevronRight className="h-3.5 w-3.5" /></button>
             </span>
           )}
+          <span className="opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100"><CopyButton text={splitSent(text).typed} compact /></span>
           {onEdit && !busy && (
             <button type="button" onClick={startEdit} title="Edit this message" aria-label="Edit this message"
               className="dense rounded p-1 opacity-0 transition-opacity hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))] focus-visible:opacity-100 group-hover:opacity-100">
@@ -1674,6 +1704,30 @@ export function UserBubble({ text, token, onLink, onEdit, busy, version }: {
         </div>
       )}
     </div>
+  );
+}
+
+/** Copy a message's text, with a moment of "Copied". */
+function CopyButton({ text, compact }: { text: string; compact?: boolean }) {
+  const [done, setDone] = useState(false);
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(text); }
+    catch {
+      // Clipboard API refused (no focus, old WebView): the textarea trick still works.
+      const t = document.createElement("textarea");
+      t.value = text; t.style.position = "fixed"; t.style.opacity = "0";
+      document.body.appendChild(t); t.select();
+      try { document.execCommand("copy"); } finally { t.remove(); }
+    }
+    setDone(true);
+    setTimeout(() => setDone(false), 1500);
+  };
+  return (
+    <button type="button" onClick={() => void copy()} title={done ? "Copied" : "Copy"} aria-label={done ? "Copied" : "Copy"} data-slot="copy"
+      className={`dense flex w-fit items-center gap-1 rounded-md ${compact ? "p-1" : "px-1.5 py-0.5"} text-[11px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]`}>
+      {done ? <Check className="h-3 w-3 text-[hsl(var(--accent-base))]" /> : <Copy className="h-3 w-3" />}
+      {!compact && (done ? "Copied" : "Copy")}
+    </button>
   );
 }
 
@@ -1724,8 +1778,10 @@ function SentMessage({ text, token, onLink }: { text: string; token: string; onL
   );
 }
 
-export function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave, onForward, answered }: {
+export function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave, onForward, onRetry, answered }: {
   turn: AssistantTurn; live: boolean; agent: string; onLink: (u: string) => void; onSpeak?: (text: string) => void;
+  /** Ask again: a fresh reply to the same message (the old one stays as an earlier version). */
+  onRetry?: () => void;
   /** What you said next, so a decision card in this reply shows how you answered. */
   answered?: string;
   /** Send this reply on: to a new thread, a project, or another thread. */
@@ -1771,21 +1827,29 @@ export function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave, onF
         </p>
       )}
       {streaming && lastIsText && <span aria-hidden className="h-3 w-1.5 animate-pulse bg-[hsl(var(--accent-base))]" />}
-      {!streaming && lastIsText && (onSpeak || onSave || onForward) && (
-        <div className="flex items-center gap-1">
-          {onSpeak && (
+      {!streaming && (lastIsText || onRetry) && (
+        <div className="flex items-center gap-1" data-slot="reply-actions">
+          {lastIsText && <CopyButton text={replyOf(turn)} />}
+          {onRetry && (
+            <button type="button" onClick={onRetry} title="Ask again for a fresh reply. This one stays: flip back with the arrows on your message."
+              data-slot="reply-retry"
+              className="dense flex w-fit items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
+              <RotateCcw className="h-3 w-3" /> {turn.status === "error" || turn.status === "stopped" || cutOff ? "Try again" : "Retry"}
+            </button>
+          )}
+          {onSpeak && lastIsText && (
             <button type="button" onClick={() => onSpeak(turn.parts.flatMap((p) => (p.kind === "text" ? [p.text] : [])).join("\n\n"))}
               className="dense flex w-fit items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
               <Volume2 className="h-3 w-3" /> Read aloud
             </button>
           )}
-          {onForward && (
+          {onForward && lastIsText && (
             <button type="button" onClick={() => onForward(turn)} title="Forward this reply to a new thread, a project, or another thread"
               className="dense flex w-fit items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
               <Forward className="h-3 w-3" /> Forward
             </button>
           )}
-          {onSave && (
+          {onSave && lastIsText && (
             <SaveNoteButton text={turn.parts.flatMap((p) => (p.kind === "text" ? [p.text] : [])).join("\n\n")} title="" onSave={(_, t) => onSave(t)} />
           )}
         </div>

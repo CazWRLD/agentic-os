@@ -17,7 +17,8 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { buildDict, check, inCode, isKnown, pairFix, startsSentence, wordBefore, WORD_RE, type Dict } from "@/lib/autocorrect/engine";
+import { check, inCode, isKnown, pairFix, startsSentence, wordBefore, WORD_RE, type Dict } from "@/lib/autocorrect/engine";
+import { loadDict as fetchDict } from "@/lib/autocorrect/load-dict";
 import { AUTOCORRECT_PREFS_EVENT, learnWord, loadAutocorrectPrefs, noteSent, type AutocorrectPrefs } from "@/lib/autocorrect/prefs";
 
 type Field = HTMLTextAreaElement | HTMLInputElement;
@@ -49,7 +50,7 @@ function eligible(t: EventTarget | null): t is Field {
 }
 
 /** Replace a range the way typing would, so the browser's own undo still works. */
-function replaceRange(el: Field, start: number, end: number, text: string, caret: number) {
+export function replaceRange(el: Field, start: number, end: number, text: string, caret: number) {
   el.focus();
   el.setSelectionRange(start, end);
   let ok = false;
@@ -66,6 +67,8 @@ export function Autocorrect({ agent }: { agent: string }) {
   const [announce, setAnnounce] = useState("");
   const markRef = useRef<Mark | null>(null);
   markRef.current = mark;
+  /** Puts the last fix back (the "Undo" on the note), when that's still possible. */
+  const undoNow = useRef<() => void>(() => {});
 
   useEffect(() => {
     let dict: Dict | null = null;
@@ -86,10 +89,7 @@ export function Autocorrect({ agent }: { agent: string }) {
     const loadDict = () => {
       if (dict || loading) return;
       loading = true;
-      fetch("/autocorrect/words-en.txt")
-        .then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))))
-        .then((t) => { dict = buildDict(t); })
-        .catch(() => { loading = false; });
+      fetchDict().then((d) => { dict = d; }).catch(() => { loading = false; });
     };
 
     const show = (m: Omit<Mark, "id">, ms: number) => {
@@ -107,7 +107,8 @@ export function Autocorrect({ agent }: { agent: string }) {
       const el = ev.target;
       if (!eligible(el)) return;
       const e = ev as InputEvent;
-      undo = null;
+      // Typing on ends the Backspace undo; the note's Undo button keeps working while the fix is still there.
+      if (undo) undo = { ...undo, caret: -1 };
       const m = markRef.current;
       if (m && m.el === el && el.value.slice(m.start, m.end) !== m.text) clearMark();
       if (e.isComposing || prefs.mode === "off" || !dict) return;
@@ -137,7 +138,8 @@ export function Autocorrect({ agent }: { agent: string }) {
       const prevFix = prev ? pairFix(prev.word, word, fixedFrom) : null;
 
       if (prefs.mode === "suggest" || verdict?.kind === "suggest") {
-        if (!verdict) return;
+        // A box with the full writing check (the Chat composer) underlines it there instead.
+        if (!verdict || el.closest("[data-writing-check]")) return;
         show({ el, start: tok.start, end: tok.end, text: tok.word, kind: "suggest", other: verdict.to }, 6000);
         return;
       }
@@ -160,9 +162,25 @@ export function Autocorrect({ agent }: { agent: string }) {
         const from = prevFix && !verdict ? (fixedFrom ?? prev!.word) : tok.word;
         const markStart = prevFix && !verdict ? start : wordStart;
         const markText = prevFix && !verdict ? prevFix : word;
-        show({ el, start: markStart, end: markStart + markText.length, text: markText, kind: "fix", other: from }, 2600);
+        show({ el, start: markStart, end: markStart + markText.length, text: markText, kind: "fix", other: from }, 5000);
         setAnnounce(`Changed ${from} to ${markText}. Backspace puts it back.`);
       });
+    };
+
+    /** Put the last fix back and keep the typed word from now on. */
+    const putBack = (el: Field, u: NonNullable<typeof undo>) => {
+      undo = null;
+      lastFix = null;
+      busy = true;
+      try { replaceRange(el, u.start, u.start + u.to.length, u.from, u.caret + u.from.length - u.to.length); } finally { busy = false; }
+      for (const w of u.words) learnWord(w);
+      clearMark();
+      setAnnounce(`Kept ${u.words.join(" and ")}.`);
+    };
+    undoNow.current = () => {
+      const u = undo;
+      if (u && u.el.isConnected && u.el.value.slice(u.start, u.start + u.to.length) === u.to) putBack(u.el, u);
+      else clearMark();
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -175,14 +193,7 @@ export function Autocorrect({ agent }: { agent: string }) {
       if (isUndo && undo && undo.el === el && el.selectionStart === undo.caret && el.selectionEnd === undo.caret
         && el.value.slice(undo.start, undo.start + undo.to.length) === undo.to) {
         e.preventDefault();
-        const u = undo;
-        undo = null;
-        lastFix = null;
-        busy = true;
-        try { replaceRange(el, u.start, u.start + u.to.length, u.from, u.caret + u.from.length - u.to.length); } finally { busy = false; }
-        for (const w of u.words) learnWord(w);
-        clearMark();
-        setAnnounce(`Kept ${u.words.join(" and ")}.`);
+        putBack(el, undo);
         return;
       }
       if (e.key !== "Tab" || e.shiftKey || e.ctrlKey || e.altKey) return;
@@ -217,8 +228,8 @@ export function Autocorrect({ agent }: { agent: string }) {
     };
 
     const onSelection = () => {
-      // Moving the caret ends the chance to undo with Backspace.
-      if (undo && document.activeElement === undo.el && undo.el.selectionStart !== undo.caret) undo = null;
+      // Moving the caret ends the chance to undo with Backspace (the note's Undo still works while it shows).
+      if (undo && document.activeElement === undo.el && undo.el.selectionStart !== undo.caret) undo = { ...undo, caret: -1 };
     };
 
     document.addEventListener("focusin", onFocusIn, true);
@@ -243,7 +254,7 @@ export function Autocorrect({ agent }: { agent: string }) {
 
   return (
     <>
-      {mark && <Underline mark={mark} />}
+      {mark && <Underline mark={mark} onUndo={() => undoNow.current()} />}
       <span aria-live="polite" className="sr-only">{announce}</span>
     </>
   );
@@ -259,7 +270,7 @@ const MIRROR_PROPS = [
  * A see-through copy of the text box laid over it, with only the changed word
  * drawn: an underline, plus a small note above it.
  */
-function Underline({ mark }: { mark: Mark }) {
+function Underline({ mark, onUndo }: { mark: Mark; onUndo: () => void }) {
   const { el } = mark;
   const word = useRef<HTMLSpanElement>(null);
   const [, redraw] = useState(0);
@@ -313,14 +324,20 @@ function Underline({ mark }: { mark: Mark }) {
           {text.slice(mark.end)}{"​"}
         </div>
       </div>
-      {note && (
+      {note && (mark.kind === "fix" ? (
+        // The "undo autocorrect" chip: click Undo (or Backspace / Ctrl+Z right away) to put the typed word back.
+        <div data-slot="autocorrect-undo" className="fixed z-[61] flex items-center gap-1 whitespace-nowrap rounded border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] py-px pl-1.5 pr-px text-[10px] leading-4 text-[hsl(var(--fg-dim))] shadow-sm animate-in fade-in"
+          style={{ left: note.left, top: note.top }} onMouseDown={(e) => e.preventDefault()}>
+          <span>was <span className="text-[hsl(var(--fg-primary))]">{mark.other}</span></span>
+          <button type="button" onClick={onUndo} title="Put back what you typed (Backspace or Ctrl+Z right after works too)"
+            className="rounded px-1 font-medium text-[hsl(var(--accent-base))] hover:bg-[hsl(var(--accent-base)/0.12)]">Undo</button>
+        </div>
+      ) : (
         <div aria-hidden className="pointer-events-none fixed z-[61] whitespace-nowrap rounded border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] px-1.5 py-px text-[10px] leading-4 text-[hsl(var(--fg-dim))] shadow-sm animate-in fade-in"
           style={{ left: note.left, top: note.top }}>
-          {mark.kind === "fix"
-            ? <>was <span className="text-[hsl(var(--fg-primary))]">{mark.other}</span> · Backspace undoes</>
-            : <><span className="text-[hsl(var(--fg-primary))]">{mark.other}</span>? · Tab fixes</>}
+          <span className="text-[hsl(var(--fg-primary))]">{mark.other}</span>? · Tab fixes
         </div>
-      )}
+      ))}
     </>,
     document.body,
   );

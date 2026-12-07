@@ -13,9 +13,13 @@ export type AutocorrectPrefs = {
   learned: string[];
   /** Unknown words seen in sent messages, and how many times. Two sends teach a word. */
   seen: Record<string, number>;
+  /** Underlines dismissed with Ignore, as "rule:text" (lowercase). */
+  ignored?: string[];
+  /** Grammar and clarity checks turned off from a suggestion card. */
+  offRules?: string[];
 };
 
-export const DEFAULT_AUTOCORRECT_PREFS: AutocorrectPrefs = { mode: "fix", learned: [], seen: {} };
+export const DEFAULT_AUTOCORRECT_PREFS: AutocorrectPrefs = { mode: "fix", learned: [], seen: {}, ignored: [], offRules: [] };
 
 const KEY = "aos.autocorrect";
 export const AUTOCORRECT_PREFS_EVENT = "aos:autocorrect-prefs";
@@ -47,6 +51,27 @@ export function learnWord(word: string): void {
 export function forgetWord(word: string): void {
   const p = loadAutocorrectPrefs();
   saveAutocorrectPrefs({ ...p, learned: p.learned.filter((w) => w !== word.toLowerCase()) });
+}
+
+/** Stop underlining this exact thing (an Ignore on a suggestion card). */
+export function ignoreIssue(key: string): void {
+  const p = loadAutocorrectPrefs();
+  const k = key.toLowerCase();
+  const ignored = (p.ignored ?? []).filter((x) => x !== k);
+  // Newest last; keep the list small.
+  saveAutocorrectPrefs({ ...p, ignored: [...ignored, k].slice(-500) });
+}
+
+/** Turn a grammar or clarity check off (or back on). */
+export function setRuleOff(rule: string, off: boolean): void {
+  const p = loadAutocorrectPrefs();
+  const rest = (p.offRules ?? []).filter((r) => r !== rule);
+  saveAutocorrectPrefs({ ...p, offRules: off ? [...rest, rule] : rest });
+}
+
+/** Bring back every ignored underline and turned-off check. */
+export function resetIgnored(): void {
+  saveAutocorrectPrefs({ ...loadAutocorrectPrefs(), ignored: [], offRules: [] });
 }
 
 /** Count unknown words in a sent message; a word sent twice is learned. */

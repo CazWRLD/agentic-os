@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { SpellCheck, X } from "lucide-react";
 import {
-  AUTOCORRECT_PREFS_EVENT, DEFAULT_AUTOCORRECT_PREFS, forgetWord, learnWord, loadAutocorrectPrefs, saveAutocorrectPrefs,
+  AUTOCORRECT_PREFS_EVENT, DEFAULT_AUTOCORRECT_PREFS, forgetWord, learnWord, loadAutocorrectPrefs, resetIgnored, saveAutocorrectPrefs,
   type AutocorrectMode, type AutocorrectPrefs,
 } from "@/lib/autocorrect/prefs";
 
@@ -55,6 +55,17 @@ export function AutocorrectSettings() {
           <p className="text-xs text-[hsl(var(--fg-dim))]">
             Left alone: code in backticks, commands, links, file paths, ALL-CAPS, names mid-sentence, and search or URL boxes.
           </p>
+          <p className="text-xs text-[hsl(var(--fg-dim))]">
+            In Chat, the message box also underlines <span style={{ color: "rgb(248 113 113)" }}>spelling</span>,{" "}
+            <span style={{ color: "rgb(96 165 250)" }}>grammar</span> and <span style={{ color: "rgb(192 132 252)" }}>clarity</span>;
+            hover or click one for the fix. After you dictate, the assistant cleans up misheard words and shows you what it changed.
+          </p>
+          {((p.ignored?.length ?? 0) > 0 || (p.offRules?.length ?? 0) > 0) && (
+            <p className="text-xs text-[hsl(var(--fg-dim))]">
+              {p.ignored?.length ?? 0} ignored suggestion{p.ignored?.length === 1 ? "" : "s"}, {p.offRules?.length ?? 0} check{p.offRules?.length === 1 ? "" : "s"} turned off.{" "}
+              <button type="button" onClick={resetIgnored} className="text-[hsl(var(--accent-base))] hover:underline">Bring them back</button>
+            </p>
+          )}
         </div>
 
         <div className="space-y-2">
