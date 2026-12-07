@@ -77,7 +77,7 @@ export const WritingAssist = forwardRef<WritingAssistHandle, Props>(function Wri
   const [prefs, setPrefs] = useState<AutocorrectPrefs>(DEFAULT_AUTOCORRECT_PREFS);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [recheck, setRecheck] = useState(0);
-  /** Closed with Esc this session (not remembered). */
+  /** Closed with Esc: hidden until the page reloads (Ignore remembers it). Keyed by issueKey. */
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   const [open, setOpen] = useState<{ id: string; pinned: boolean } | null>(null);
   const [undo, setUndo] = useState<{ before: string; after: string; label: string } | null>(null);
@@ -120,7 +120,7 @@ export const WritingAssist = forwardRef<WritingAssistHandle, Props>(function Wri
 
   /** Issues that still match the text on screen (offsets go stale while typing, for a moment). */
   const live = useMemo(
-    () => issues.filter((i) => value.slice(i.start, i.end) === i.text && !dismissed.has(i.id)),
+    () => issues.filter((i) => value.slice(i.start, i.end) === i.text && !dismissed.has(issueKey(i))),
     [issues, value, dismissed],
   );
   const fixable = live.filter((i) => i.fixes.length);
@@ -171,7 +171,7 @@ export const WritingAssist = forwardRef<WritingAssistHandle, Props>(function Wri
     setUndo(null);
   };
 
-  const dismiss = (i: Issue) => { setDismissed((d) => new Set(d).add(i.id)); setOpen(null); box.current?.focus(); };
+  const dismiss = (i: Issue) => { setDismissed((d) => new Set(d).add(issueKey(i))); setOpen(null); box.current?.focus(); };
 
   // ---- hover, click and keys on the box ------------------------------------
 
@@ -224,7 +224,7 @@ export const WritingAssist = forwardRef<WritingAssistHandle, Props>(function Wri
       if (e.key === "Escape" && cur) {
         e.preventDefault();
         e.stopPropagation();
-        setDismissed((d) => new Set(d).add(cur.id));
+        setDismissed((d) => new Set(d).add(issueKey(cur)));
         setOpen(null);
         return;
       }
@@ -560,7 +560,9 @@ function IssueCard({ issue, anchor, onAccept, onDismiss, onIgnore, onLearn, onRu
       style={{ left: pos?.left ?? -9999, top: pos?.top ?? -9999 }}>
       <div className="flex items-center gap-1.5">
         <span className="h-2 w-2 rounded-full" style={{ background: color }} />
-        <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[hsl(var(--fg-dim))]">{KIND_LABEL[issue.kind]} · {RULE_LABEL[issue.rule] ?? issue.rule}</span>
+        <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[hsl(var(--fg-dim))]">
+          {KIND_LABEL[issue.kind]}{(RULE_LABEL[issue.rule] ?? issue.rule) !== KIND_LABEL[issue.kind] ? ` · ${RULE_LABEL[issue.rule] ?? issue.rule}` : ""}
+        </span>
         <button type="button" onClick={onDismiss} aria-label="Close (Esc)" title="Close (Esc)" className="ml-auto rounded p-0.5 text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-primary))]"><X className="h-3 w-3" /></button>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-1.5">

@@ -326,7 +326,7 @@ function Underline({ mark, onUndo }: { mark: Mark; onUndo: () => void }) {
       </div>
       {note && (mark.kind === "fix" ? (
         // The "undo autocorrect" chip: click Undo (or Backspace / Ctrl+Z right away) to put the typed word back.
-        <div data-slot="autocorrect-undo" className="fixed z-[61] flex items-center gap-1 whitespace-nowrap rounded border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] py-px pl-1.5 pr-px text-[10px] leading-4 text-[hsl(var(--fg-dim))] shadow-sm animate-in fade-in"
+        <div data-slot="autocorrect-undo" className="dense fixed z-[61] flex items-center gap-1 whitespace-nowrap rounded border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] py-px pl-1.5 pr-px text-[10px] leading-4 text-[hsl(var(--fg-dim))] shadow-sm animate-in fade-in"
           style={{ left: note.left, top: note.top }} onMouseDown={(e) => e.preventDefault()}>
           <span>was <span className="text-[hsl(var(--fg-primary))]">{mark.other}</span></span>
           <button type="button" onClick={onUndo} title="Put back what you typed (Backspace or Ctrl+Z right after works too)"

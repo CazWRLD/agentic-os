@@ -84,6 +84,8 @@ const TECH_WORDS = [
   "wanna", "gotta", "kinda", "sorta", "yeah", "yep", "nope", "hmm", "uh", "ah", "oh", "haha",
   "youtube", "tiktok", "gmail", "wifi", "app", "apps", "login", "logout", "signup", "startup",
   "startups", "saas", "llm", "llms", "ai", "gpt", "claude", "vibe", "vibes", "skillset",
+  "autocorrect", "autocomplete", "spellcheck", "plugin", "plugins", "dataset", "datasets", "homepage", "username",
+  "usernames", "refactor", "refactoring", "dictation", "transcript", "transcripts", "chatgpt", "grammarly",
 ];
 
 /**

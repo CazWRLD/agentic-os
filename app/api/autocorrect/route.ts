@@ -19,7 +19,7 @@ export const dynamic = "force-dynamic";
  * nothing changes without them seeing it.
  */
 
-const TIMEOUT_MS = 60_000;
+const TIMEOUT_MS = 90_000;
 const MAX_TEXT = 4000;
 
 export async function POST(req: NextRequest) {

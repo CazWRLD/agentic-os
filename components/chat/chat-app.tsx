@@ -1694,7 +1694,7 @@ export function UserBubble({ text, token, onLink, onEdit, busy, version }: {
                 className="dense rounded p-0.5 hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))] disabled:opacity-30"><ChevronRight className="h-3.5 w-3.5" /></button>
             </span>
           )}
-          <span className="opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100"><CopyButton text={splitSent(text).typed} compact /></span>
+          <span className="dense opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100"><CopyButton text={splitSent(text).typed} compact /></span>
           {onEdit && !busy && (
             <button type="button" onClick={startEdit} title="Edit this message" aria-label="Edit this message"
               className="dense rounded p-1 opacity-0 transition-opacity hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))] focus-visible:opacity-100 group-hover:opacity-100">
@@ -1828,7 +1828,7 @@ export function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave, onF
       )}
       {streaming && lastIsText && <span aria-hidden className="h-3 w-1.5 animate-pulse bg-[hsl(var(--accent-base))]" />}
       {!streaming && (lastIsText || onRetry) && (
-        <div className="flex items-center gap-1" data-slot="reply-actions">
+        <div className="dense flex items-center gap-1" data-slot="reply-actions">
           {lastIsText && <CopyButton text={replyOf(turn)} />}
           {onRetry && (
             <button type="button" onClick={onRetry} title="Ask again for a fresh reply. This one stays: flip back with the arrows on your message."
