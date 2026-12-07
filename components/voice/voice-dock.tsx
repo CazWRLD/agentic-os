@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import Link from "next/link";
 import { useVoice } from "./use-voice";
 import { bargeIn, setHearing } from "./speech";
+import { resilientRecognizer, type Rec } from "./local-stt";
 import { getCurrentChat, setCurrentChat } from "@/lib/current-chat";
 
 /**
@@ -23,7 +24,8 @@ import { getCurrentChat, setCurrentChat } from "@/lib/current-chat";
  * thinks and speaks so it never hears itself, and a red dot in the corner shows
  * the mic is live while the dock is hidden. The choice is remembered per browser.
  *
- * Speech-to-text uses the browser's Web Speech API (Chrome/Edge); typing works
+ * Speech-to-text uses the browser's Web Speech API (Chrome/Edge), and local
+ * Whisper when that can't reach the internet (./local-stt); typing works
  * everywhere. Replies come from Hermes via /api/brain/ask and are spoken with the
  * assistant's configured voice. Turns land in the same chat thread as the Chat
  * page (lib/current-chat), so the conversation carries over both ways.
@@ -32,20 +34,15 @@ import { getCurrentChat, setCurrentChat } from "@/lib/current-chat";
 // standby = hands-free, waiting to hear the assistant's name.
 type Phase = "idle" | "standby" | "listening" | "thinking" | "speaking";
 
-// Minimal typing for the vendor-prefixed Web Speech API.
-export type Rec = {
-  lang: string; interimResults: boolean; continuous: boolean;
-  onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
-  onend: (() => void) | null; onerror: ((e: { error: string }) => void) | null;
-  start(): void; stop(): void; abort(): void;
-};
+export type { Rec };
 
+/**
+ * Every mic in the app gets its recognizer here: the browser's Web Speech API
+ * (cloud) while it works, local Whisper when it can't reach the internet.
+ */
 export function makeRecognizer(): Rec | null {
-  if (typeof window === "undefined") return null;
-  const w = window as unknown as { SpeechRecognition?: new () => Rec; webkitSpeechRecognition?: new () => Rec };
-  const C = w.SpeechRecognition ?? w.webkitSpeechRecognition;
-  if (!C) return null;
-  const r = new C();
+  const r = resilientRecognizer();
+  if (!r) return null;
   r.lang = "en-US";
   r.interimResults = true;
   r.continuous = false;

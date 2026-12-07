@@ -7,7 +7,8 @@ import { MAX_SPEECH_CHARS, speak, voiceStatus } from "@/lib/voice";
  * Hermes. Used to read Console text aloud (teardown summaries, reports) and to
  * speak the voice dock's replies. Turns themselves go through /api/brain/ask.
  *   GET                  → { profile, provider, voice, auto, available }
- *   POST { text }        → audio (mp3/wav) rendered by Hermes' TTS
+ *   POST { text }        → audio (mp3/wav) rendered by Hermes' TTS, or by the
+ *                          local voice when the cloud is down (x-voice-source: cloud|local)
  */
 export async function GET(req: NextRequest) {
   if (!validateToken(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
@@ -21,8 +22,10 @@ export async function POST(req: NextRequest) {
   if (!text.trim()) return NextResponse.json({ error: "text required" }, { status: 400 });
   if (text.length > MAX_SPEECH_CHARS * 4) return NextResponse.json({ error: "text too long" }, { status: 413 });
   try {
-    const { audio, type } = await speak(text);
-    return new NextResponse(new Uint8Array(audio), { headers: { "content-type": type, "cache-control": "no-store" } });
+    const { audio, type, source, engine } = await speak(text);
+    return new NextResponse(new Uint8Array(audio), {
+      headers: { "content-type": type, "cache-control": "no-store", "x-voice-source": source, "x-voice-engine": engine },
+    });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 502 });
   }
