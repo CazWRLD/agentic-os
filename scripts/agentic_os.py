@@ -46,6 +46,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import app_window as aw  # noqa: E402  (one window, one tray app per port)
 import start_celeste as sc  # noqa: E402  (port + process helpers shared with the CLI script)
 
 REPO = Path(__file__).resolve().parent.parent
@@ -278,37 +279,13 @@ user32.FindWindowW.restype = wt.HWND
 user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 
 
-# The app window's title ends in the app's name; the old names match windows opened before a rename.
-TITLE_ENDINGS = ("Dark Horse", "Dark Horses", "Agentic OS")
-
-
-def find_app_window(include_hidden: bool = False) -> int | None:
-    """The Console's app window: a Chromium window whose title ends in 'Dark Horse' (browser tabs add the browser name).
-    include_hidden also finds it while it is folded into the orb (scripts/orb.py takes it off the taskbar)."""
-    found: list[int] = []
-
-    def cb(hwnd, _):
-        if not include_hidden and not user32.IsWindowVisible(hwnd):
-            return True
-        cls = ctypes.create_unicode_buffer(64)
-        user32.GetClassNameW(hwnd, cls, 64)
-        if cls.value != "Chrome_WidgetWin_1":
-            return True
-        title = ctypes.create_unicode_buffer(256)
-        user32.GetWindowTextW(hwnd, title, 256)
-        if title.value.rstrip().endswith(TITLE_ENDINGS):
-            found.append(hwnd)
-            return False
-        return True
-
-    user32.EnumWindows(WNDENUMPROC(cb), 0)
-    return found[0] if found else None
+def find_app_window(include_hidden: bool = False, port: int | None = None) -> int | None:
+    """The Console's app window (scripts/app_window.py). include_hidden also finds it while it is folded into the orb."""
+    return aw.find(port or int(read_config().get("port") or 18443), include_hidden)
 
 
 def focus_window(hwnd: int) -> None:
-    if user32.IsIconic(hwnd):
-        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-    user32.SetForegroundWindow(hwnd)
+    aw.focus(hwnd)
 
 
 def file_url(p: Path) -> str:
@@ -563,20 +540,19 @@ class App:
     # ---- windows
 
     def open_window(self) -> None:
-        hwnd = find_app_window()
-        if hwnd:
-            focus_window(hwnd)
-            return
-        if find_app_window(include_hidden=True) and self.orb_cmd({"cmd": "restore"}):
-            return  # folded into the orb: unfold it rather than open a second window
-        if self.console_healthy():
-            sc.open_app_window(self.url)
-        else:
-            self.open_splash()
+        """Focus the open window, or open the one window there may be."""
+        log.info("open window: %s", aw.open_or_focus(self.port, self.launch_window, self.show_window))
 
-    def open_splash(self) -> None:
+    def show_window(self, hwnd: int) -> None:
+        if not user32.IsWindowVisible(hwnd) and self.orb_cmd({"cmd": "restore"}):
+            return  # folded into the orb: let it unfold
+        focus_window(hwnd)
+
+    def launch_window(self) -> bool:
+        if self.console_healthy():
+            return sc.open_app_window(self.url)
         q = f"?url={self.url}&status={file_url(self.status_file)}&logs={file_url(LOG_DIR)}"
-        sc.open_app_window(file_url(SPLASH) + q)
+        return sc.open_app_window(file_url(SPLASH) + q)
 
     # ---- the floating orb (scripts/orb.py)
 
@@ -592,7 +568,9 @@ class App:
             return
         pyw = Path(sys.executable).with_name("pythonw.exe")
         try:
-            self.orb_proc = subprocess.Popen([str(pyw if pyw.exists() else sys.executable), str(ORB), "--port", str(self.port)],
+            title = os.environ.get("AOS_WINDOW_TITLE")
+            self.orb_proc = subprocess.Popen([str(pyw if pyw.exists() else sys.executable), str(ORB), "--port", str(self.port),
+                                              *(["--app-title", title] if title else [])],
                                              cwd=str(REPO), creationflags=NO_WINDOW)
             log.info("orb controller started (pid %s)", self.orb_proc.pid)
         except Exception:
@@ -1515,8 +1493,9 @@ class App:
                     self.start_gateway()
             self.ensure_console()
             self.ensure_orb()
-            if not self.background and self.status["console"] == "running" and not find_app_window(include_hidden=True):
-                sc.open_app_window(self.url)
+            if not self.background and self.status["console"] == "running" \
+                    and not find_app_window(include_hidden=True, port=self.port):
+                self.open_window()
             self.check_model()
         except Exception:
             log.exception("startup failed")
@@ -1575,6 +1554,8 @@ class App:
             self.set_status("The orb is on: minimize Dark Horse to fold it in." if on else "The orb is off.")
         elif cmd == "autostart":
             set_autostart(not autostart_enabled())
+            if self.gateway_on:
+                sync_hermes_autostart()
             self.set_status("Starts with Windows." if autostart_enabled() else "Won't start with Windows.")
 
     def shutdown(self, everything: bool) -> None:
@@ -1613,7 +1594,8 @@ class App:
         self.tray = Tray(tray_class(self.port), self.command, self.menu)
         self.set_status("Starting Dark Horse…")
         if not self.background and not self.console_healthy():
-            self.open_splash()  # instant feedback while things start or build
+            # instant feedback while things start or build
+            threading.Thread(target=self.open_window, daemon=True).start()
         threading.Thread(target=self.supervise, daemon=True).start()
         self.tray.run()
         self.stopping.set()
@@ -1647,27 +1629,40 @@ def hermes_startup_link() -> Path:
     return startup_link().with_name("Hermes Gateway.lnk")
 
 
-def ensure_hermes_autostart() -> None:
-    """Start Hermes at user login independently of the Dark Horse tray process."""
-    root = profile_dir("default")
-    py = root / "tools" / "python-3.14.9+20261021-win32-x64" / "python.exe"
-    if not py.exists():
-        py = root / "hermes-agent" / "venv" / "Scripts" / "python.exe"
-    if not py.exists():
-        log.warning("Hermes login startup not installed: Python runtime not found")
-        return
+def sync_hermes_autostart() -> None:
+    """
+    Exactly one thing starts Hermes at login. Dark Horse does it when it starts with Windows, so a
+    separate Hermes shortcut would only race it with a second gateway; the shortcut is for when
+    Dark Horse doesn't start with Windows.
+    """
     link = hermes_startup_link()
+    if autostart_enabled():
+        if link.exists():
+            link.unlink(missing_ok=True)
+            log.info("removed the extra Hermes login shortcut: Dark Horse starts Hermes")
+        return
+    exe = profile_dir("default") / "hermes-agent" / "venv" / "Scripts" / "hermes.exe"
+    if not exe.exists():
+        log.warning("Hermes login startup not installed: %s not found", exe)
+        return
     profile = os.environ.get("HERMES_PROFILE") or read_config().get("hermes_profile") or "default"
-    args = f'-m hermes_cli.main -p "{profile}" gateway run'
-    env = dict(os.environ, AOS_LNK=str(link), AOS_TARGET=str(py), AOS_ARGS=args,
-               AOS_DIR=str(root), AOS_ICON="")
+    args = ("" if profile == "default" else f'-p "{profile}" ') + "gateway run --accept-hooks"
+    env = dict(os.environ, AOS_LNK=str(link), AOS_TARGET=str(exe), AOS_ARGS=args, AOS_DIR=str(profile_dir("default")))
     ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:AOS_LNK);"
-          "$s.TargetPath=$env:AOS_TARGET;$s.Arguments=$env:AOS_ARGS;"
+          "$s.TargetPath=$env:AOS_TARGET;$s.Arguments=$env:AOS_ARGS;$s.WindowStyle=7;"
           "$s.WorkingDirectory=$env:AOS_DIR;$s.Description='Start Hermes gateway at login';$s.Save()")
     subprocess.run(["powershell", "-NoProfile", "-Command", ps], env=env, capture_output=True,
                    creationflags=NO_WINDOW, timeout=30)
     if not link.exists():
         log.warning("Hermes login startup shortcut could not be created")
+
+
+def configure_autostart() -> None:
+    try:
+        migrate_autostart()
+        sync_hermes_autostart()
+    except (OSError, subprocess.SubprocessError) as e:
+        log.warning("couldn't configure login start: %s", e)
 
 
 def set_autostart(on: bool) -> None:
@@ -1784,21 +1779,18 @@ def main(argv: list[str] | None = None) -> int:
         log.info("updater is running; not starting")
         return 0
 
-    # Single instance per port: a second launch hands over to the running one.
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateMutexW.argtypes = [wt.LPVOID, wt.BOOL, wt.LPCWSTR]
-    k32.CreateMutexW.restype = wt.HANDLE
-    _mutex = k32.CreateMutexW(None, False, f"Local\\AgenticOS-{port}")  # held until this process exits
-    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
-        if not background:
-            send_remote(port, "open")
+    # Single instance per port: a second launch hands over to the running one and exits.
+    def hand_over() -> bool:
+        if background:
+            return bool(user32.FindWindowW(tray_class(port), None))
+        return send_remote(port, "open")
+
+    _mutex = aw.claim_instance(port, hand_over)  # held until this process exits
+    if not _mutex:
         log.info("already running on %s; handed over", port)
         return 0
-    try:
-        migrate_autostart()
-        ensure_hermes_autostart()
-    except OSError as e:
-        log.warning("couldn't configure Hermes login start: %s", e)
+    if gateway and port == int(cfg.get("port") or 18443):  # a side-port test never touches the login shortcuts
+        threading.Thread(target=configure_autostart, daemon=True).start()
     log.info("==== Dark Horse app starting (port %s, gateway %s, background %s)", port, gateway, background)
     return App(port, gateway, background).run()
 

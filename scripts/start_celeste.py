@@ -153,8 +153,9 @@ def start(names: list[str]) -> None:
         print(f"{n:15} {'ready' if listening(port) else 'NOT READY (see logs in ' + LOGS + ')'}")
 
 
-def open_app_window(url: str = "http://127.0.0.1:18443/") -> None:
-    """Open the Console in its own app window (no tabs, no address bar), Edge or Chrome."""
+def open_app_window(url: str = "http://127.0.0.1:18443/") -> bool:
+    """Open a new app window (no tabs, no address bar) in Edge or Chrome; False when it went to a browser tab.
+    Call it through app_window.open_or_focus, which keeps it to one window."""
     roots = [os.environ.get(k, "") for k in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")]
     candidates = [os.path.join(r, *p) for r in roots if r for p in (
         ("Microsoft", "Edge", "Application", "msedge.exe"),
@@ -163,8 +164,9 @@ def open_app_window(url: str = "http://127.0.0.1:18443/") -> None:
     for exe in candidates:
         if os.path.exists(exe):
             subprocess.Popen([exe, f"--app={url}", "--window-size=1440,900"], creationflags=DETACHED)
-            return
+            return True
     webbrowser.open(url)
+    return False
 
 
 def main() -> None:
@@ -180,7 +182,8 @@ def main() -> None:
     if action in ("start", "restart"):
         start(names)
         if action == "start" and "console" in names and listening(18443):
-            webbrowser.open("http://127.0.0.1:18443/")
+            import app_window
+            app_window.open_or_focus(18443, open_app_window)
 
 
 if __name__ == "__main__":

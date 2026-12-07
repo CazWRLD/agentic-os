@@ -241,7 +241,7 @@ class Updater(App):
             deadline = time.time() + 30
             while time.time() < deadline and user32.FindWindowW(tray_class(self.port), None):
                 time.sleep(0.5)
-        hwnd = find_app_window()
+        hwnd = find_app_window(include_hidden=True, port=self.port)
         if hwnd:
             user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
         sc.free_port("console", self.port)

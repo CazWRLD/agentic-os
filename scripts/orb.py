@@ -71,6 +71,7 @@ DEFAULT_PREFS = {
 }
 SIZES = {"s": 112, "m": 140, "l": 180}  # orb diameter, CSS px
 CARD = (340, 470)  # the ask card, CSS px
+CARD_WAIT_S = 240  # how long a card window may take to load its page before it is replaced
 
 log = logging.getLogger("agentic-os-orb")
 
@@ -263,6 +264,7 @@ def browser_exe() -> str | None:
 
 # --------------------------------------------------------------------------- the orb
 
+import app_window as aw  # noqa: E402  (same folder; one OS window per port)
 import orb_paint as paint  # noqa: E402  (same folder; GDI+ drawing)
 
 shcore = ctypes.WinDLL("shcore")
@@ -348,11 +350,14 @@ class Orb:
         self.hwnd: int | None = None
         self.nonce = ""
         self.launched = 0.0
+        self.swept = 0.0
         self.last_seen = 0.0
         self.metrics: dict | None = None
         self.cap = (0, 0)
         self.extra = (0, 0)
-        self.before: set[int] = set()
+        self.before: set[int] | None = None   # browser windows open before the launch being waited for
+        self.cards: set[int] = set()          # windows that launch produced, while their page isn't loaded
+        self.old_nonces: set[str] = set()     # cards given up on; closed when they turn up
         self.card_alpha = 0
         self.card_shown = False
         self.focus_ask = 0
@@ -389,6 +394,7 @@ class Orb:
         # main app window
         self.app: int | None = None
         self.app_hidden = False
+        self.extras: dict[int, float] = {}   # second OS windows asked to close, and when
         self.dismissed = False
         self.app_was_open = False
         self.console_ok = False
@@ -515,15 +521,15 @@ class Orb:
     def is_app_title(self, t: str) -> bool:
         """The OS window: its title ends in the app's name ("Dark Horse"), or an old one ("Dark Horses",
         "Agentic OS") while a window from before a rename is still open."""
-        t = t.rstrip()
-        return t.endswith(self.app_title) or (self.app_title == "Dark Horse" and t.endswith(OLD_TITLES))
+        return t.rstrip().endswith(self.app_titles())
+
+    def app_titles(self) -> tuple[str, ...]:
+        return (self.app_title, *(OLD_TITLES if self.app_title == "Dark Horse" else ()))
 
     def find_app(self) -> int | None:
-        if self.app and user32.IsWindow(self.app) and self.is_app_title(title_of(self.app)):
+        if self.app and aw.is_app_window(self.app, self.port, self.app_titles()):
             return self.app
-        wins = chromium_windows(self.is_app_title)
-        visible = [h for h in wins if user32.IsWindowVisible(h)]
-        return (visible or wins or [None])[0]
+        return aw.find(self.port, titles=self.app_titles())
 
     def app_rect(self, app: int) -> tuple[float, float, float, float]:
         wp = WINDOWPLACEMENT()
@@ -614,9 +620,16 @@ class Orb:
             user32.PostMessageW(tray, WM_REMOTE, 0, 0)
             return
         exe = browser_exe()
-        if exe:
+        if not exe:
+            return
+
+        def launch() -> bool:
             subprocess.Popen([exe, f"--app={self.console}{(path or '').lstrip('/')}", "--window-size=1440,900"],
                              creationflags=DETACHED)
+            return True
+
+        # Off the orb's threads: it waits for the window to appear.
+        threading.Thread(target=aw.open_or_focus, args=(self.port, launch), daemon=True).start()
 
     def fold_app(self) -> None:
         """Hotkey, tray or old button: let the OS page play its fold (it answers with fold_from_page),
@@ -701,6 +714,9 @@ class Orb:
         exe = browser_exe()
         if not exe:
             return
+        self.close_strays(unloaded=True)
+        if self.nonce:
+            self.old_nonces.add(self.nonce)
         self.nonce = secrets.token_hex(4)
         self.hwnd = None
         self.metrics = None
@@ -709,11 +725,30 @@ class Orb:
         self.last_seen = 0.0
         url = f"{self.console}orb?n={self.nonce}"
         log.info("opening the card window: %s", url)
-        self.before = set(chromium_windows(lambda t: True))
+        if self.before is None:
+            self.before = set(chromium_windows(lambda t: True))
         # On screen: a browser window opened off screen never loads its page. It is made invisible as soon as it appears.
         ax, ay = self.anchor()
         subprocess.Popen([exe, f"--app={url}", "--window-size=200,200", f"--window-position={ax},{ay}"],
                          creationflags=DETACHED)
+
+    def pending(self) -> list[int]:
+        """Card windows this controller opened whose page hasn't loaded yet (Edge titles them 127.0.0.1_/orb).
+        Once seen, a window is remembered: on an error page its title loses the /orb."""
+        if self.before is None:
+            return []
+        self.cards.update(h for h in chromium_windows(lambda t: t.strip().startswith("127.0.0.1") and "/orb" in t)
+                          if h not in self.before)
+        self.cards = {h for h in self.cards if user32.IsWindow(h)}
+        return [h for h in self.cards if h != self.hwnd and not title_of(h).startswith("orb ")]
+
+    def close_strays(self, unloaded: bool = False) -> None:
+        """Close cards from launches this controller gave up on, so a slow Console never leaves a pile of them."""
+        stray = chromium_windows(lambda t: t.strip().startswith("orb ") and t.strip()[4:] in self.old_nonces)
+        for h in stray + (self.pending() if unloaded else []):
+            if h != self.hwnd:
+                log.info("closing a stray card window (%s)", h)
+                user32.PostMessageW(h, WM_CLOSE, 0, 0)
 
     def adopt(self) -> None:
         # Only once its page has loaded and titled it "orb <nonce>": a bare "127.0.0.1_/orb" title could be
@@ -735,6 +770,9 @@ class Orb:
         user32.SetWindowPlacement(h, ctypes.byref(wp))
         user32.SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED)
         self.hwnd = h
+        self.close_strays(unloaded=True)
+        self.before = None
+        self.cards.clear()
         self.card_alpha = 0
         log.info("card window adopted (%s)", h)
 
@@ -1192,16 +1230,39 @@ class Orb:
 
     def ensure(self, force: bool = False) -> None:
         """Keep the card's browser window loaded (hidden), so the card opens at once."""
+        if self.old_nonces and time.time() - self.swept > 2:
+            self.swept = time.time()
+            self.close_strays()
         if self.alive():
             if self.metrics is not None and time.time() - self.last_seen > 60 and self.console_healthy():
                 log.info("card page went quiet; reopening it")
                 self.close_card_window()
             return
-        if self.nonce and not self.hwnd and time.time() - self.launched < 40:
+        if self.before is not None and not self.hwnd:
             self.adopt()
-            return
+            # A slow page is still the same card: wait for it rather than open another next to it.
+            if self.hwnd or time.time() - self.launched < (CARD_WAIT_S if self.pending() else 40):
+                return
         if (force or self.prefs.get("enabled", True)) and self.console_healthy() and time.time() - self.launched > 45:
             self.launch()
+
+    def one_window(self) -> None:
+        """Whatever opened a second OS window (the installed web app, a restored browser session), keep the one
+        in use, close the other and bring the kept one up."""
+        keep = self.find_app()
+        extra = [h for h in aw.find_all(self.port, self.app_titles()) if h != keep]
+        self.extras = {h: at for h, at in self.extras.items() if h in extra}
+        if not extra or self.fly:
+            return
+        new = [h for h in extra if h not in self.extras]
+        for h in extra:
+            if time.time() - self.extras.get(h, 0) > 10:
+                self.extras[h] = time.time()
+                log.info("closing a second OS window (%s); keeping %s", h, keep)
+                user32.PostMessageW(h, WM_CLOSE, 0, 0)
+        self.app = keep
+        if new:
+            threading.Thread(target=self.restore_app, daemon=True).start()
 
     def watch_app(self) -> None:
         app = self.find_app()
@@ -1281,6 +1342,8 @@ class Orb:
                 n += 1
                 try:
                     with self.lock:
+                        if n % 7 == 0:
+                            self.one_window()
                         self.watch_app()
                         self.ensure()
                         up = self.want_visible()
