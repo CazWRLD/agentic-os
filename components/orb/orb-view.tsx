@@ -7,7 +7,7 @@ import { BrainSwitcher } from "@/components/brain-switcher";
 import { makeRecognizer, type Rec } from "@/components/voice/voice-dock";
 import { useVoice } from "@/components/voice/use-voice";
 import { bargeIn, setHearing, stopAllSpeech } from "@/components/voice/speech";
-import { BRAIN_THEMES, loadBrainPrefs } from "@/lib/brain-prefs";
+import { BRAIN_PREFS_EVENT, BRAIN_THEMES, loadBrainPrefs } from "@/lib/brain-prefs";
 import { getCurrentChat, setCurrentChat } from "@/lib/current-chat";
 import { runKey, useRuns } from "@/lib/run-watch";
 
@@ -127,9 +127,15 @@ export function OrbView({ token, agent, model, nonce }: { token: string; agent: 
   }, [auth]);
   const rawModel = live.model ?? model ?? "no model";
   useEffect(() => {
-    const p = loadBrainPrefs();
-    setLocked(p.theme !== "auto");
-    setTheme(p.theme !== "auto" ? p.theme : themeForModel(rawModel));
+    const apply = () => {
+      const p = loadBrainPrefs();
+      setLocked(p.theme !== "auto");
+      setTheme(p.theme !== "auto" ? p.theme : themeForModel(rawModel));
+    };
+    apply();
+    window.addEventListener(BRAIN_PREFS_EVENT, apply);
+    window.addEventListener("storage", apply);
+    return () => { window.removeEventListener(BRAIN_PREFS_EVENT, apply); window.removeEventListener("storage", apply); };
   }, [rawModel]);
   const { accent, glow } = BRAIN_THEMES[theme] ?? BRAIN_THEMES[0];
 

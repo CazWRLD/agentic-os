@@ -3,13 +3,20 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Orbit, RotateCcw } from "lucide-react";
-import { BRAIN_THEMES, DEFAULT_BRAIN_PREFS, loadBrainPrefs, saveBrainPrefs, type BrainPrefs } from "@/lib/brain-prefs";
+import { BRAIN_PREFS_EVENT, BRAIN_THEMES, DEFAULT_BRAIN_PREFS, loadBrainPrefs, saveBrainPrefs, type BrainPrefs } from "@/lib/brain-prefs";
 
-/** Settings card for the Brain view's layout, effects and colour. Saved in this browser. */
+/** Settings card for the Brain view's layout, effects and colour. Applies live; the Save bar keeps it. */
 export function BrainViewSettings() {
   const [p, setP] = useState<BrainPrefs>(DEFAULT_BRAIN_PREFS);
-  useEffect(() => setP(loadBrainPrefs()), []);
-  const set = (patch: Partial<BrainPrefs>) => { const next = { ...p, ...patch }; setP(next); saveBrainPrefs(next); };
+  useEffect(() => {
+    const load = () => setP(loadBrainPrefs());
+    load();
+    window.addEventListener(BRAIN_PREFS_EVENT, load);
+    window.addEventListener("storage", load);
+    return () => { window.removeEventListener(BRAIN_PREFS_EVENT, load); window.removeEventListener("storage", load); };
+  }, []);
+  // Build on what is stored now, not on this render's copy: a quick second change would undo the first.
+  const set = (patch: Partial<BrainPrefs>) => saveBrainPrefs({ ...loadBrainPrefs(), ...patch });
   const accent = p.theme === "auto" ? "hsl(var(--accent-base))" : BRAIN_THEMES[p.theme].accent;
 
   return (
@@ -17,7 +24,7 @@ export function BrainViewSettings() {
       <div className="flex items-center gap-2">
         <Orbit className="h-4 w-4 text-[hsl(var(--accent-base))]" />
         <h2 className="text-sm font-medium">Brain view</h2>
-        <span className="text-xs text-[hsl(var(--fg-dim))]">· saved in this browser, applies right away</span>
+        <span className="text-xs text-[hsl(var(--fg-dim))]">· applies right away</span>
         <button type="button" onClick={() => set(DEFAULT_BRAIN_PREFS)}
           className="dense ml-auto flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-primary))]">
           <RotateCcw className="h-3 w-3" /> Reset

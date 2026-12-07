@@ -9,6 +9,8 @@ import { SpeakButton } from "@/components/voice/speak-button";
 import { BrainViewSettings } from "@/components/settings/brain-view-settings";
 import { CelesteCard } from "@/components/settings/celeste-card";
 import { AutocorrectSettings } from "@/components/settings/autocorrect-settings";
+import { SaveSettingsBar } from "@/components/settings/saved-settings";
+import { readSavedSettings } from "@/lib/saved-settings";
 import { SearchEngineSettings } from "@/components/settings/search-engine-settings";
 
 export const dynamic = "force-dynamic";
@@ -27,6 +29,8 @@ export default async function SettingsPage() {
           Brain view, autocorrect and browser search options, plus the Console&apos;s runtime configuration.
         </p>
       </header>
+
+      <SaveSettingsBar token={getOrCreateToken()} initial={readSavedSettings()} />
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <CelesteCard token={getOrCreateToken()} agent={cfg.agent_name || "Celeste"} />

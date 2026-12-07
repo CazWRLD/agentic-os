@@ -10,6 +10,7 @@ import { VoiceDock } from "@/components/voice/voice-dock";
 import { TaskNotifier } from "@/components/task-notifier";
 import { Autocorrect } from "@/components/autocorrect/autocorrect";
 import { ChromeGate } from "@/components/chrome-gate";
+import { RestoreSavedSettings } from "@/components/settings/saved-settings";
 import { OrbBridge } from "@/components/orb/orb-bridge";
 import { getOrCreateToken } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
@@ -59,6 +60,7 @@ export default function RootLayout({
               <VoiceDock token={getOrCreateToken()} agent={getConfig().agent_name || "Celeste"} />
               <TaskNotifier token={getOrCreateToken()} agent={getConfig().agent_name || "Celeste"} />
               <Autocorrect agent={getConfig().agent_name || "Celeste"} />
+              <RestoreSavedSettings token={getOrCreateToken()} />
               <OrbBridge token={getOrCreateToken()} />
             </>}
           >

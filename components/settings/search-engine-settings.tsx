@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Search } from "lucide-react";
 import { SEARCH_ENGINES, SEARCH_ENGINE_EVENT, loadSearchEngine, saveSearchEngine, type SearchEngineId } from "@/lib/search-engine";
 
-/** Settings card: where words typed in the browser bar search. Saved in this browser. */
+/** Settings card: where words typed in the browser bar search. Applies live; the Save bar keeps it. */
 export function SearchEngineSettings({ agent }: { agent: string }) {
   const [id, setId] = useState<SearchEngineId>("bing");
   useEffect(() => {
@@ -21,7 +21,7 @@ export function SearchEngineSettings({ agent }: { agent: string }) {
       <div className="flex items-center gap-2">
         <Search className="h-4 w-4 text-[hsl(var(--accent-base))]" />
         <h2 className="text-sm font-medium">Browser search engine</h2>
-        <span className="text-xs text-[hsl(var(--fg-dim))]">· where words typed in the browser bar go, saved in this browser</span>
+        <span className="text-xs text-[hsl(var(--fg-dim))]">· where words typed in the browser bar go</span>
       </div>
       <div className="mt-4 space-y-2">
         <div role="radiogroup" aria-label="Browser search engine" className="dense inline-flex flex-wrap rounded-lg border border-[hsl(var(--border-default))] p-0.5">

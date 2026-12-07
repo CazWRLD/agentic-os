@@ -13,7 +13,7 @@ const MODES: { mode: AutocorrectMode; label: string; note: string }[] = [
   { mode: "off", label: "Off", note: "No autocorrect anywhere in the Console." },
 ];
 
-/** Settings card for autocorrect in the Console's text boxes. Saved in this browser. */
+/** Settings card for autocorrect in the Console's text boxes. Applies live; the Save bar keeps it. */
 export function AutocorrectSettings() {
   const [p, setP] = useState<AutocorrectPrefs>(DEFAULT_AUTOCORRECT_PREFS);
   const [word, setWord] = useState("");
@@ -36,7 +36,7 @@ export function AutocorrectSettings() {
       <div className="flex items-center gap-2">
         <SpellCheck className="h-4 w-4 text-[hsl(var(--accent-base))]" />
         <h2 className="text-sm font-medium">Autocorrect</h2>
-        <span className="text-xs text-[hsl(var(--fg-dim))]">· every text box in the Console, saved in this browser</span>
+        <span className="text-xs text-[hsl(var(--fg-dim))]">· every text box in the Console</span>
       </div>
 
       <div className="mt-4 grid gap-6 md:grid-cols-2">
@@ -45,7 +45,7 @@ export function AutocorrectSettings() {
           <div role="radiogroup" aria-label="Autocorrect mode" className="dense inline-flex rounded-lg border border-[hsl(var(--border-default))] p-0.5">
             {MODES.map((m) => (
               <button key={m.mode} type="button" role="radio" aria-checked={p.mode === m.mode}
-                onClick={() => saveAutocorrectPrefs({ ...p, mode: m.mode })}
+                onClick={() => saveAutocorrectPrefs({ ...loadAutocorrectPrefs(), mode: m.mode })}
                 className={`rounded-md px-3 py-1 text-sm ${p.mode === m.mode ? "bg-[hsl(var(--accent-base))] text-white" : "text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-primary))]"}`}>
                 {m.label}
               </button>

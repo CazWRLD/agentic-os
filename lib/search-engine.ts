@@ -1,6 +1,6 @@
 /**
  * The OS browser's search engine: where words typed in the browser bar go.
- * Picked in Settings, saved in this browser. Bing (Edge's own engine) is the default.
+ * Picked in Settings, kept in this browser and, once saved there, on disk (lib/saved-settings.ts). Bing (Edge's own engine) is the default.
  */
 export type SearchEngineId = "bing" | "google" | "duckduckgo" | "brave" | "wikipedia";
 

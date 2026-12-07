@@ -15,7 +15,7 @@ export function ChromeGate({ nav, top, docks, children }: {
     <>
       <div className="flex min-h-screen flex-col md:flex-row">
         {nav}
-        <main className="flex-1 overflow-x-hidden flex flex-col">
+        <main className="min-w-0 flex-1 overflow-x-clip flex flex-col">
           {top}
           <div className="flex-1">{children}</div>
         </main>

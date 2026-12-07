@@ -178,6 +178,7 @@ export function CelesteCard({ token, agent }: { token: string; agent: string }) 
               <Moon className="h-3.5 w-3.5" />
               Install overnight ({settings.night_from}–{settings.night_to} AM) when {agent} is idle
             </label>
+            <span>These two save as you change them.</span>
           </div>
         )}
 

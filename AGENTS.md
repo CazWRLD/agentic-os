@@ -142,6 +142,10 @@ cat > ~/.hermes/agentic-os/config.json <<EOF
 EOF
 ```
 
+## Settings
+
+Brain view, autocorrect and search engine choices apply live from the browser's localStorage. Save settings on the Settings page writes them to `~/.hermes/agentic-os/ui-settings.json` (`lib/saved-settings.ts`, `/api/settings`), and every page load puts that file back in use (`components/settings/saved-settings.tsx`). A new setting on that page goes in `SavedSettings` (`lib/settings-sync.ts`) and `cleanSettings`, or Save won't keep it.
+
 ## Desktop app (Windows)
 
 `scripts/agentic_os.py` is what the "Dark Horse" desktop and Start menu shortcuts run (`python scripts/install_app.py` creates them; older shortcuts that run `start_celeste.py app` hand over to it). It is a single-instance tray app that:
