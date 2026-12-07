@@ -499,6 +499,9 @@ class App:
         self.gateway_fails = 0
         self.restarts: dict[str, list[float]] = {"console": [], "gateway": []}
         self.gave_up: set[str] = set()
+        self.gateway_retry_after = 0.0
+        self.gateway_retry_delay = 30.0
+        self.gateway_starting = False
         self.building = False
         self.swapping = False
         self.update_ready: dict | None = None
@@ -923,6 +926,7 @@ class App:
                 self.toast("gaveup:gateway", "Hermes won't start", why, NIIF_ERROR, once=False)
             return
         self.restarts["gateway"] = recent + [now]
+        self.gave_up.discard("gateway")  # five rapid failures pauses retries; the slow watchdog keeps trying
         self.set_status(f"Restarting Hermes: {reason}.", gateway="restarting")
         if self.bring_up_hermes():
             self.toast(f"gwrestart:{now}", "Dark Horse", f"Hermes stopped answering ({reason}) and was restarted.",
@@ -1460,13 +1464,15 @@ class App:
             self.gateway_fails = 0
             if self.status["gateway"] != "updating":
                 self.set_status(f"{hold}. Leaving Hermes alone until it finishes.", gateway="updating")
-        elif self.gateway_on and not self.job_active:  # an Update/Restart Celeste job owns Hermes meanwhile
+        elif self.gateway_on and not self.job_active and not self.gateway_starting:  # an Update/Restart Celeste job owns Hermes meanwhile
             if self.gateway_up():
                 if self.status["gateway"] != "running":
                     self.set_status("Hermes running.", gateway="running")
                 self.gateway_fails = 0
                 self.gave_up.discard("gateway")
-            elif "gateway" not in self.gave_up:
+                self.gateway_retry_delay = 30.0
+                self.gateway_retry_after = 0.0
+            elif time.time() >= self.gateway_retry_after:
                 self.gateway_fails += 1
                 if self.gateway_fails >= FAILS_BEFORE_RESTART:
                     if self.hermes_updating():
@@ -1474,7 +1480,17 @@ class App:
                         if self.status["gateway"] != "updating":
                             self.set_status("Hermes is updating. Waiting for it to finish.", gateway="updating")
                     else:
-                        self.restart_gateway("no answer for 30 seconds")
+                        self.gateway_fails = 0
+                        self.gateway_starting = True
+                        def retry_gateway():
+                            try:
+                                self.restart_gateway("no answer for 30 seconds")
+                            finally:
+                                self.gateway_starting = False
+                                if not self.gateway_up():
+                                    self.gateway_retry_after = time.time() + self.gateway_retry_delay
+                                    self.gateway_retry_delay = min(self.gateway_retry_delay * 2, 900.0)
+                        threading.Thread(target=retry_gateway, daemon=True).start()
         if n % 6 == 0:
             self.check_model()
         if n % 12 == 0:
@@ -1627,6 +1643,33 @@ def migrate_autostart() -> None:
         set_autostart(True)
 
 
+def hermes_startup_link() -> Path:
+    return startup_link().with_name("Hermes Gateway.lnk")
+
+
+def ensure_hermes_autostart() -> None:
+    """Start Hermes at user login independently of the Dark Horse tray process."""
+    root = profile_dir("default")
+    py = root / "tools" / "python-3.14.9+20261021-win32-x64" / "python.exe"
+    if not py.exists():
+        py = root / "hermes-agent" / "venv" / "Scripts" / "python.exe"
+    if not py.exists():
+        log.warning("Hermes login startup not installed: Python runtime not found")
+        return
+    link = hermes_startup_link()
+    profile = os.environ.get("HERMES_PROFILE") or read_config().get("hermes_profile") or "default"
+    args = f'-m hermes_cli.main -p "{profile}" gateway run'
+    env = dict(os.environ, AOS_LNK=str(link), AOS_TARGET=str(py), AOS_ARGS=args,
+               AOS_DIR=str(root), AOS_ICON="")
+    ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:AOS_LNK);"
+          "$s.TargetPath=$env:AOS_TARGET;$s.Arguments=$env:AOS_ARGS;"
+          "$s.WorkingDirectory=$env:AOS_DIR;$s.Description='Start Hermes gateway at login';$s.Save()")
+    subprocess.run(["powershell", "-NoProfile", "-Command", ps], env=env, capture_output=True,
+                   creationflags=NO_WINDOW, timeout=30)
+    if not link.exists():
+        log.warning("Hermes login startup shortcut could not be created")
+
+
 def set_autostart(on: bool) -> None:
     lnk = startup_link()
     if not on:
@@ -1753,8 +1796,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         migrate_autostart()
+        ensure_hermes_autostart()
     except OSError as e:
-        log.warning("couldn't rename the Startup shortcut: %s", e)
+        log.warning("couldn't configure Hermes login start: %s", e)
     log.info("==== Dark Horse app starting (port %s, gateway %s, background %s)", port, gateway, background)
     return App(port, gateway, background).run()
 

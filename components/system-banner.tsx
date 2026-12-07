@@ -80,10 +80,8 @@ export function SystemBanner() {
           next = {
             key: "gateway",
             tone: "error",
-            title: "Hermes isn't running, so Chat and skills can't answer.",
-            fix: h.outbox
-              ? `${h.outbox} message${h.outbox === 1 ? "" : "s"} saved on disk will send when it's back. The Dark Horse tray app restarts it within a minute, or use Restart in Settings.`
-              : "The Dark Horse tray app restarts it within a minute, or use Restart in Settings. Messages you send meanwhile wait on disk and send when it's back.",
+            title: "Hermes offline — reconnecting",
+            fix: h.outbox ? `${h.outbox} message${h.outbox === 1 ? "" : "s"} queued on disk and will send when it reconnects.` : "Chat history, threads, the browser panel and vault stay available offline.",
           };
         } else if (h.model && (h.model.state === "down" || h.model.state === "degraded")) {
           next = {
