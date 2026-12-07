@@ -195,7 +195,7 @@ function HabitRow({ h, date, post, busy, timers, setTimers }: {
   } else if (h.unit === "check") {
     control = (
       <button disabled={busy} onClick={() => log(done ? "undo" : "done")} aria-label={done ? "Undo" : "Done"}
-        className="flex h-9 w-9 items-center justify-center rounded-full border-2 transition-colors"
+        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 transition-colors"
         style={{ borderColor: h.color, background: done ? h.color : "transparent" }}>
         {done && <Check className="h-5 w-5 text-black" />}
       </button>
@@ -235,7 +235,7 @@ function HabitRow({ h, date, post, busy, timers, setTimers }: {
   }
 
   const unitLabel = quit
-    ? h.unit === "check" ? "stay off it" : `limit ${h.limit}${h.unit === "minutes" ? " min" : ""}`
+    ? h.unit === "check" ? "stay off it" : `${v ? `${v} of ` : "limit "}${h.limit}${h.unit === "minutes" ? " min" : ""}`
     : h.unit === "count" ? `${v} of ${h.goal}` : h.unit === "minutes" ? `${v} of ${h.goal} min` : h.unit === "checklist" ? `${h.steps.length} steps` : "";
   const next = MILESTONES.find((m) => m > h.stats.streak);
 
@@ -292,8 +292,8 @@ const blank = (): Draft => ({
   keystone: false, rule: { cue: "", reward: "", routine: "" }, start: new Date().toLocaleDateString("en-CA"),
 });
 
-function Editor({ initial, groups, onSave, onCancel, busy }: {
-  initial: Draft; groups: string[]; busy: boolean; onSave: (d: Draft) => void; onCancel: () => void;
+function Editor({ initial, groups, onSave, onCancel, busy, error }: {
+  initial: Draft; groups: string[]; busy: boolean; onSave: (d: Draft) => void; onCancel: () => void; error?: string;
 }) {
   const [d, setD] = useState<Draft>(initial);
   const [steps, setSteps] = useState(initial.steps.join(", "));
@@ -347,7 +347,7 @@ function Editor({ initial, groups, onSave, onCancel, busy }: {
               <div className="flex flex-wrap gap-1">
                 {WD.map((w, i) => (
                   <button key={w} className={cn(btn, sc.days.includes(i) && "border-[hsl(var(--accent-base))] text-[hsl(var(--accent-base))]")}
-                    onClick={() => set("schedule", { ...sc, days: sc.days.includes(i) ? sc.days.filter((x) => x !== i) : [...sc.days, i].sort() })}>{w}</button>
+                    onClick={() => setD((x) => ({ ...x, schedule: { ...x.schedule, days: x.schedule.days.includes(i) ? x.schedule.days.filter((y) => y !== i) : [...x.schedule.days, i].sort() } }))}>{w}</button>
                 ))}
               </div>
             )}
@@ -395,7 +395,8 @@ function Editor({ initial, groups, onSave, onCancel, busy }: {
           </div>
         )}
       </div>
-      <div className="mt-4 flex justify-end gap-2">
+      <div className="mt-4 flex items-center justify-end gap-2">
+        {error && <p className="mr-auto text-sm text-[hsl(var(--status-err))]">{error}</p>}
         <button className={btn} onClick={onCancel}>Cancel</button>
         <button className={cn(btn, "border-transparent bg-[hsl(var(--accent-base))] text-white")} disabled={busy || !d.name.trim()}
           onClick={() => onSave({ ...d, steps: steps.split(",").map((x) => x.trim()).filter(Boolean), reminders: rem.split(",").map((x) => x.trim()).filter(Boolean) })}>
@@ -429,6 +430,18 @@ export function HabitsView({ token, agent }: { token: string; agent: string }) {
   if (!data) return <div className={cn("flex items-center gap-2 text-sm", dim)}><Loader2 className="h-4 w-4 animate-spin" /> Loading habits…</div>;
 
   const live = data.habits.filter((h) => !h.archived);
+  const topAwards = (() => {
+    const best = new Map<string, { n: number; a: HabitsView["awards"][number] }>();
+    const rest: HabitsView["awards"] = [];
+    for (const a of data.awards) {
+      const [kind, hid, n] = a.key.split(":");
+      if ((kind === "streak" || kind === "total") && n) {
+        const k = `${kind}:${hid}`;
+        if (!best.has(k) || Number(n) > best.get(k)!.n) best.set(k, { n: Number(n), a });
+      } else rest.push(a);
+    }
+    return [...rest, ...Array.from(best.values()).map((x) => x.a)].sort((a, b) => b.date.localeCompare(a.date));
+  })();
   const groups = Array.from(new Set(live.map((h) => h.group).filter(Boolean)));
   const ydate = new Date(new Date(data.date + "T00:00:00").getTime() - 86400000).toLocaleDateString("en-CA");
   const dayOf = (h: Habit) => (yesterday ? h.stats.heat.find((x) => x.d === ydate)?.s : h.today.status);
@@ -444,7 +457,7 @@ export function HabitsView({ token, agent }: { token: string; agent: string }) {
     if (ok) setEditing(null);
   };
 
-  if (editing) return <Editor initial={editing} groups={groups} busy={busy} onSave={save} onCancel={() => setEditing(null)} />;
+  if (editing) return <Editor initial={editing} groups={groups} busy={busy} onSave={save} onCancel={() => { setEditing(null); setNote(null); }} error={note?.err ? note.text : undefined} />;
 
   return (
     <div className="space-y-4">
@@ -458,8 +471,8 @@ export function HabitsView({ token, agent }: { token: string; agent: string }) {
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex rounded-md border border-[hsl(var(--border-default))] p-0.5">
           {(["today", "stats", "awards", "manage"] as Tab[]).map((t) => (
-            <button key={t} onClick={() => setTab(t)}
-              className={cn("rounded px-3 py-1 text-xs capitalize", tab === t ? "bg-[hsl(var(--bg-elevated))] font-medium" : dim)}>{t}</button>
+            <button key={t} onClick={() => setTab(t)} data-tab={t}
+              className={cn("rounded px-3 py-1 text-xs", tab === t ? "bg-[hsl(var(--bg-elevated))] font-medium" : dim)}>{t[0].toUpperCase() + t.slice(1)}</button>
           ))}
         </div>
         {groups.length > 0 && tab !== "awards" && (
@@ -576,9 +589,9 @@ export function HabitsView({ token, agent }: { token: string; agent: string }) {
         <div className="grid gap-3 md:grid-cols-2">
           <Card className="p-4">
             <p className="label-uppercase mb-2 flex items-center gap-1.5"><Award className="h-3.5 w-3.5" /> Earned</p>
-            {data.awards.length === 0 ? <p className={cn("text-sm", dim)}>The first one comes with your first check-in.</p> : (
+            {topAwards.length === 0 ? <p className={cn("text-sm", dim)}>The first one comes with your first check-in.</p> : (
               <ul className="space-y-1.5 text-sm">
-                {data.awards.map((a) => (
+                {topAwards.map((a) => (
                   <li key={a.key} className="flex justify-between gap-3"><span>{a.label}</span><span className={cn("font-mono text-[11px]", dim)}>{a.date}</span></li>
                 ))}
               </ul>
