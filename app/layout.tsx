@@ -8,6 +8,7 @@ import { SystemBanner } from "@/components/system-banner";
 import { ThemeProvider } from "@/components/theme-provider";
 import { VoiceDock } from "@/components/voice/voice-dock";
 import { TaskNotifier } from "@/components/task-notifier";
+import { HabitReminders } from "@/components/habits/habit-reminders";
 import { Autocorrect } from "@/components/autocorrect/autocorrect";
 import { ChromeGate } from "@/components/chrome-gate";
 import { SettingsSync } from "@/components/settings-sync";
@@ -59,6 +60,7 @@ export default function RootLayout({
             docks={<>
               <VoiceDock token={getOrCreateToken()} agent={getConfig().agent_name || "Celeste"} />
               <TaskNotifier token={getOrCreateToken()} agent={getConfig().agent_name || "Celeste"} />
+              <HabitReminders token={getOrCreateToken()} />
               <Autocorrect agent={getConfig().agent_name || "Celeste"} />
               <SettingsSync token={getOrCreateToken()} />
               <OrbBridge token={getOrCreateToken()} />

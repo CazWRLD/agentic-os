@@ -12,6 +12,7 @@ import { getConfig } from "@/lib/config";
 import { getOrCreateToken } from "@/lib/auth";
 import { DailyBrief } from "@/components/home/daily-brief";
 import { AskBar } from "@/components/home/ask-bar";
+import { HabitsTile } from "@/components/home/habits-tile";
 
 function greeting(d: Date): string {
   const h = d.getHours();
@@ -153,6 +154,7 @@ export default async function HomePage() {
             <div className="md:col-span-2 xl:col-span-2">
               <StandupTile brief={brief} />
             </div>
+            <HabitsTile token={getOrCreateToken()} />
             <SkillQuickLaunch />
             <div className="md:col-span-2">
               <ActivityFeed items={activity} />

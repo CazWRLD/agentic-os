@@ -3,6 +3,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import {
+  Flame,
   FolderKanban,
   LayoutDashboard,
   Sparkles,
@@ -53,6 +54,7 @@ const groups: { name: string; items: NavItem[] }[] = [
     items: [
       { href: "/", label: "Brain", icon: Orbit, keywords: "home ask command" },
       { href: "/today", label: "Today", icon: LayoutDashboard, keywords: "dashboard standup" },
+      { href: "/habits", label: "Habits", icon: Flame, keywords: "streaks discipline grit hard thing check-in routine" },
       { href: "/chat", label: "Chat", icon: MessageSquare, keywords: "talk celeste hermes" },
       { href: "/projects", label: "Projects", icon: FolderKanban, keywords: "workspaces parallel side by side workstreams threads multitask" },
       { href: "/chat?learn=1", label: "Learn", icon: GraduationCap, keywords: "learning station study browse web read quiz notes together internet" },

@@ -11,7 +11,8 @@ through Hermes' google-workspace skill (scripts/google_api.py) with the assistan
   python daily_brief.py --cached     print the last saved brief without rebuilding
   python daily_brief.py --quiet      build and save only (for the scheduled job)
 
-The headline ends with the daily hard-thing check-in when one is set (scripts/hard_thing.py).
+The headline ends with the habit check-in (scripts/habits.py): the hard thing first, then whatever
+else needs you (an unlogged yesterday, a never-miss-twice nudge, Monday's recap, what's on today).
 
 The Hermes profile is the Console's (hermes_profile in ~/.hermes/agentic-os/config.json), else HERMES_HOME.
 """
@@ -170,11 +171,11 @@ def priorities() -> dict:
 
 
 def hard_thing(now: dt.datetime) -> dict:
-    """The daily discipline check-in (scripts/hard_thing.py). Local state only; never breaks the brief."""
+    """The habit check-in (scripts/habits.py). Local state only; never breaks the brief."""
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
-        import hard_thing as ht
-        return ht.summary(ht.load(), now.date())
+        import habits as hb
+        return hb.brief(hb.load(), now.date())
     except Exception as e:  # noqa: BLE001 - a bad state file must not take the brief down
         return {"active": False, "line": "", "error": str(e)[:200]}
 
