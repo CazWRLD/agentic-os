@@ -11,6 +11,7 @@ import { CelesteCard } from "@/components/settings/celeste-card";
 import { AutocorrectSettings } from "@/components/settings/autocorrect-settings";
 import { SaveSettingsButton } from "@/components/settings/save-settings-button";
 import { SearchEngineSettings } from "@/components/settings/search-engine-settings";
+import { ShutdownCard } from "@/components/settings/shutdown-card";
 
 export const dynamic = "force-dynamic";
 
@@ -38,6 +39,7 @@ export default async function SettingsPage() {
         <BrainViewSettings />
         <AutocorrectSettings />
         <SearchEngineSettings agent={cfg.agent_name || "Celeste"} />
+        <ShutdownCard token={getOrCreateToken()} />
         <Card>
           <CardHeader>
             <CardTitle className="text-sm font-medium">Runtime config</CardTitle>
