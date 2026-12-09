@@ -4,6 +4,24 @@ import { validateToken } from "@/lib/auth";
 import { getConfig } from "@/lib/config";
 import { trayAlive } from "@/lib/celeste-ops";
 import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { hermes } from "@/lib/hermes";
+
+export async function GET(req: NextRequest) {
+  if (!validateToken(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  const port = getConfig().port;
+  const consoleRunning = true; // This route is served by the Console itself.
+  const gateway = await hermes().status().catch(() => null);
+  let orbRunning = false;
+  try {
+    const orb = JSON.parse(readFileSync(join(homedir(), ".hermes", "agentic-os", `orb-${port}.json`), "utf8")) as { port: number };
+    const token = readFileSync(join(homedir(), ".hermes", "agentic-os", "token"), "utf8").trim();
+    orbRunning = await fetch(`http://127.0.0.1:${orb.port}/`, { headers: { "x-aos-token": token }, cache: "no-store" })
+      .then((r) => r.ok).catch(() => false);
+  } catch { /* orb not running or not configured */ }
+  return NextResponse.json({ console: consoleRunning, darkHorse: trayAlive(), hermes: !!gateway?.running, circle: orbRunning });
+}
 
 export const dynamic = "force-dynamic";
 
