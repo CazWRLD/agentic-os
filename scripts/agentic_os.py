@@ -822,6 +822,22 @@ class App:
 
     # ---- gateway
 
+    def start_gateway_async(self) -> None:
+        """Start Hermes without holding Console startup behind its slow first boot."""
+        with self.lock:
+            if self.gateway_starting:
+                return
+            self.gateway_starting = True
+        self.set_status("Starting Hermes in the background.", gateway="starting")
+
+        def start() -> None:
+            try:
+                self.start_gateway()
+            finally:
+                self.gateway_starting = False
+
+        threading.Thread(target=start, name="Hermes startup", daemon=True).start()
+
     def gateway_up(self) -> bool:
         return sc.listening(self.gw_port) and sc.responsive(self.gw_port)
 
@@ -1399,8 +1415,8 @@ class App:
     # ---- watching
 
     def check_model(self) -> None:
-        if self.job_active:
-            return  # Hermes is down on purpose; don't warn about the model
+        if self.job_active or self.gateway_starting:
+            return  # Hermes is down on purpose or still booting; don't warn about the model
         h = get_json(self.url + "api/health?full=1", timeout=10)
         m = (h or {}).get("model") or {}
         state = m.get("state", "unknown")
@@ -1502,7 +1518,7 @@ class App:
                 elif self.hermes_updating():
                     self.set_status("Hermes is updating. Waiting for it to finish.", gateway="updating")
                 else:
-                    self.start_gateway()
+                    self.start_gateway_async()
             self.ensure_console()
             self.ensure_orb()
             if not self.background and self.status["console"] == "running" \
