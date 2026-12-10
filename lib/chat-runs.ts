@@ -25,6 +25,7 @@ import { forgetPanelShot } from "./panel-shot";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { readMedia, mediaPath } from "./media";
 
 /** What a page receives, as NDJSON lines (see app/api/chat/route.ts). */
 export type RunEvent =
@@ -103,7 +104,7 @@ const g = globalThis as unknown as { __aosRuns?: Map<string, Live> };
 const runs: Map<string, Live> = (g.__aosRuns ??= new Map());
 
 /** Messages sent to a chat while it was mid-turn: each starts its own turn once the current one ends. */
-type Queued = { text: string; instructions: string; background: boolean; model?: string; provider?: string; image?: string };
+type Queued = { text: string; instructions: string; background: boolean; model?: string; provider?: string; image?: string; images?: string[] };
 const queue: Map<string, Queued[]> = ((globalThis as unknown as { __aosQueue?: Map<string, Queued[]> }).__aosQueue ??= new Map());
 
 /** Project reports waiting for a chat that was mid-turn when they arrived. */
@@ -278,6 +279,7 @@ export function startTurn(opts: {
   edit?: { index: number; was: string };
   /** The browser panel's screenshot for this message (a data URL); kept in memory only, then forgotten (lib/panel-shot.ts). */
   image?: string;
+  images?: string[];
   /** Global/per-thread Hermes route, captured for this turn so changes never alter an in-flight run. */
   model?: string;
   provider?: string;
@@ -302,7 +304,7 @@ export function startTurn(opts: {
   if (opts.edit && thread && activeRun(thread.id)) return { ok: false, status: 409, error: "Wait for this reply to finish (or stop it) before editing a message." };
   if (thread && activeRun(thread.id)) {
     if (!opts.queue) return { ok: false, status: 409, error: "This chat is still working on your last message. Stop it, or start a new chat." };
-    const q = [...(queue.get(thread.id) ?? []), { text: opts.text, instructions: opts.instructions, background: !!opts.background, model: opts.model, provider: opts.provider, ...(opts.image ? { image: opts.image } : {}) }];
+    const q = [...(queue.get(thread.id) ?? []), { text: opts.text, instructions: opts.instructions, background: !!opts.background, model: opts.model, provider: opts.provider, ...(opts.image ? { image: opts.image } : {}), ...(opts.images?.length ? { images: opts.images } : {}) }];
     queue.set(thread.id, q);
     return { ok: true, queued: true, threadId: thread.id, position: q.length };
   }
@@ -347,7 +349,7 @@ export function startTurn(opts: {
     started: now, events: [], listeners: new Set(), turn, steps: [], stopRequested: false,
   };
   runs.set(thread.id, live);
-  void drive(live, thread, opts.text, history, instructions, opts.image);
+  void drive(live, thread, opts.text, history, instructions, opts.image, undefined, opts.images);
   return { ok: true, live };
 }
 
@@ -448,7 +450,7 @@ async function waitForHermes(live: Live, ms: number): Promise<boolean> {
  * and a run Hermes lost in a restart is started again once, from what was said so far.
  * `adopt`: a run already going in Hermes (the Console restarted mid-turn): read it instead of starting one.
  */
-async function drive(live: Live, t: ChatThread, text: string, history: ReturnType<typeof historyFor>, instructions: string, image?: string, adopt?: string) {
+async function drive(live: Live, t: ChatThread, text: string, history: ReturnType<typeof historyFor>, instructions: string, image?: string, adopt?: string, images?: string[]) {
   const { turn, steps } = live;
   const parts = turn.parts;
   const appendText = (s: string) => {
@@ -590,6 +592,7 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
   let input = text;
   let hist = history;
   let img = image;
+  let imgs = images;
   let next = adopt;
   try {
     for (let attempt = 0; ; attempt++) {
@@ -597,7 +600,7 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
         let runId = next;
         next = undefined;
         if (!runId) {
-          runId = (await hermes().startRun({ input, conversationHistory: hist, instructions, image: img, model: live.model, provider: live.provider })).run_id;
+          runId = (await hermes().startRun({ input, conversationHistory: hist, instructions, image: img, images: imgs, model: live.model, provider: live.provider })).run_id;
           turn.seq = undefined;
           emit(live, { type: "start", run_id: runId });
         }
@@ -615,6 +618,7 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
           hist = [...history, { role: "user", content: text }, ...(so.trim() ? [{ role: "assistant" as const, content: so.slice(-8000) }] : [])];
           input = RESUME_PROMPT;
           img = undefined;
+          imgs = undefined;
           if (so.trim() && !so.endsWith("\n")) { appendText("\n\n"); emit(live, { type: "text", text: "\n\n" }); }
           continue;
         }
@@ -679,7 +683,7 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
     if (next?.length && !live.discarded && turn.status !== "stopped") {
       const [first, ...rest] = next;
       if (rest.length) queue.set(t.id, rest); else queue.delete(t.id);
-      setTimeout(() => { try { startTurn({ text: first.text, threadId: t.id, instructions: first.instructions, background: first.background, model: first.model, provider: first.provider, queue: true, image: first.image }); } catch { /* dropped */ } }, 300);
+      setTimeout(() => { try { startTurn({ text: first.text, threadId: t.id, instructions: first.instructions, background: first.background, model: first.model, provider: first.provider, queue: true, image: first.image, images: first.images }); } catch { /* dropped */ } }, 300);
     } else if (next && turn.status === "stopped") queue.delete(t.id); // Stop clears what was waiting too
   }
 }
@@ -779,6 +783,26 @@ export function forward(opts: { text: string; note?: string; title?: string; fro
   const agent = agentName();
   const from = opts.from && readThread(opts.from) ? readThread(opts.from)! : null;
   const quote = opts.text.trim().slice(0, 12_000);
+  const imageIds = [...opts.text.matchAll(/\[Attached image #([a-z0-9-]+):[^\]]+\]/gi)].map((m) => m[1]);
+  const images: string[] = [];
+  let totalImageBytes = 0;
+  for (const id of [...new Set(imageIds)]) {
+    const item = readMedia(id);
+    if (!item || item.kind !== "image") return { ok: false, status: 404, error: "An attached image is no longer available, so it can’t be forwarded. Reattach it and try again." };
+    if (item.size > 12 * 1024 * 1024 || totalImageBytes + item.size > 24 * 1024 * 1024) {
+      return { ok: false, status: 413, error: "Images over 12 MB each or 24 MB total can’t be forwarded yet." };
+    }
+    try {
+      const data = readFileSync(mediaPath(item));
+      if (data.length > 12 * 1024 * 1024 || totalImageBytes + data.length > 24 * 1024 * 1024) {
+        return { ok: false, status: 413, error: "Images over 12 MB each or 24 MB total can’t be forwarded yet." };
+      }
+      totalImageBytes += data.length;
+      images.push(`data:${item.mime};base64,${data.toString("base64")}`);
+    } catch {
+      return { ok: false, status: 404, error: "An attached image file is missing, so it can’t be forwarded." };
+    }
+  }
   if (!quote && !opts.note?.trim()) return { ok: false, status: 400, error: "Nothing to forward." };
   const ask = (opts.note?.trim() || "Take this and run with it: work out what it needs, do it, and report back.") +
     (quote ? `\n\nForwarded${from ? ` from “${from.title}”` : ""}:\n${quote.split("\n").map((l) => `> ${l}`).join("\n")}` : "");
@@ -788,9 +812,9 @@ export function forward(opts: { text: string; note?: string; title?: string; fro
   const note = opts.note?.trim().replace(/\s+/g, " ").replace(/[.!]+$/, "") ?? "";
   const title = opts.title?.trim() || (note ? (note.length <= 60 ? note : undefined) : from && from.id !== mainThreadId() ? `Follow-up: ${from.title}` : undefined);
   const res = t.kind === "chat"
-    ? startTurn({ text: ask, threadId: t.id, queue: true, background: true, instructions: threadInstructions(agent, reportTo, "forward") })
+    ? startTurn({ text: ask, threadId: t.id, queue: true, background: true, images, instructions: threadInstructions(agent, reportTo, "forward") })
     : startTurn({
-        text: ask, title, background: true, reportTo, origin: "forward",
+        text: ask, title, background: true, reportTo, origin: "forward", images,
         ...(t.kind === "project" ? { project: t.id } : {}),
         instructions: threadInstructions(agent, reportTo, "forward"),
       });

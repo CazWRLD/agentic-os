@@ -372,14 +372,18 @@ class HermesClient {
      * image part so a vision model sees the pixels. Used for the browser panel's screenshot.
      */
     image?: string;
+    /** Multiple uploaded images forwarded into a chat. */
+    images?: string[];
     model?: string;
     provider?: string;
   }): Promise<RunStartResponse> {
+    const images = options.images?.length ? options.images : options.image ? [options.image] : [];
     const body: Record<string, unknown> = {
-      input: options.image
-        ? [{ role: "user", content: [{ type: "text", text: options.input }, { type: "image_url", image_url: { url: options.image } }] }]
+      input: images.length
+        ? [{ role: "user", content: [{ type: "text", text: options.input }, ...images.map((url) => ({ type: "image_url", image_url: { url } }))] }]
         : options.input,
     };
+
     if (options.instructions) body.instructions = options.instructions;
     if (options.sessionId) body.session_id = options.sessionId;
     if (options.previousResponseId)

@@ -1195,6 +1195,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
                       onForward={(t) => setForwarding({ text: replyOf(t), from: threadId ?? undefined, label: "this report", title: t.from?.title })} />
                   : g.turn.role === "user"
                   ? <UserBubble key={`${g.at}-${g.turn.at}`} text={g.turn.content} token={token} onLink={openLink} busy={running}
+                      onForward={() => setForwarding({ text: "content" in g.turn ? g.turn.content : "", from: threadId ?? undefined, label: "your message" })}
                       onEdit={threadId ? (t) => void editSent(g.at, t) : undefined}
                       version={g.turn.versions?.length ? { ...versionOf(g.turn), pick: (to) => void pickVersion(g.at, to) } : undefined} />
                   : <AssistantBlock key={g.at} turn={g.turn} live={running && g.at === turns.length - 1} agent={agent} onLink={openLink} onSpeak={voice.readAloud}
@@ -1629,8 +1630,9 @@ function rejoinSent(typed: string, original: string): string {
   return [typed.trim(), ...splitSent(original).kept].join("\n");
 }
 
-export function UserBubble({ text, token, onLink, onEdit, busy, version }: {
+export function UserBubble({ text, token, onLink, onEdit, onForward, busy, version }: {
   text: string; token: string; onLink: (u: string) => void;
+  onForward?: () => void;
   /** Editing is on (the Chat page): save the new text, and the reply starts again from it. */
   onEdit?: (typed: string) => void;
   /** A reply is streaming: no editing or switching versions until it ends. */
@@ -1683,7 +1685,7 @@ export function UserBubble({ text, token, onLink, onEdit, busy, version }: {
   return (
     <div className="group flex flex-col items-end gap-1">
       <SentMessage text={text} token={token} onLink={onLink} />
-      {(onEdit || (version && version.count > 1)) && (
+      {(onForward || onEdit || (version && version.count > 1)) && (
         <div className="flex items-center gap-0.5 text-[hsl(var(--fg-dim))]">
           {version && version.count > 1 && (
             <span className="flex items-center gap-0.5 text-[11px]" aria-label={`Version ${version.index + 1} of ${version.count}`}>
@@ -1695,6 +1697,12 @@ export function UserBubble({ text, token, onLink, onEdit, busy, version }: {
             </span>
           )}
           <span className="dense opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100"><CopyButton text={splitSent(text).typed} compact /></span>
+          {onForward && (
+            <button type="button" onClick={onForward} title="Forward this message to a thread or project" aria-label="Forward this message"
+              className="dense rounded p-1 opacity-0 transition-opacity hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))] focus-visible:opacity-100 group-hover:opacity-100">
+              <Forward className="h-3.5 w-3.5" />
+            </button>
+          )}
           {onEdit && !busy && (
             <button type="button" onClick={startEdit} title="Edit this message" aria-label="Edit this message"
               className="dense rounded p-1 opacity-0 transition-opacity hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))] focus-visible:opacity-100 group-hover:opacity-100">
