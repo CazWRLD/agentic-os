@@ -869,9 +869,11 @@ class App:
             out.write(f"\n==== {time.ctime()} start gateway ({self.profile})\n")
             out.flush()
             args = [str(exe)] + ([] if self.profile == "default" else ["-p", self.profile])
+            # Keep the supervised gateway out of sight; its output still goes to gateway.log.
+            # DETACHED_PROCESS leaves console-subsystem descendants free to create a visible console.
             self.gateway_proc = subprocess.Popen(args + ["gateway", "run", "--accept-hooks"], stdout=out,
                                                  stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                                 creationflags=DETACHED)
+                                                 creationflags=subprocess.CREATE_NO_WINDOW)
         # A Hermes folder's first start can spend minutes setting up its components before it listens.
         # While the process is alive and working, wait for it (up to 6 minutes) instead of starting a
         # second one next to it; past that, stop it so the next try starts clean.
