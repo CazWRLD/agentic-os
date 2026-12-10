@@ -577,6 +577,9 @@ class App:
             log.exception("could not start the orb")
 
     def stop_orb(self) -> None:
+        # Capture descendants before WM_CLOSE: once the controller exits, their parent links
+        # may no longer lead back to its PID, so a later tree walk can miss an orphan.
+        tree = sc.child_tree(self.orb_proc.pid) if self.orb_proc and self.orb_proc.poll() is None else []
         hwnd = user32.FindWindowW(f"AgenticOSOrb-{self.port}", None)
         if hwnd:
             user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)  # lets it put the OS window back first
@@ -584,7 +587,14 @@ class App:
             try:
                 self.orb_proc.wait(4)
             except subprocess.TimeoutExpired:
-                self.orb_proc.kill()
+                # child_tree is already ordered children-first and includes the controller last.
+                for pid in tree:
+                    sc.terminate(pid)
+            else:
+                # A graceful controller exit can still leave helper processes behind.
+                for pid in tree[:-1]:
+                    sc.terminate(pid)
+            self.orb_proc.wait(timeout=5)
 
     def orb_cmd(self, body: dict) -> bool:
         """Send the orb controller a command (same shape the /orb page uses)."""
