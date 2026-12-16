@@ -110,6 +110,21 @@ function readPool(): Record<string, PoolEntry[]> {
 
 export type ExplainedError = { summary: string; fix?: string; raw: string };
 
+/** Providers people sign in to, rather than paste a key for, and the command that does it. */
+const SIGN_IN: Record<string, { name: string; cmd: string }> = {
+  anthropic: { name: "Claude", cmd: "auth add anthropic" },
+  "openai-codex": { name: "ChatGPT", cmd: "auth add openai-codex" },
+  nous: { name: "Nous", cmd: "model" },
+};
+
+function signIn(provider: string, expired: boolean): { reason: string; fix: string } {
+  const s = SIGN_IN[provider] ?? { name: provider, cmd: `auth add ${provider}` };
+  return {
+    reason: expired ? `The ${s.name} sign-in expired.` : `Not signed in to ${s.name}.`,
+    fix: `Sign in: run \`${hermesCmd(s.cmd)}\` in a terminal.`,
+  };
+}
+
 function providerIn(raw: string): string | null {
   const m =
     raw.match(/provider=([\w-]+)/) ??
@@ -143,14 +158,23 @@ export function explainModelError(input: unknown): ExplainedError {
       raw,
     };
   }
-  if (/OAuth access token has expired|token has expired|re-?authenticate/i.test(raw)) {
+  const none = raw.match(/No (\w+) credentials found/i);
+  if (none) {
+    const s = signIn(none[1].toLowerCase(), false);
+    return { summary: s.reason, fix: s.fix, raw };
+  }
+  if (/API key expired/i.test(raw)) {
     return {
-      summary: `Your model sign-in expired${who}.`,
-      fix: `Sign in again: run \`${hermesCmd(`auth refresh ${prov ?? "anthropic"}`)}\`, or \`${hermesCmd(`auth add ${prov ?? "anthropic"}`)}\` if that fails.`,
+      summary: `The API key expired${who}.`,
+      fix: `Put a new key in the Hermes profile's .env, then restart Hermes from the tray icon.`,
       raw,
     };
   }
-  if (/\b402\b|requires more credits|insufficient[_ ](credit|balance|quota|funds)|credit balance is too low|billing/i.test(raw)) {
+  if (/OAuth access token has expired|token has expired|refresh token|invalid_grant|re-?authenticate/i.test(raw)) {
+    const s = signIn(prov ?? "anthropic", true);
+    return { summary: s.reason, fix: s.fix, raw };
+  }
+  if (/\b402\b|requires more credits|insufficient[_ ](credit|balance|quota|funds)|credit balance is too low|billing account|payment required/i.test(raw)) {
     const page = prov ? CREDIT_PAGES[prov] : undefined;
     return {
       summary: `The model account is out of credits${who}.`,
@@ -201,9 +225,23 @@ export function explainModelError(input: unknown): ExplainedError {
   return { summary: first, raw };
 }
 
+const RATE_LIMIT = /rate limiting or overloaded/;
+
+/**
+ * Hermes reports only the last thing it tried. When the main model couldn't answer at all and the
+ * last backup hit a rate limit, "wait a minute" is wrong advice: name what's wrong with the main one.
+ */
+function causeOf(input: unknown): ExplainedError {
+  const e = explainModelError(input);
+  if (!RATE_LIMIT.test(e.summary)) return e;
+  const main = providerList().providers[0];
+  if (main?.state !== "down" || !main.reason || RATE_LIMIT.test(main.reason)) return e;
+  return { summary: `${main.reason} The backup models couldn't answer either.`, fix: main.fix, raw: e.raw };
+}
+
 /** One line for a chat bubble or the voice dock. */
 export function modelErrorMessage(input: unknown): string {
-  const e = explainModelError(input);
+  const e = causeOf(input);
   return e.fix ? `${e.summary} ${e.fix}` : e.summary;
 }
 
@@ -245,6 +283,8 @@ function entryDown(e: PoolEntry, now: number): { down: boolean; reason?: string;
   }
   const status = (e.last_status ?? "").toLowerCase();
   if (!status || status === "ok") return { down: false };
+  // A dead sign-in never comes back by itself, however long ago it died.
+  if (status === "dead") return { down: true, raw: "invalid_grant" };
   const at = e.last_status_at ? e.last_status_at * 1000 : 0;
   if (at && now - at > POOL_ERROR_TTL_MS) return { down: false };
   const raw = [e.last_error_code, e.failure_reason, e.last_error_message].filter(Boolean).join(" ");
@@ -257,14 +297,25 @@ function providerHealth(
   role: ProviderHealth["role"],
   pool: Record<string, PoolEntry[]>,
   customProviders: Record<string, { key_env?: string }>,
+  logins: Logins,
   now: number,
 ): ProviderHealth {
   const entries = pool[provider] ?? [];
   if (entries.length) {
     const checks = entries.map((e) => entryDown(e, now));
     if (checks.some((c) => !c.down)) return { provider, model, role, state: "ok" };
-    const ex = explainModelError(`${provider} ${checks[0].raw ?? ""}`);
+    const ex = explainModelError(`provider=${provider} ${checks[0].raw ?? ""}`);
     return { provider, model, role, state: "down", reason: ex.summary, fix: ex.fix };
+  }
+  // Sign-in providers keep their login in auth.json's own section, not the pool. One whose login was
+  // refused keeps last_auth_error and loses its tokens.
+  if (SIGN_IN[provider]) {
+    const login = logins[provider];
+    const env = PROVIDER_ENV[provider];
+    if ((env && (process.env[env] || profileEnv(env))) || login?.tokens || login?.refresh_token || login?.access_token) {
+      return { provider, model, role, state: "unknown" };
+    }
+    return { provider, model, role, state: "down", ...signIn(provider, !!login?.last_auth_error) };
   }
   // No pool entry: look for the key the provider reads.
   const custom = customProviders[provider];
@@ -280,24 +331,47 @@ function providerHealth(
   return { provider, model, role, state: "unknown" };
 }
 
-export function modelHealth(): ModelHealth {
+type Logins = Record<string, { tokens?: unknown; refresh_token?: unknown; access_token?: unknown; last_auth_error?: unknown } | undefined>;
+
+function readLogins(): Logins {
+  try {
+    return (JSON.parse(readFileSync(join(hermesHome(), "auth.json"), "utf8")) as { providers?: Logins }).providers ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/** The main model first, then each fallback, with what's wrong with it. */
+function providerList(): { providers: ProviderHealth[] } {
   const now = Date.now();
   const cfg = readYaml(join(hermesHome(), "config.yaml"));
   const model = (cfg.model ?? {}) as { default?: string; provider?: string };
   const fallbacks = (Array.isArray(cfg.fallback_providers) ? cfg.fallback_providers : []) as Array<{
     provider?: string;
     model?: string;
+    key_env?: string;
   }>;
   const custom = (cfg.providers ?? {}) as Record<string, { key_env?: string }>;
   const pool = readPool();
+  const logins = readLogins();
 
-  let providers: ProviderHealth[] = [];
-  if (model.provider) providers.push(providerHealth(model.provider, model.default ?? null, "primary", pool, custom, now));
+  const providers: ProviderHealth[] = [];
+  if (model.provider) providers.push(providerHealth(model.provider, model.default ?? null, "primary", pool, custom, logins, now));
   for (const f of fallbacks) {
-    if (f.provider) providers.push(providerHealth(f.provider, f.model ?? null, "fallback", pool, custom, now));
+    if (!f.provider) continue;
+    const own = f.key_env ? { ...custom, [f.provider]: { key_env: f.key_env } } : custom;
+    providers.push(providerHealth(f.provider, f.model ?? null, "fallback", pool, own, logins, now));
   }
+  return { providers };
+}
+
+export function modelHealth(): ModelHealth {
+  const now = Date.now();
+  const listed = providerList().providers;
   const chainStatus = readFallbackStatus();
-  providers = overlayFallbackStatus(providers, chainStatus, now, `Run \`${hermesCmd("fallback check --live")}\` for details.`);
+  // Where our own check already knows what's wrong, it has the exact fix; keep that over the generic one.
+  const providers = overlayFallbackStatus(listed, chainStatus, now, `Run \`${hermesCmd("fallback check --live")}\` for details.`)
+    .map((p, i) => (listed[i].state === "down" && p.state === "down" ? { ...p, reason: listed[i].reason, fix: listed[i].fix } : p));
   const tiers = tierSummary(chainStatus, now);
   const tierNote = tiers ? ` Backups: ${tiers}.` : "";
 
@@ -309,7 +383,7 @@ export function modelHealth(): ModelHealth {
   const fallbackUp = providers.slice(1).some((p) => p.state !== "down");
 
   if (lastError) {
-    const ex = explainModelError(lastError.message);
+    const ex = causeOf(lastError.message);
     return { state: "down", summary: ex.summary, fix: ex.fix, providers, lastError };
   }
   if (!primary) return { state: "unknown", summary: "No model is configured in Hermes.", fix: `Pick one: \`${hermesCmd("model")}\`.`, providers };

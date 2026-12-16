@@ -1430,6 +1430,12 @@ class App:
             self.toast(f"model:{m.get('summary')}", title, f"{m.get('summary', '')} {fix}".strip(), level)
         else:
             self.notified = {k for k in self.notified if not k.startswith("model:")}
+        s = (h or {}).get("settings") or {}
+        if s.get("state") == "damaged":
+            self.toast(f"settings:{s.get('summary')}", "Celeste's settings need restoring",
+                       f"{s.get('summary', '')} Open Dark Horse to put the last good copy back.", NIIF_ERROR)
+        elif s:
+            self.notified = {k for k in self.notified if not k.startswith("settings:")}
 
     def check_update(self) -> None:
         if self.building or self.swapping:

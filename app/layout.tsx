@@ -56,7 +56,7 @@ export default function RootLayout({
         <ThemeProvider>
           <ChromeGate
             nav={<Nav token={getOrCreateToken()} agent={getConfig().agent_name || "Celeste"} skills={profileSkills().map(({ name, suite, description }) => ({ name, suite, description: description.slice(0, 140) }))} />}
-            top={<><TopBar agent={getConfig().agent_name || "Celeste"} token={getOrCreateToken()} /><SystemBanner /></>}
+            top={<><TopBar agent={getConfig().agent_name || "Celeste"} token={getOrCreateToken()} /><SystemBanner token={getOrCreateToken()} /></>}
             docks={<>
               <VoiceDock token={getOrCreateToken()} agent={getConfig().agent_name || "Celeste"} />
               <TaskNotifier token={getOrCreateToken()} agent={getConfig().agent_name || "Celeste"} />

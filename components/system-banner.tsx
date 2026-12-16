@@ -15,10 +15,11 @@ type Health = {
   gateway?: { running: boolean };
   outbox?: number;
   model?: { state: "ok" | "degraded" | "down" | "unknown"; summary: string; fix?: string };
+  settings?: { state: "ok" | "damaged" | "unknown"; missing: string[]; summary?: string; lastGood?: number };
   celeste_job?: { action: string; state: string; step?: string } | null;
 };
 
-type Notice = { key: string; tone: "error" | "warn" | "info"; title: string; fix?: string; action?: "reload" };
+type Notice = { key: string; tone: "error" | "warn" | "info"; title: string; fix?: string; action?: "reload" | "settings"; canKeep?: boolean };
 
 const POLL_MS = 45_000;
 const RETRY_MS = 4_000;
@@ -39,7 +40,9 @@ function Fix({ text }: { text: string }) {
   );
 }
 
-export function SystemBanner() {
+export function SystemBanner({ token }: { token: string }) {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const buildRef = useRef<string | null>(null);
@@ -76,6 +79,19 @@ export function SystemBanner() {
             fix: h.celeste_job.step ? `Now: ${h.celeste_job.step}. Details in Settings.` : undefined,
           };
           delay = 5_000;
+        } else if (h.settings?.state === "damaged") {
+          // Before the gateway and model notices: a gutted settings file causes both.
+          const when = h.settings.lastGood
+            ? new Date(h.settings.lastGood).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+            : null;
+          next = {
+            key: `settings:${h.settings.summary}`,
+            tone: "error",
+            title: h.settings.summary ?? "Celeste's settings file is damaged.",
+            fix: when ? `Last good copy: ${when}. Restoring keeps the current file too.` : undefined,
+            action: "settings",
+            canKeep: h.settings.missing.length > 0,
+          };
         } else if (h.gateway && !h.gateway.running) {
           next = {
             key: "gateway",
@@ -114,6 +130,25 @@ export function SystemBanner() {
     };
   }, [check]);
 
+  async function fixSettings(action: "restore" | "accept") {
+    if (action === "accept" && !window.confirm("Keep the settings as they are now? The missing sections won't be flagged again.")) return;
+    setBusy(true);
+    setFailed(null);
+    try {
+      const r = await fetch("/api/system/settings-guard", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ action }),
+      });
+      const out = (await r.json().catch(() => ({}))) as { error?: string };
+      if (!r.ok) setFailed(out.error ?? "That didn't work. Try again.");
+    } catch {
+      setFailed("Couldn't reach the Console. Try again.");
+    }
+    setBusy(false);
+    await check();
+  }
+
   if (!notice || notice.key === dismissed) return null;
   const Icon = notice.key === "offline" ? WifiOff : notice.action === "reload" ? RefreshCw : AlertTriangle;
 
@@ -136,6 +171,29 @@ export function SystemBanner() {
           </span>
         )}
       </div>
+      {notice.action === "settings" && (
+        <>
+          {failed && <span className="shrink-0">{failed}</span>}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void fixSettings("restore")}
+            className="shrink-0 rounded border border-current/30 px-2 py-0.5 font-medium hover:bg-white/10 disabled:opacity-60"
+          >
+            {busy ? "Working…" : "Restore last good settings"}
+          </button>
+          {notice.canKeep && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void fixSettings("accept")}
+              className="shrink-0 rounded px-2 py-0.5 opacity-80 hover:bg-white/10 hover:opacity-100 disabled:opacity-60"
+            >
+              Keep as is
+            </button>
+          )}
+        </>
+      )}
       {notice.action === "reload" && (
         <button
           type="button"
