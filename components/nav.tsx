@@ -37,6 +37,7 @@ import {
   Clapperboard,
   Zap,
   GraduationCap,
+  LifeBuoy,
 } from "lucide-react";
 import { findSkills, findTasks, runSkillPrompt } from "@/lib/skill-finder";
 import { cn } from "@/lib/cn";
@@ -93,6 +94,7 @@ const groups: { name: string; items: NavItem[] }[] = [
     items: [
       { href: "/preview", label: "Preview", icon: MonitorSmartphone, keywords: "mobile view" },
       { href: "/insights", label: "Insights", icon: BarChart3, keywords: "stats usage cost" },
+      { href: "/backups", label: "Backups", icon: LifeBuoy, keywords: "model fallback keys sign in openrouter credits api key env restore" },
       { href: "/settings", label: "Settings", icon: Settings, keywords: "config preferences" },
     ],
   },

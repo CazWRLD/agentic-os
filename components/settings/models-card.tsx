@@ -35,6 +35,9 @@ export function ModelsCard({ agent }: { agent: string }) {
         <p className="text-xs text-muted-foreground">
           {agent} tries these in order. {list && (down ? `${down} of ${list.length} can't answer right now.` : "No problems found.")}
         </p>
+        <a href="/backups" className="inline-block text-xs text-[hsl(var(--accent-base))] underline-offset-2 hover:underline">
+          Test, sign in and fix backups step by step →
+        </a>
         {!list && <p className="text-xs text-muted-foreground">{error ? "Couldn't check the models. Trying again in a minute." : "Checking…"}</p>}
         <ul className="space-y-2">
           {list?.map((p, i) => (
