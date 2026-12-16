@@ -17,6 +17,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import matter from "gray-matter";
 import { hermesHome, profileEnv, profileName } from "./hermes-profile";
+import { type FallbackTier, overlayFallbackStatus, parseFallbackStatus, tierSummary } from "./fallback-tiers";
 
 export type ProviderState = "ok" | "down" | "unknown";
 
@@ -29,6 +30,8 @@ export type ProviderHealth = {
   reason?: string;
   /** What to do about it. */
   fix?: string;
+  /** Fallback tier from scripts/fallback_tiers.py's last check (backup, burst, reserve). */
+  tier?: FallbackTier;
 };
 
 export type ModelHealth = {
@@ -54,6 +57,8 @@ type PoolEntry = {
 };
 
 const STATUS_FILE = join(homedir(), ".hermes", "agentic-os", "model-status.json");
+/** Tier-labelled `hermes fallback check` result, written by scripts/fallback_tiers.py status. */
+const FALLBACK_STATUS_FILE = join(homedir(), ".hermes", "agentic-os", "fallback-status.json");
 /** A pool entry's failure older than this is stale: Hermes retries after its cooldown. */
 const POOL_ERROR_TTL_MS = 6 * 60 * 60 * 1000;
 /** A Console run failure older than this no longer drives the banner. */
@@ -172,7 +177,9 @@ export function explainModelError(input: unknown): ExplainedError {
   if (/\b429\b|rate.?limit|too many requests|overloaded|\b529\b/i.test(raw)) {
     return {
       summary: `The model provider is rate limiting or overloaded${who}.`,
-      fix: "Wait a minute and send again.",
+      fix:
+        "Hermes already backed off and tried the backup models, so they couldn't answer either. " +
+        `Send again in a minute; to see which backups are down run \`${hermesCmd("fallback check")}\`.`,
       raw,
     };
   }
@@ -284,11 +291,15 @@ export function modelHealth(): ModelHealth {
   const custom = (cfg.providers ?? {}) as Record<string, { key_env?: string }>;
   const pool = readPool();
 
-  const providers: ProviderHealth[] = [];
+  let providers: ProviderHealth[] = [];
   if (model.provider) providers.push(providerHealth(model.provider, model.default ?? null, "primary", pool, custom, now));
   for (const f of fallbacks) {
     if (f.provider) providers.push(providerHealth(f.provider, f.model ?? null, "fallback", pool, custom, now));
   }
+  const chainStatus = readFallbackStatus();
+  providers = overlayFallbackStatus(providers, chainStatus, now, `Run \`${hermesCmd("fallback check --live")}\` for details.`);
+  const tiers = tierSummary(chainStatus, now);
+  const tierNote = tiers ? ` Backups: ${tiers}.` : "";
 
   const run = readRunStatus();
   const lastError =
@@ -306,12 +317,20 @@ export function modelHealth(): ModelHealth {
   if (fallbackUp) {
     return {
       state: "degraded",
-      summary: `${primary.reason ?? "The main model is unavailable."} Replies come from the fallback model for now.`,
+      summary: `${primary.reason ?? "The main model is unavailable."} Replies come from the fallback model for now.${tierNote}`,
       fix: primary.fix,
       providers,
     };
   }
-  return { state: "down", summary: primary.reason ?? "The model is unavailable.", fix: primary.fix, providers };
+  return { state: "down", summary: `${primary.reason ?? "The model is unavailable."}${tierNote}`, fix: primary.fix, providers };
+}
+
+function readFallbackStatus() {
+  try {
+    return parseFallbackStatus(JSON.parse(readFileSync(FALLBACK_STATUS_FILE, "utf8")));
+  } catch {
+    return null;
+  }
 }
 
 /** True when a build stamp file exists for the running dist dir. Exported for /api/health. */
