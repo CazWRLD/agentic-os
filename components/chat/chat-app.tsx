@@ -9,7 +9,8 @@ import { useSearchParams } from "next/navigation";
 import { useLearning, hostOf } from "./use-learning";
 import { LearnBar, LearnEmpty, LiveThoughts, ReaderView, SaveNoteButton } from "./learn-station";
 import { useWatch } from "./use-watch";
-import { ThreadList, StateIcon, stateLabel, useRows, type Row } from "./thread-list";
+import { ThreadList, StateIcon, stateLabel, useProjectRows, useRows, projectDot, type Row } from "./thread-list";
+import { ProjectSwitcher } from "./project-switcher";
 import { ForwardDialog, type ForwardItem } from "./forward-dialog";
 import { askNotify, lookedAt, markLooked, runWatch, useRuns } from "@/lib/run-watch";
 
@@ -145,9 +146,21 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   const rows = useRows(threads, runs.runs, mainId);
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
+  /** Project chats open right here too: the project of the chat on screen, and the project a new chat will start in. */
+  const [threadProject, setThreadProject] = useState<string | null>(null);
+  const [draftProject, setDraftProject] = useState<string | null>(null);
+  const draftProjectRef = useRef<string | null>(null);
+  draftProjectRef.current = draftProject;
+  /** The saved title of the chat on screen (project chats aren't in the general list). */
+  const [loadedTitle, setLoadedTitle] = useState<string | null>(null);
+  const [projectChats, setProjectChats] = useState<Record<string, ChatSummary[]>>({});
+  const projectRows = useProjectRows(projectChats, runs.runs);
+  const refs = useRefs();
+  const activeProject = threadId ? threadProject : draftProject;
+  const activeProjectInfo = activeProject ? refs.projects.find((p) => p.id === activeProject) : undefined;
   const onMain = !!mainId && threadId === mainId;
   const selectedBrain = threadBrain || globalBrain;
-  const here = threadId ? rows.find((r) => r.id === threadId) : undefined;
+  const here = threadId ? rows.find((r) => r.id === threadId) ?? (threadProject ? projectRows[threadProject]?.find((r) => r.id === threadId) : undefined) : undefined;
   // Reports that reached Main since you last looked at it.
   const [lookedTick, setLookedTick] = useState(0);
   useEffect(() => { const on = () => setLookedTick((n) => n + 1); window.addEventListener("aos:looked", on); return () => window.removeEventListener("aos:looked", on); }, []);
@@ -169,6 +182,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       setTurns((ts) => (t.turns.length > ts.length ? t.turns : ts));
     }).catch(() => {});
     void loadThreads();
+    reloadProjectChats();
   }, [projectDone]); // eslint-disable-line react-hooks/exhaustive-deps
   const scroller = useRef<HTMLDivElement | null>(null);
   const stick = useRef(true);
@@ -223,7 +237,20 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     } catch { /* list stays as is */ }
   }, [auth]);
 
-  const openThread = useCallback(async (id: string | null, quiet = false) => {
+  /** One project's chats for the rail (loaded when its row unfolds, refreshed as runs end). */
+  const loadProjectChats = useCallback(async (project: string) => {
+    try {
+      const r = await fetch(`/api/chat/threads?project=${encodeURIComponent(project)}`, { headers: auth });
+      if (!r.ok) return;
+      const list = ((await r.json()) as { threads: ChatSummary[] }).threads;
+      setProjectChats((c) => ({ ...c, [project]: list }));
+    } catch { /* list stays as is */ }
+  }, [auth]);
+  const projectChatsRef = useRef(projectChats);
+  projectChatsRef.current = projectChats;
+  const reloadProjectChats = useCallback(() => { for (const p of Object.keys(projectChatsRef.current)) void loadProjectChats(p); }, [loadProjectChats]);
+
+  const openThread = useCallback(async (id: string | null, quiet = false, project?: string) => {
     // Switching chats while one is working: it keeps going on the server (it shows as Working in the thread list).
     if (abort.current) detachRef.current();
     setQueued([]);
@@ -232,6 +259,10 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     runWatch.thread = id; // the chat on screen: no heads-up for a reply you're looking at
     setError(null);
     setThreadId(id);
+    // Which project (if any) this chat is in: known from the list right away, confirmed by the saved chat below.
+    setThreadProject(id ? project ?? null : null);
+    setDraftProject(null);
+    setLoadedTitle(null);
     setCurrentChat(id); // the Brain view text box continues this conversation
     const u = new URL(window.location.href);
     if (id) u.searchParams.set("thread", id); else u.searchParams.delete("thread");
@@ -245,6 +276,8 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       const t = (await r.json()) as ChatThread;
       if (viewThread.current !== id) return; // you clicked another chat meanwhile
       stick.current = true;
+      setThreadProject(t.project ?? null);
+      setLoadedTitle(t.title);
       setTurns(t.turns);
       setQueued((t as ChatThread & { queued?: string[] }).queued ?? []);
       markLooked(id, Math.max(Date.now(), t.updated));
@@ -293,23 +326,46 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     void runs.refresh();
   }, [auth, loadThreads]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /** A thread from the list or a card: a project's chat opens in its project, any other right here. */
+  /**
+   * A thread from the list or a card opens right here, project chats too: a
+   * project's chat keeps its project's brief, folder and memory on the server,
+   * so it carries on exactly as it would on the Projects page.
+   */
   const openRow = useCallback((r: { id: string; project?: string }) => {
     const p = r.project ?? runs.runs.find((x) => x.thread_id === r.id)?.project;
-    if (p) window.location.assign(`/projects?project=${encodeURIComponent(p)}&thread=${encodeURIComponent(r.id)}`);
-    else void openThread(r.id);
+    void openThread(r.id, false, p);
   }, [runs.runs, openThread]);
+
+  /** Start a new chat inside a project, from Chat: the first message creates it there. */
+  const newInProject = useCallback((project: string) => {
+    void openThread(null);
+    setDraftProject(project);
+    setTimeout(() => box.current?.focus(), 0);
+  }, [openThread]);
+
+  /** A project's latest chat (or a new one in it when it has none). */
+  const continueProject = useCallback(async (project: string) => {
+    try {
+      const r = await fetch(`/api/chat/threads?project=${encodeURIComponent(project)}`, { headers: auth });
+      const list = r.ok ? ((await r.json()) as { threads: ChatSummary[] }).threads : [];
+      setProjectChats((c) => ({ ...c, [project]: list }));
+      const latest = list.find((t) => !t.resolved) ?? list[0];
+      if (latest) void openThread(latest.id, false, project); else newInProject(project);
+    } catch { newInProject(project); }
+  }, [auth, openThread, newInProject]);
 
   // Thread cards and live chips link to /chat?thread=…: open those in place instead of reloading the page.
   useEffect(() => {
     const on = (e: MouseEvent) => {
       if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
-      const a = (e.target as HTMLElement).closest?.("a[href^='/chat?thread=']") as HTMLAnchorElement | null;
-      if (!a) return;
-      const id = new URL(a.href).searchParams.get("thread");
+      // A project chat's link (/projects?project=…&thread=…) opens here as well; a link to the project alone still goes to Projects.
+      const a = (e.target as HTMLElement).closest?.("a[href^='/chat?thread='], a[href^='/projects?project=']") as HTMLAnchorElement | null;
+      if (!a || a.hasAttribute("data-projects-page")) return;
+      const u = new URL(a.href);
+      const id = u.searchParams.get("thread");
       if (!id) return;
       e.preventDefault();
-      void openThreadRef.current(id);
+      void openThreadRef.current(id, false, u.searchParams.get("project") ?? undefined);
     };
     document.addEventListener("click", on);
     return () => document.removeEventListener("click", on);
@@ -486,10 +542,10 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
       // queue: if a turn started here meanwhile (a queued message, a decision), this waits its turn instead of bouncing.
-      body: JSON.stringify({ text, thread_id: threadId ?? undefined, learn, queue: !!threadId, image: shot ?? undefined, brain: selectedBrain, queue_offline: true }),
+      body: JSON.stringify({ text, thread_id: threadId ?? undefined, project: !threadId ? draftProject ?? undefined : undefined, learn, queue: !!threadId, image: shot ?? undefined, brain: selectedBrain, queue_offline: !(threadId ? threadProject : draftProject) }),
       signal: ctl.signal,
     }));
-  }, [auth, running, threadId, openThread, beginVoice, learning, activeUrl, agent, selectedBrain]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [auth, running, threadId, openThread, beginVoice, learning, activeUrl, agent, selectedBrain, draftProject, threadProject]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Load the saved copy of the chat on screen (after an edit or a version switch, the server's copy is the real one). */
   const reloadTurns = useCallback(async (id: string) => {
@@ -659,6 +715,8 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
             viewThread.current = ev.id;
             runWatch.thread = ev.id;
             if (ev.id !== threadIdRef.current) {
+              const p = draftProjectRef.current;
+              if (!threadIdRef.current) { setThreadProject(p); setDraftProject(null); if (p) { void loadProjectChats(p); void refreshRefs(true); } }
               setThreadId(ev.id);
               setCurrentChat(ev.id);
               const u = new URL(window.location.href);
@@ -1052,6 +1110,8 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
         <aside aria-label="Threads" onClick={(e) => { if ((e.target as HTMLElement).closest("nav button, aside > div > button")) setMobileList(false); }}
           className={`${mobileList ? "fixed inset-0 z-40 flex bg-[hsl(var(--background))]" : "hidden"} w-full shrink-0 flex-col border-r border-[hsl(var(--border-default))] md:static md:z-auto md:w-64 md:bg-[hsl(var(--bg-surface))] ${showThreads ? "md:flex" : "md:hidden"}`}>
           <ThreadList rows={rows} current={threadId} mainId={mainId} mainUnread={mainUnread} agent={agent} mobile={mobileList}
+            projects={refs.projects} projectRows={projectRows} currentProject={activeProject}
+            onLoadProject={(id) => void loadProjectChats(id)} onNewInProject={newInProject}
             onOpen={openRow} onNew={() => void openThread(null)} onHide={() => { setShowThreads(false); setMobileList(false); }}
             onResolve={(id, r) => void resolveThread(id, r)} onDelete={(id) => void removeThread(id)}
             onStop={(id) => void fetch("/api/chat/stop", { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ thread_id: id }) }).then(() => runs.refresh())} />
@@ -1085,19 +1145,28 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
                   className="min-w-0 flex-1 rounded-md border border-[hsl(var(--accent-base)/0.6)] bg-[hsl(var(--bg-page))] px-2 py-0.5 font-medium outline-none" />
               </form>
             ) : (
-              <span className="flex min-w-0 flex-1 items-center gap-2">
+              <span className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
                 {mainId && (
                   <button type="button" onClick={() => void openThread(mainId)} title="Back to Main"
                     className="hidden shrink-0 items-center gap-1 rounded-md px-1 py-0.5 text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))] sm:flex">
                     Main <ChevronRight className="h-3 w-3" />
                   </button>
                 )}
+                {activeProject && (
+                  <a href={`/projects?project=${encodeURIComponent(activeProject)}`} data-projects-page
+                    title={`This chat is in the project “${activeProjectInfo?.name ?? "a project"}”: it uses that project's brief, folder and memory. Click to see it on the Projects page.`}
+                    className="hidden min-w-0 max-w-[45%] items-center gap-1 rounded-md px-1 py-0.5 lg:flex text-[hsl(var(--fg-secondary))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
+                    <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ background: activeProjectInfo ? projectDot(activeProjectInfo.hue) : "hsl(var(--fg-dim))" }} />
+                    <span className="truncate">{activeProjectInfo?.name ?? "Project"}</span>
+                    <ChevronRight className="h-3 w-3 shrink-0 text-[hsl(var(--fg-dim))]" />
+                  </a>
+                )}
                 {threadId ? (
-                  <button type="button" onClick={() => setRenaming(here?.title ?? threads.find((t) => t.id === threadId)?.title ?? "")} title="Rename this thread"
+                  <button type="button" onClick={() => setRenaming(here?.title ?? threads.find((t) => t.id === threadId)?.title ?? loadedTitle ?? "")} title="Rename this thread"
                     className="min-w-0 truncate rounded px-0.5 text-left font-medium hover:bg-[hsl(var(--border-default))]/40">
-                    {here?.title ?? threads.find((t) => t.id === threadId)?.title ?? "Thread"}
+                    {here?.title ?? threads.find((t) => t.id === threadId)?.title ?? loadedTitle ?? "Thread"}
                   </button>
-                ) : <span className="truncate font-medium">New thread</span>}
+                ) : <span className="truncate font-medium">{activeProject ? "New chat" : "New thread"}</span>}
                 {here && (
                   <span className={`flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
                     here.state === "needs_you" ? "bg-amber-400/15 text-amber-400" : here.state === "working" ? "bg-[hsl(var(--accent-base)/0.12)] text-[hsl(var(--accent-base))]"
@@ -1108,7 +1177,10 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               </span>
             )}
             {outboxCount > 0 && <span className="rounded bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200">{outboxCount} queued offline</span>}
-            <label className="ml-auto flex shrink-0 items-center gap-1 text-[10px] text-[hsl(var(--fg-dim))]" title="Choose which brain Celeste uses for new messages">
+            <span className="ml-auto" />
+            <ProjectSwitcher active={activeProject} onMain={onMain} onGoMain={() => { if (mainRef.current) void openThread(mainRef.current); }}
+              onContinue={(p) => void continueProject(p)} onNewIn={newInProject} />
+            <label className="flex shrink-0 items-center gap-1 text-[10px] text-[hsl(var(--fg-dim))]" title="Choose which brain Celeste uses for new messages">
               <span>Brain</span>
               <select aria-label="Celeste brain" value={selectedBrain} disabled={brainBusy || activeBrain.length === 0}
                 onChange={(e) => void chooseBrain(e.target.value)}
@@ -1256,7 +1328,22 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               </div>
             )}
             {running && approval && <ApprovalCard approval={approval} agent={agent} onAnswer={(c) => void answer(c)} />}
-            {!learning.on && <WorkingStrip />}
+            {activeProject && (
+              <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] text-[hsl(var(--fg-secondary))]"
+                style={{ borderColor: activeProjectInfo ? `hsl(${activeProjectInfo.hue} 70% 55% / 0.45)` : undefined }} aria-label="Project context">
+                <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ background: activeProjectInfo ? projectDot(activeProjectInfo.hue) : "hsl(var(--fg-dim))" }} />
+                <span className="min-w-0 flex-1 truncate">
+                  {threadId ? "In" : "New chat in"} <span className="font-semibold text-[hsl(var(--fg-primary))]">{activeProjectInfo?.name ?? "a project"}</span>
+                  <span className="text-[hsl(var(--fg-dim))]"> · uses its brief, folder and memory only</span>
+                </span>
+                {mainId && (
+                  <button type="button" onClick={() => void openThread(mainId)} className="dense shrink-0 rounded-md px-1.5 py-0.5 font-medium text-[hsl(var(--accent-base))] hover:bg-[hsl(var(--accent-base)/0.10)]">
+                    Back to Main
+                  </button>
+                )}
+              </div>
+            )}
+            {!learning.on && !activeProject && <WorkingStrip />}
             {running && <NowBar turn={turns[turns.length - 1]} agent={agent} onStop={() => { stop(); voice.stop(); stopAllSpeech(); }} />}
             {queued.length > 0 && (
               <div className="mx-auto mb-2 max-w-3xl space-y-1" aria-label="Waiting to send">
@@ -1342,7 +1429,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
                 onKeyDown={onKeyDown}
                 rows={1}
                 autoFocus
-                placeholder={listening ? "Listening…" : running ? `${agent} is working. Anything you send now goes next.` : onMain ? `Message ${agent}. Real work becomes its own thread.` : threadId ? "Reply in this thread" : `Start a thread with ${agent}`}
+                placeholder={listening ? "Listening…" : running ? `${agent} is working. Anything you send now goes next.` : onMain ? `Message ${agent}. Real work becomes its own thread.` : activeProject ? `${threadId ? "Reply" : "Start a chat"} in ${activeProjectInfo?.name ?? "this project"}` : threadId ? "Reply in this thread" : `Start a thread with ${agent}`}
                 aria-label={`Message ${agent}`}
                 data-writing-check=""
                 className="max-h-60 min-h-[36px] flex-1 resize-none bg-transparent px-2 py-2 text-sm outline-none placeholder:text-[hsl(var(--fg-dim))]"

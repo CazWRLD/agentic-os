@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
-  AlertCircle, ArchiveRestore, CheckCircle2, ChevronRight, CircleDot, FolderKanban, Hand, Loader2, Orbit, PanelLeftClose, Plus, Search, Sparkles, Square, Trash2, X,
+  AlertCircle, ArchiveRestore, ArrowUpRight, CheckCircle2, ChevronRight, CircleDot, FolderKanban, Hand, Loader2, Orbit, PanelLeftClose, Plus, Search, Sparkles, Square, Trash2, X,
 } from "lucide-react";
 import type { ChatSummary } from "@/lib/chats";
 import { lookedAt, type RunSummary } from "@/lib/run-watch";
@@ -43,8 +43,8 @@ const GROUPS: { key: GroupKey; label: string; has: (r: Row) => boolean }[] = [
 const FOLDED_KEY = "aos.threads.folded";
 const FOLDED_DEFAULT: Record<GroupKey, boolean> = { working: false, idle: false, resolved: true };
 
-/** Merge saved threads with what's running right now into one list of rows. */
-export function useRows(threads: ChatSummary[], runs: RunSummary[], mainId: string | null): Row[] {
+/** When you last looked at each chat (lib/run-watch.ts), kept fresh. */
+function useLooked(): Record<string, number> {
   const [looked, setLooked] = useState<Record<string, number>>({});
   useEffect(() => {
     const on = () => setLooked(lookedAt());
@@ -52,6 +52,12 @@ export function useRows(threads: ChatSummary[], runs: RunSummary[], mainId: stri
     window.addEventListener("aos:looked", on);
     return () => window.removeEventListener("aos:looked", on);
   }, []);
+  return looked;
+}
+
+/** Merge saved threads with what's running right now into one list of rows. */
+export function useRows(threads: ChatSummary[], runs: RunSummary[], mainId: string | null): Row[] {
+  const looked = useLooked();
   return useMemo(() => {
     const rows: Row[] = [];
     const seen = new Set<string>();
@@ -75,6 +81,23 @@ export function useRows(threads: ChatSummary[], runs: RunSummary[], mainId: stri
     return rows;
   }, [threads, runs, mainId, looked]);
 }
+
+/** Each project's saved chats as rows (newest first), with what's running now. */
+export function useProjectRows(chats: Record<string, ChatSummary[]>, runs: RunSummary[]): Record<string, Row[]> {
+  const looked = useLooked();
+  return useMemo(() => {
+    const live = new Map<string, RunSummary>();
+    for (const r of runs) if (!live.has(r.thread_id)) live.set(r.thread_id, r);
+    const out: Record<string, Row[]> = {};
+    for (const [p, list] of Object.entries(chats)) out[p] = list.map((t) => rowOf(t, live.get(t.id), looked[t.id]));
+    return out;
+  }, [chats, runs, looked]);
+}
+
+/** A project's accent colour (its hue from lib/projects.ts). */
+export const projectDot = (hue: number) => `hsl(${hue} 70% 55%)`;
+
+export type ProjectItem = { id: string; name: string; hue: number; chats: number; last_active: number };
 
 function rowOf(t: ChatSummary, r: RunSummary | undefined, looked: number | undefined): Row {
   const base = { id: t.id, title: r?.title ?? t.title, updated: Math.max(t.updated, r?.ended ?? 0), project: t.project, origin: t.origin, resolved: t.resolved };
@@ -109,7 +132,8 @@ export function StateIcon({ state, className = "h-3.5 w-3.5" }: { state: Row["st
   return <CheckCircle2 className={`${className} shrink-0 text-[hsl(var(--fg-dim))]`} aria-label="Done" />;
 }
 
-export function ThreadList({ rows, current, mainId, mainUnread, agent, mobile, onOpen, onNew, onHide, onResolve, onDelete, onStop }: {
+export function ThreadList({ rows, current, mainId, mainUnread, agent, mobile, onOpen, onNew, onHide, onResolve, onDelete, onStop,
+  projects = [], projectRows = {}, currentProject = null, onLoadProject, onNewInProject }: {
   rows: Row[];
   current: string | null;
   mainId: string | null;
@@ -123,6 +147,14 @@ export function ThreadList({ rows, current, mainId, mainUnread, agent, mobile, o
   onResolve: (id: string, resolved: boolean) => void;
   onDelete: (id: string) => void;
   onStop: (id: string) => void;
+  /** The user's projects: each one's chats open right here, in Chat. */
+  projects?: ProjectItem[];
+  /** Each loaded project's chats. */
+  projectRows?: Record<string, Row[]>;
+  /** The project of the chat on screen (or of the new chat being started). */
+  currentProject?: string | null;
+  onLoadProject?: (id: string) => void;
+  onNewInProject?: (id: string) => void;
 }) {
   const [q, setQ] = useState("");
   const [showAllIdle, setShowAllIdle] = useState(false);
@@ -140,7 +172,7 @@ export function ThreadList({ rows, current, mainId, mainUnread, agent, mobile, o
   const match = (r: Row) => !needle || r.title.toLowerCase().includes(needle) || (r.sub ?? "").toLowerCase().includes(needle) || (r.projectName ?? "").toLowerCase().includes(needle);
   const open = rows.filter((r) => !r.resolved && match(r));
   const counts = { needs: open.filter((r) => r.state === "needs_you").length, working: open.filter((r) => r.state === "working").length };
-  const onMain = current === mainId || (!current && !!mainId);
+  const onMain = current === mainId || (!current && !!mainId && !currentProject);
 
   return (
     <>
@@ -174,6 +206,11 @@ export function ThreadList({ rows, current, mainId, mainUnread, agent, mobile, o
           )}
         </button>
       </div>
+
+      {projects.length > 0 && onLoadProject && onNewInProject && (
+        <ProjectsSection projects={projects} rows={rows} chats={projectRows} current={current} currentProject={currentProject} needle={needle}
+          onLoad={onLoadProject} onOpen={onOpen} onNewIn={onNewInProject} onResolve={onResolve} onDelete={onDelete} onStop={onStop} />
+      )}
 
       <div className="mx-2 mt-2 flex items-center gap-1.5 rounded-md border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-page))] px-2 focus-within:border-[hsl(var(--accent-base)/0.6)]">
         <Search className="h-3 w-3 shrink-0 text-[hsl(var(--fg-dim))]" />
@@ -277,6 +314,129 @@ function ThreadRow({ r, active, onOpen, onResolve, onDelete, onStop }: {
         )}
       </span>
     </li>
+  );
+}
+
+const PROJECTS_KEY = "aos.threads.projects";
+
+/**
+ * Projects in the rail, under Main: each one unfolds to its chats, which open
+ * right here in Chat (they keep the project's brief, folder and memory). The
+ * project on screen is always unfolded, so it's clear where you are.
+ */
+function ProjectsSection({ projects, rows, chats, current, currentProject, needle, onLoad, onOpen, onNewIn, onResolve, onDelete, onStop }: {
+  projects: ProjectItem[]; rows: Row[]; chats: Record<string, Row[]>; current: string | null; currentProject: string | null; needle: string;
+  onLoad: (id: string) => void;
+  onOpen: (row: { id: string; project?: string }) => void;
+  onNewIn: (id: string) => void;
+  onResolve: (id: string, resolved: boolean) => void;
+  onDelete: (id: string) => void;
+  onStop: (id: string) => void;
+}) {
+  const [folded, setFolded] = useState(false);
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [all, setAll] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    try {
+      const s = JSON.parse(localStorage.getItem(PROJECTS_KEY) ?? "{}") as { folded?: boolean; open?: Record<string, boolean> };
+      setFolded(!!s.folded);
+      setOpen(s.open ?? {});
+    } catch { /* defaults */ }
+  }, []);
+  const remember = (f: boolean, o: Record<string, boolean>) => { try { localStorage.setItem(PROJECTS_KEY, JSON.stringify({ folded: f, open: o })); } catch { /* not remembered */ } };
+  const toggle = (id: string) => setOpen((o) => { const next = { ...o, [id]: !o[id] }; remember(folded, next); return next; });
+  const fold = () => setFolded((f) => { remember(!f, open); return !f; });
+
+  // Unfolded projects (and every project while you search) load their chats.
+  const shown = (id: string) => !!open[id] || id === currentProject || !!needle;
+  const want = projects.filter((p) => shown(p.id)).map((p) => p.id).join();
+  useEffect(() => { for (const id of want.split(",")) if (id) onLoad(id); }, [want]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const hit = (r: Row) => !needle || r.title.toLowerCase().includes(needle) || (r.sub ?? "").toLowerCase().includes(needle);
+  const list = projects.filter((p) => !needle || p.name.toLowerCase().includes(needle) || (chats[p.id] ?? []).some(hit));
+  if (!list.length) return null;
+  const isOpen = !folded || !!needle || !!currentProject;
+
+  return (
+    <section className="mt-2 px-2" aria-label="Projects">
+      <button type="button" onClick={fold} aria-expanded={isOpen}
+        className="flex w-full items-center gap-1 rounded-md px-2 pb-1 text-left text-[11.5px] font-semibold text-[hsl(var(--fg-secondary))] hover:text-[hsl(var(--fg-primary))]">
+        <span>Projects</span>
+        <span className="font-normal text-[hsl(var(--fg-dim))]">· {projects.length}</span>
+        <ChevronRight className={`h-3 w-3 text-[hsl(var(--fg-dim))] transition-transform ${isOpen ? "rotate-90" : ""}`} />
+      </button>
+      {isOpen && (
+        <ul className="max-h-[40vh] space-y-px overflow-y-auto">
+          {list.map((p) => {
+            const mine = chats[p.id];
+            const live = rows.filter((r) => r.project === p.id);
+            const merged = [...(mine ?? [])];
+            for (const r of live) if (!merged.some((m) => m.id === r.id)) merged.unshift(r);
+            const working = merged.filter((r) => r.state === "working").length;
+            const needs = merged.filter((r) => r.state === "needs_you").length;
+            const unfolded = shown(p.id);
+            const here = p.id === currentProject;
+            const visible = merged.filter(hit);
+            const cut = all[p.id] || needle ? visible : visible.slice(0, 5);
+            return (
+              <li key={p.id}>
+                <div className={`group relative flex items-center rounded-md ${here ? "bg-[hsl(var(--accent-base)/0.06)]" : "hover:bg-[hsl(var(--bg-elevated))]"}`}>
+                  <button type="button" onClick={() => toggle(p.id)} aria-expanded={unfolded} title={here ? `${p.name}: the chat on screen is in this project` : p.name}
+                    className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left">
+                    <ChevronRight className={`h-3 w-3 shrink-0 text-[hsl(var(--fg-dim))] transition-transform ${unfolded ? "rotate-90" : ""}`} />
+                    <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ background: projectDot(p.hue) }} />
+                    <span className="min-w-0 flex-1">
+                      <span className={`block truncate text-xs ${here ? "font-semibold text-[hsl(var(--fg-primary))]" : "text-[hsl(var(--fg-secondary))]"}`}>{p.name}</span>
+                      <span className="block truncate text-[10px] text-[hsl(var(--fg-dim))]">
+                        {needs ? <span className="text-amber-400">{needs} need{needs === 1 ? "s" : ""} you</span> : null}
+                        {needs && working ? " · " : null}
+                        {working ? `${working} working` : null}
+                        {!needs && !working ? (() => {
+                          // The loaded list is fresher than the project summary (which refreshes on a timer).
+                          const n = Math.max(p.chats, mine?.length ?? 0);
+                          const last = Math.max(p.last_active, ...(mine ?? []).map((r) => r.updated));
+                          return n ? `${n} chat${n === 1 ? "" : "s"} · ${ago(last)}` : "No chats yet";
+                        })() : null}
+                      </span>
+                    </span>
+                  </button>
+                  <button type="button" onClick={() => onNewIn(p.id)} title={`New chat in ${p.name}`} aria-label={`New chat in ${p.name}`}
+                    className="mr-1 rounded p-1 text-[hsl(var(--fg-dim))] opacity-0 hover:text-[hsl(var(--fg-primary))] focus:opacity-100 group-hover:opacity-100">
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {unfolded && (
+                  <div className="mb-1 ml-[13px] border-l border-[hsl(var(--border-default))] pl-1">
+                    {mine === undefined && !live.length ? (
+                      <p className="flex items-center gap-1 px-2 py-1 text-[10.5px] text-[hsl(var(--fg-dim))]"><Loader2 className="h-3 w-3 animate-spin" /> Loading chats</p>
+                    ) : !cut.length ? (
+                      <button type="button" onClick={() => onNewIn(p.id)} className="w-full rounded-md px-2 py-1 text-left text-[10.5px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--bg-elevated))] hover:text-[hsl(var(--fg-primary))]">
+                        {needle ? "No matching chats" : "No chats yet. Start one"}
+                      </button>
+                    ) : (
+                      <ul className="space-y-px">
+                        {cut.map((r) => <ThreadRow key={r.id} r={{ ...r, projectName: undefined }} active={r.id === current} onOpen={onOpen} onResolve={onResolve} onDelete={onDelete} onStop={onStop} />)}
+                      </ul>
+                    )}
+                    <span className="flex items-center gap-2 px-2 pt-0.5 text-[10.5px]">
+                      {visible.length > cut.length && (
+                        <button type="button" onClick={() => setAll((a) => ({ ...a, [p.id]: true }))} className="text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-primary))]">
+                          Show {visible.length - cut.length} more
+                        </button>
+                      )}
+                      <a href={`/projects?project=${encodeURIComponent(p.id)}`} data-projects-page title={`Open ${p.name} on the Projects page`}
+                        className="ml-auto flex items-center gap-0.5 text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-primary))]">
+                        Projects page <ArrowUpRight className="h-2.5 w-2.5" />
+                      </a>
+                    </span>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
   );
 }
 
