@@ -7,6 +7,9 @@ import { clock, forPromptVideo, isVideoUrl, videoInfo } from "@/lib/video";
 import { startTurn, streamRun } from "@/lib/chat-runs";
 import { hermes } from "@/lib/hermes";
 import { PANEL_SHOT_NOTE, panelShot } from "@/lib/panel-shot";
+import { MODEL_HINT, modelGuide } from "@/lib/learn3d/guide";
+import { getModel } from "@/lib/learn3d/store";
+import { describeScene } from "@/lib/learn3d/scene";
 
 export const dynamic = "force-dynamic";
 
@@ -42,13 +45,13 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(req: NextRequest) {
   if (!validateToken(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  const body = (await req.json().catch(() => ({}))) as { text?: string; thread_id?: string; background?: boolean; learn?: { url?: string; at?: number }; project?: string; from?: "projects"; queue?: boolean; edit?: { index?: number; was?: string }; image?: string; queue_offline?: boolean };
+  const body = (await req.json().catch(() => ({}))) as { text?: string; thread_id?: string; background?: boolean; learn?: { url?: string; at?: number; model?: { id?: string; part?: string | null; step?: number | null } }; project?: string; from?: "projects"; queue?: boolean; edit?: { index?: number; was?: string }; image?: string; queue_offline?: boolean };
   const text = body.text?.trim();
   if (!text) return NextResponse.json({ error: "empty" }, { status: 400 });
   // Editing a message you sent: it replaces the message at that index and the reply starts fresh from there.
   const edit = body.edit && Number.isInteger(body.edit.index) && typeof body.edit.was === "string" ? { index: body.edit.index as number, was: body.edit.was } : undefined;
   if (body.edit && !edit) return NextResponse.json({ error: "bad edit" }, { status: 400 });
-  const learning = body.learn ? await learningContext(body.learn.url, typeof body.learn.at === "number" ? body.learn.at : undefined) : "";
+  const learning = body.learn ? await learningContext(body.learn.url, typeof body.learn.at === "number" ? body.learn.at : undefined) + modelGuide() + modelContext(body.learn.model) : "";
   const agent = getConfig().agent_name || "your assistant";
   // The panel's screenshot goes with a new message only (an edit replays text, not an old picture).
   const image = !edit ? panelShot(body.image) : null;
@@ -62,7 +65,7 @@ export async function POST(req: NextRequest) {
         : `You are ${agent}, talking with the user in the Chat page of Dark Horse. ` +
           "Markdown renders here: use headings, lists, tables and fenced code where they help. " +
           "The page has a browser panel beside the chat. Any http(s) link you write can be opened there, " +
-          "and pages you visit with your browser tools show up there as tabs. ") +
+          "and pages you visit with your browser tools show up there as tabs." + (body.learn ? " " : MODEL_HINT + " ")) +
       "The user watches your work live and sees your todo_list as a checklist, the way a coding agent shows its plan. " +
       "So whenever a request has two or more separate parts, or will take more than a couple of tool calls, your FIRST tool call is todo_list " +
       "with one plain-language item per part (under ten words each, no jargon). Work through the items one at a time: set an item " +
@@ -106,6 +109,18 @@ export async function POST(req: NextRequest) {
   if (!started.ok) return NextResponse.json({ error: started.error }, { status: started.status });
   if (started.queued) return NextResponse.json({ queued: true, thread_id: started.threadId, position: started.position });
   return streamRun(req.signal, started.live);
+}
+
+/** The 3D model open in the Learning Station, so "this part" and "this step" mean something. */
+function modelContext(m?: { id?: string; part?: string | null; step?: number | null }): string {
+  if (!m || typeof m.id !== "string") return "";
+  const got = getModel(m.id);
+  if (!got) return "";
+  const s = got.scene;
+  const step = typeof m.step === "number" && s.steps[m.step] ? ` They're on walkthrough step ${m.step + 1}, "${s.steps[m.step].title}".` : "";
+  return "\n\nThe 3D view is open beside the chat instead of a page, showing this model:\n<model>\n" +
+    describeScene(s, typeof m.part === "string" ? m.part : null) + `\n</model>${step} "This part" means the selected part. ` +
+    "To change or extend the model, write a new model3d block with the same id.";
 }
 
 /**

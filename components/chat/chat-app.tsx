@@ -6,6 +6,9 @@ import {
   PanelRightClose, PanelRightOpen, Plus, RotateCcw, Search, Sparkles, Square, Volume2, VolumeX, Wrench, X, GraduationCap, BookOpen, Layers, ShieldAlert,
 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
+import dynamic from "next/dynamic";
+import type { ModelRequest } from "@/components/learn3d/model-station";
+import { MODEL_EVENT, lastModelBlock, type OpenModelDetail } from "@/lib/learn3d/chat-block";
 import { useLearning, hostOf } from "./use-learning";
 import { LearnBar, LearnEmpty, LiveThoughts, ReaderView, SaveNoteButton } from "./learn-station";
 import { useWatch } from "./use-watch";
@@ -13,6 +16,12 @@ import { ThreadList, StateIcon, stateLabel, useProjectRows, useRows, projectDot,
 import { ProjectSwitcher } from "./project-switcher";
 import { ForwardDialog, type ForwardItem } from "./forward-dialog";
 import { askNotify, lookedAt, markLooked, runWatch, useRuns } from "@/lib/run-watch";
+
+// The Learning Station's 3D view: three.js and the viewer load only when a model is first opened.
+const ModelStation = dynamic(() => import("@/components/learn3d/model-station"), {
+  ssr: false,
+  loading: () => <p className="m-auto flex h-full items-center justify-center gap-2 bg-[#060a08] font-mono text-xs text-[#4f9b72]"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading 3D…</p>,
+});
 
 /** A turn this page follows. `detached` means we stopped watching on purpose; the turn keeps going. */
 type Ctl = AbortController & { detached?: boolean };
@@ -89,6 +98,12 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   const capturing = useRef(false);
   // Learning Station: the assistant reads the page you have open, and notes go to Memory.
   const learning = useLearning(token, activeUrl);
+  // Learning Station 3D view: shown in the panel's place while a model is open.
+  const [modelReq, setModelReq] = useState<ModelRequest | null>(null);
+  const [modelOpen, setModelOpen] = useState(false);
+  const modelState = useRef<{ id: string; part: string | null; step: number | null } | null>(null);
+  const modelOpenRef = useRef(false);
+  modelOpenRef.current = modelOpen;
   const params = useSearchParams();
   // Replies are read aloud in the assistant's voice; speakAt marks the reply this page is reading.
   const voice = useReplyVoice(token);
@@ -517,13 +532,17 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     // What the panel shows right now goes along as one screenshot (only while it's open, on screen and shared).
     capturing.current = true;
     let shot: string | null = null;
-    try { shot = await captureRef.current(); } finally { capturing.current = false; }
+    // The 3D view stands in for the panel: no page screenshot then (the model's state goes along as text).
+    try { shot = modelOpenRef.current ? null : await captureRef.current(); } finally { capturing.current = false; }
     // Files go along as their path on this machine, so Hermes can open them with its own tools.
     const base = ready.length
       ? [typed || (ready.length > 1 ? "What's in these?" : "What's in this?"), ...ready.map((a) => `[Attached ${a.kind} #${a.id}: ${a.path}]`), ATTACH_NOTE].join("\n")
       : typed;
     // In the Learning Station the page you have open goes along, so the assistant reads what you read.
-    const learn = learning.on ? { url: activeUrl ?? undefined, at: learning.videoAt.current ?? undefined } : undefined;
+    const learn = learning.on ? {
+      url: modelOpenRef.current ? undefined : activeUrl ?? undefined, at: modelOpenRef.current ? undefined : learning.videoAt.current ?? undefined,
+      model: modelOpenRef.current && modelState.current ? modelState.current : undefined,
+    } : undefined;
     const read = learn?.url ? `${base}\n[Reading: ${learn.url}]` : base;
     const text = shot ? `${read}\n[Panel screenshot${activeUrl ? `: ${activeUrl}` : ""}]` : read;
     setAttachments([]);
@@ -743,6 +762,11 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
             apply(ev);
             if (ev.type === "text") said += ev.text;
             // Threads (and project handoffs) it started: the saved reply now links each card to its live thread.
+            // A 3D model in the reply (```model3d): open it in the Learning Station.
+            if (ev.type === "done" && said.includes("```model3d")) {
+              const m = lastModelBlock(said);
+              if (m) window.dispatchEvent(new CustomEvent<OpenModelDetail>(MODEL_EVENT, { detail: m }));
+            }
             if (ev.type === "done" && /```(thread|handoff)/.test(said)) {
               const id = viewThread.current;
               if (id) void fetch(`/api/chat/threads/${id}`, { headers: auth }).then(async (r) => {
@@ -882,6 +906,22 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
     window.history.replaceState(null, "", here);
     enterLearn(url);
   }, [learnParam, enterLearn]);
+
+  // A model from the chat (a reply's model3d card, or an automatic open when the reply ends).
+  useEffect(() => {
+    // (Event is the stream's event type in this file; this one is the DOM's.)
+    const on = (e: globalThis.Event) => {
+      const d = (e as CustomEvent<OpenModelDetail>).detail;
+      if (!d || (!d.id && !d.scene)) return;
+      enterLearn();
+      setModelReq({ ...d, nonce: Date.now() });
+      setModelOpen(true);
+    };
+    window.addEventListener(MODEL_EVENT, on);
+    return () => window.removeEventListener(MODEL_EVENT, on);
+  }, [enterLearn]);
+  useEffect(() => { if (!learning.on) setModelOpen(false); }, [learning.on]);
+  const onModelState = useCallback((st: { id: string; part: string | null; step: number | null } | null) => { modelState.current = st; }, []);
 
   // Remembered from last time: the station keeps the browser panel open.
   useEffect(() => { if (learning.on) setBrowserOpen(true); }, [learning.on, setBrowserOpen]);
@@ -1251,8 +1291,9 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
           </header>
           {learning.on && (
             <LearnBar learning={learning} watch={watch} agent={agent} running={running} onPrompt={(p) => void send(p)}
-              onOpen={(u) => browser.openUrl(u, "you")} onExit={() => learning.setOn(false)}
-              onStopWatch={() => browser.setShare(false)} />
+              onOpen={(u) => { setModelOpen(false); browser.openUrl(u, "you"); }} onExit={() => learning.setOn(false)}
+              onStopWatch={() => browser.setShare(false)}
+              models={{ open: modelOpen, toggle: () => { if (!modelOpen) { setBrowserOpen(true); setPanelW((w) => Math.max(w, 55)); } setModelOpen(!modelOpen); } }} />
           )}
 
           <div className="relative flex min-h-0 flex-1 flex-col">
@@ -1469,6 +1510,11 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
             <div role="separator" aria-orientation="vertical" aria-label="Resize browser panel" onPointerDown={startDrag}
               className="hidden w-1 shrink-0 cursor-col-resize bg-[hsl(var(--border-default))] hover:bg-[hsl(var(--accent-base)/0.5)] md:block" />
             <div className="fixed inset-0 z-40 md:static md:z-auto md:min-w-0" style={{ flexBasis: `${panelW}%` }}>
+              {learning.on && modelOpen ? (
+                <ModelStation token={token} agent={agent} request={modelReq} onClose={() => setModelOpen(false)} onState={onModelState}
+                  onAsk={(q) => void sendRef.current(q)} voiceOn={voice.enabled}
+                  speak={(t) => voice.readAloud(t)} stopSpeech={() => { voice.stop(); stopAllSpeech(); }} />
+              ) : (
               <BrowserPanel b={browser} learn={learning.on ? {
                 reader: learning.reader,
                 setReader: learning.setReader,
@@ -1485,6 +1531,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
 
 Look this up on the web and answer in a short paragraph or a few bullets, with the source links you used.`);
               }} />
+              )}
             </div>
           </>
         )}

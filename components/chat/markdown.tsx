@@ -2,6 +2,8 @@
 
 import { DecisionCard, HandoffCard, RefChip, ThreadCard, isRefHref } from "./ref-chip";
 import { Fragment, type ReactNode } from "react";
+import { Box } from "lucide-react";
+import { MODEL_EVENT, parseModelBlock, type OpenModelDetail } from "@/lib/learn3d/chat-block";
 
 /**
  * Small streaming-safe markdown renderer for chat replies.
@@ -36,12 +38,15 @@ function blocks(src: string, onLink: LinkFn): ReactNode[] {
       const body: string[] = [];
       i++;
       while (i < lines.length && !lines[i].trim().startsWith(fence[1])) body.push(lines[i++]);
+      const closed = i < lines.length;
       i++; // closing fence (or end of a still-streaming block)
       // A task the assistant handed to a project: a card, not code.
       if (fence[2] === "handoff") out.push(<HandoffCard key={k()} body={body.join("\n")} />);
       // A thread the assistant started (or sent more work to), and a choice it needs from you.
       else if (fence[2] === "thread") out.push(<ThreadCard key={k()} body={body.join("\n")} />);
       else if (fence[2] === "decision") out.push(<DecisionCard key={k()} body={body.join("\n")} />);
+      // A 3D model for the Learning Station: a card with an Open button, not a wall of JSON.
+      else if (fence[2] === "model3d") out.push(<ModelCard key={k()} body={body.join("\n")} closed={closed} />);
       else out.push(<CodeBlock key={k()} lang={fence[2]} code={body.join("\n")} />);
       continue;
     }
@@ -167,5 +172,24 @@ function A({ href, onLink, children }: { href: string; onLink: LinkFn; children:
     >
       {children}
     </a>
+  );
+}
+
+function ModelCard({ body, closed }: { body: string; closed: boolean }) {
+  const m = parseModelBlock(body);
+  if (!m) {
+    if (!closed) return <p className="flex items-center gap-2 rounded-lg border border-[#1d4d33] bg-[#060a08] px-3 py-2 font-mono text-xs text-[#4f9b72]"><Box className="h-3.5 w-3.5 animate-pulse text-[#39ff88]" /> Building a 3D model…</p>;
+    return <CodeBlock lang="model3d (couldn't read this model)" code={body} />;
+  }
+  const open = () => window.dispatchEvent(new CustomEvent<OpenModelDetail>(MODEL_EVENT, { detail: m.scene ? { scene: m.scene } : { id: m.id } }));
+  return (
+    <div className="flex items-center gap-3 rounded-lg border border-[#1d4d33] bg-[#060a08] px-3 py-2 font-mono text-xs">
+      <Box className="h-5 w-5 shrink-0 text-[#39ff88]" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[13px] text-[#39ff88]">{m.title}</span>
+        <span className="text-[10px] text-[#4f9b72]">{m.scene ? `3D model · ${m.parts} parts · ${m.steps} steps` : "3D model"}</span>
+      </span>
+      <button type="button" onClick={open} className="dense rounded border border-[#39ff88]/60 px-2 py-1 text-[11px] text-[#39ff88] hover:bg-[#39ff88]/10">Open in 3D</button>
+    </div>
   );
 }

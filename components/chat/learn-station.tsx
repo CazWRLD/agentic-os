@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  BookmarkPlus, BookOpen, Check, Clock, Film, Eye, Pause, Play, Square, Volume2, VolumeX, GraduationCap, Highlighter, History, Loader2,
+  BookmarkPlus, BookOpen, Box, Check, Clock, Film, Eye, Pause, Play, Square, Volume2, VolumeX, GraduationCap, Highlighter, History, Loader2,
   MessageSquareQuote, Plus, Save, Sparkles, X,
 } from "lucide-react";
 import { Markdown } from "./markdown";
@@ -267,7 +267,7 @@ function VideoView({ video, learning, pending, autoplay, player, windowed }: {
 
 // ---- Learn bar (top of the conversation) --------------------------------------
 
-export function LearnBar({ learning, watch, agent, running, onPrompt, onOpen, onExit, onStopWatch }: {
+export function LearnBar({ learning, watch, agent, running, onPrompt, onOpen, onExit, onStopWatch, models }: {
   learning: Learning;
   watch: Watch;
   agent: string;
@@ -277,6 +277,8 @@ export function LearnBar({ learning, watch, agent, running, onPrompt, onOpen, on
   onExit: () => void;
   /** Stop watching along: turns the panel's "sees this" switch to Private. */
   onStopWatch: () => void;
+  /** The 3D model view: whether it's showing in the panel, and the switch. */
+  models?: { open: boolean; toggle: () => void };
 }) {
   const [showSession, setShowSession] = useState(false);
   const [saving, setSaving] = useState<"idle" | "saving" | "saved" | string>("idle");
@@ -302,6 +304,13 @@ export function LearnBar({ learning, watch, agent, running, onPrompt, onOpen, on
         <span className="min-w-0 flex-1 truncate text-[hsl(var(--fg-dim))]">
           {p?.loading ? "Reading the page…" : reading ? <>{agent} is reading: <span className="text-[hsl(var(--fg-secondary))]">{reading}</span></> : "Open a page or a topic to start"}
         </span>
+        {models && (
+          <button type="button" onClick={models.toggle} aria-pressed={models.open}
+            title={models.open ? "Back to the browser" : "3D models: take things apart and see how they work"}
+            className={`dense flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 hover:bg-[hsl(var(--border-default))]/40 ${models.open ? "bg-[#39ff88]/15 text-[#39ff88]" : "text-[hsl(var(--fg-secondary))]"}`}>
+            <Box className="h-3.5 w-3.5" /> 3D
+          </button>
+        )}
         <button type="button" onClick={() => setShowSession((v) => !v)} aria-expanded={showSession}
           className="dense flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[hsl(var(--fg-secondary))] hover:bg-[hsl(var(--border-default))]/40">
           <History className="h-3.5 w-3.5" /> Session
@@ -468,6 +477,7 @@ export function LearnEmpty({ agent, onPick, onTopic }: { agent: string; onPick: 
     "Teach me how compound interest works, with a page to read",
     "I want to understand how large language models work. Where do I start?",
     "Find me a good beginner guide to SEO and walk me through it",
+    "Show me how a four-stroke engine works in 3D",
   ];
   return (
     <div className="py-10 text-center">
