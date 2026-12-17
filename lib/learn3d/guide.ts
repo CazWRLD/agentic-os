@@ -15,7 +15,7 @@ export function modelGuide(): string {
     "For anything else, write a whole model as JSON in the block: " +
     '{"format":"darkhorse.model/1","id":"kebab-id","title":"…","summary":"…","units":"1 unit = 10 mm","camera":{"position":[x,y,z],"target":[x,y,z]},' +
     '"cycle":{"seconds":4,"label":"crank","scale":720},"parts":[…],"steps":[…]}. ' +
-    'A part: {"id","name","parent"?,"kind":"system|assembly|part|subpart","geometry"?,"position"?,"rotation"? (degrees),"color"? ("#hex"),"metal"?,"rough"?,"opacity"?,' +
+    'A part: {"id","name","parent"?,"kind":"system|assembly|part|subpart","geometry"?,"position"?,"rotation"? (degrees),"color"? ("#hex"),"metal"?,"rough"?,"opacity"?,"finish"? (a real surface for the Studio look: steel, polished-steel, cast-iron, aluminium, brass, gilded, copper, ruby, glass, silicon, pcb, rubber, plastic, paint; otherwise read from "material", so name materials precisely),' +
     '"repeat"?:{"count","offset"},"function","material","connects":[ids],"specs":{…},"anim"?:[…],"detail"? (id of a deeper model)}. ' +
     "Children sit relative to their parent; a part with no geometry is a group. y is up. " +
     'Geometry types: box{size:[x,y,z]}, cylinder{radius,height} (along y), tube{outer,inner,height}, sphere{radius}, cone, torus{radius,tube} (in the x-y plane), ' +

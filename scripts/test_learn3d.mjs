@@ -13,7 +13,7 @@ let n = 0;
 const test = async (name, fn) => { await fn(); n++; console.log(`ok - ${name}`); };
 try {
   process.env.AGENTIC_OS_MODELS_DIR = join(dir, "models");
-  for (const f of ["scene", "examples", "store", "chat-block", "guide"]) {
+  for (const f of ["scene", "finish", "examples", "store", "chat-block", "guide"]) {
     writeFileSync(join(dir, `${f}.ts`), readFileSync(join(root, "lib", "learn3d", `${f}.ts`), "utf8").replace(/from "\.\/([\w-]+)"/g, 'from "./$1.ts"'));
   }
   const S = await import(pathToFileURL(join(dir, "scene.ts")).href);
@@ -211,6 +211,61 @@ try {
     assert.ok("error" in ST.importGlb("x.glb", new Uint8Array(64)), "not glTF");
     assert.equal(ST.glbPath("../../secret.glb"), null);
     assert.ok(existsSync(join(process.env.AGENTIC_OS_MODELS_DIR, "files", "turbo-charger.glb")));
+  });
+
+  const F = await import(pathToFileURL(join(dir, "finish.ts")).href);
+
+  await test("finishes come from the material named first, not the first keyword found", () => {
+    const cases = {
+      "Steel, with two ruby pallet stones": "steel",
+      "Forged 2618 aluminium, often hard-anodised": "aluminium",
+      "Cast aluminium alloy with an iron liner": "cast-aluminium",
+      "Alumina ceramic insulator, steel shell, iridium tip": "ceramic",
+      "Glass-fibre reinforced rubber": "rubber",
+      "Rhodium-plated brass with perlage finish": "rhodium",
+      "Gilded brass (CuZn39Pb)": "gilded",
+      "Glucydur (beryllium bronze)": "bronze",
+      "FR-4 glass-epoxy, 12 copper layers": "pcb",
+      "DRAM die in FBGA package": "package",
+      "Hardened, polished carbon steel": "polished-steel",
+      "Grey cast iron": "cast-iron",
+      "Synthetic ruby": "ruby",
+      "Silicon, TSMC N7": "silicon",
+    };
+    for (const [text, kind] of Object.entries(cases)) assert.equal(F.finishFromText(text), kind, text);
+    assert.equal(F.finishFromText("Unobtainium"), null);
+    assert.equal(F.finishFromColor("#a9b6ae"), "aluminium");
+    assert.equal(F.finishFromColor("#2a2f2c"), null, "near-miss colours are the author's choice");
+  });
+
+  await test("finish resolution: own field, own material, palette colour, then parent; own colour kept where it should be", () => {
+    const parts = [
+      { id: "belt", name: "Belt", material: "Glass-fibre reinforced rubber" },
+      { id: "run", name: "Run", parent: "belt", color: "#2a2f2c", geometry: { type: "box", size: [1, 1, 1] } },
+      { id: "gasket", name: "Gasket", color: "#c27c4c", material: "Multi-layer steel (MLS)" },
+      { id: "signal", name: "Signal", color: "#48b5ff" },
+      { id: "shroud", name: "Shroud", color: "#1b1f1d", finish: "plastic" },
+    ];
+    const by = new Map(parts.map((p) => [p.id, p]));
+    const r = (id) => F.resolveFinish(by.get(id), by);
+    assert.deepEqual([r("run").kind, r("run").from, r("run").color], ["rubber", "parent", "#2a2f2c"]);
+    assert.deepEqual([r("gasket").kind, r("gasket").color], ["steel", F.FINISHES.steel.color], "metals render in the metal's real colour");
+    assert.deepEqual([r("signal").kind, r("signal").color], [null, "#48b5ff"]);
+    assert.deepEqual([r("shroud").kind, r("shroud").color], ["plastic", "#1b1f1d"]);
+    const s = S.parseScene({ format: "darkhorse.model/1", id: "f", title: "F", parts: [{ id: "a", name: "A", finish: "Polished Steel" }, { id: "b", name: "B", finish: "chrome" }] });
+    assert.equal(s.scene.parts[0].finish, "polished-steel");
+    assert.equal(s.scene.parts[1].finish, undefined);
+    assert.ok(s.warnings.some((w) => w.includes("unknown finish")));
+  });
+
+  await test("most visible parts of the real-hardware built-ins get a real finish", () => {
+    for (const id of ["engine-4stroke", "engine-piston", "watch-train", "watch-escapement"]) {
+      const s = E.builtin(id);
+      const by = new Map(s.parts.map((p) => [p.id, p]));
+      const solid = s.parts.filter((p) => p.geometry && !(p.anim ?? []).some((a) => a.type === "glow"));
+      const got = solid.filter((p) => F.resolveFinish(p, by).kind).length;
+      assert.ok(got / solid.length >= 0.75, `${id}: ${got}/${solid.length}`);
+    }
   });
 
   await test("the assistant's guide names every built-in and the format", () => {

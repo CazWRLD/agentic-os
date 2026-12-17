@@ -7,9 +7,11 @@
  * narration. Celeste writes these from chat for any topic, so the parser here is
  * forgiving: it keeps what it can use, drops what it can't, and says what it dropped.
  *
- * Pure TypeScript with no imports, so the server, the browser and the Node tests
- * all share it.
+ * Pure TypeScript (its only import, finish.ts, is pure too), so the server, the
+ * browser and the Node tests all share it.
  */
+
+import { isFinishKind } from "./finish";
 
 export const FORMAT = "darkhorse.model/1";
 
@@ -77,6 +79,8 @@ export type Part = {
   function?: string;
   /** What it is made of. */
   material?: string;
+  /** Surface finish for the Studio look (see FINISH_KINDS in finish.ts). Worked out from `material` when left out. */
+  finish?: string;
   /** How it connects to the rest: part ids or short phrases. */
   connects?: string[];
   description?: string;
@@ -398,6 +402,9 @@ export function parseScene(input: unknown): ParseResult {
       }
     }
     for (const k of ["function", "material", "description"] as const) { const v = str(p[k], k === "description" ? 1200 : 400); if (v) part[k] = v; }
+    const fin = str(p.finish, 40)?.toLowerCase().replace(/[\s_]+/g, "-");
+    if (fin && isFinishKind(fin)) part.finish = fin;
+    else if (fin) w.push(`${where}: unknown finish "${fin}"; worked out from the material instead.`);
     if (Array.isArray(p.connects)) {
       const c2 = p.connects.map((x) => str(x, 160)).filter((x): x is string => !!x).slice(0, 16);
       if (c2.length) part.connects = c2;
