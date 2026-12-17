@@ -36,6 +36,7 @@ import { makeRecognizer, type Rec } from "@/components/voice/voice-dock";
 import { bargeIn, playChime, setHearing, speechBusy, stopAllSpeech, useSpeechBusy } from "@/components/voice/speech";
 import type { ChatPart, ChatStep, ChatSummary, ChatThread, ChatTurn } from "@/lib/chats";
 import { getCurrentChat, setCurrentChat } from "@/lib/current-chat";
+import { setTurnMetaToken, TurnMetaLine } from "@/components/chat/turn-meta";
 import { editMessage, showVersion, versionOf } from "@/lib/chat-versions";
 import { WritingAssist, type WritingAssistHandle } from "@/components/autocorrect/writing-assist";
 
@@ -88,7 +89,7 @@ const SHOT_RE = /^\[Panel screenshot(?:: (https?:\/\/\S+))?\]$/;
 
 export function ChatApp({ token, agent, skills = [] }: { token: string; agent: string; skills?: FindableSkill[] }) {
   const auth = useMemo(() => ({ authorization: `Bearer ${token}` }), [token]);
-  useEffect(() => { setRefToken(token); }, [token]);
+  useEffect(() => { setRefToken(token); setTurnMetaToken(token); }, [token]);
   const browser = useBrowser(token);
   const activeUrl = browser.tabs.find((t) => t.id === browser.active)?.url ?? null;
   // Each message sent now carries a screenshot of the panel (the eye in the panel turns it off).
@@ -1994,6 +1995,7 @@ export function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave, onF
           {onSave && lastIsText && (
             <SaveNoteButton text={turn.parts.flatMap((p) => (p.kind === "text" ? [p.text] : [])).join("\n\n")} title="" onSave={(_, t) => onSave(t)} />
           )}
+          {turn.status === "done" && <TurnMetaLine runId={turn.runId} usage={turn.usage} />}
         </div>
       )}
       {cutOff && <p className="text-xs text-[hsl(var(--fg-dim))]">This turn was cut off before it finished.</p>}

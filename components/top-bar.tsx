@@ -15,8 +15,6 @@ const SEGMENT_LABELS: Record<string, string> = {
   caio: "AI Ops Pack",
   cfo: "Finance Pack",
   wiki: "Wiki",
-  control: "Control room",
-  spend: "Spend",
   journal: "Journal",
   sources: "Sources",
   automations: "Automations",

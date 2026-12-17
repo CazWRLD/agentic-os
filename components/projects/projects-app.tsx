@@ -532,7 +532,8 @@ function ProjectPane({ index, token, agent, project, thread, runs, refreshRuns, 
 
   return (
     <section data-pane={index} aria-label={`Project ${project.name}`} onMouseDown={onFocus} onFocusCapture={onFocus}
-      className={`relative hidden min-w-0 flex-1 flex-col first:flex lg:flex ${focused ? "lg:bg-[hsl(var(--bg-page))]" : "lg:bg-[hsl(var(--bg-surface)/0.35)]"}`}>
+      data-focused={focused ? "" : undefined} style={{ ["--pane-hue" as string]: String(project.hue) }}
+      className={`project-pane relative hidden min-w-0 flex-1 flex-col first:flex lg:flex ${focused ? "lg:bg-[hsl(var(--bg-page))]" : "lg:bg-[hsl(var(--bg-surface)/0.35)]"}`}>
       {/* the pane's colour runs along its top edge */}
       <span aria-hidden className="absolute inset-x-0 top-0 h-0.5" style={{ background: dot(project.hue), opacity: focused ? 1 : 0.45 }} />
       <header className="flex min-w-0 shrink-0 flex-col gap-0.5 border-b border-[hsl(var(--border-default))] px-3 pb-1.5 pt-2">

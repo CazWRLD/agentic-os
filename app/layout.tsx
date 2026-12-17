@@ -3,6 +3,7 @@ import { Inter, JetBrains_Mono, Space_Mono, VT323 } from "next/font/google";
 import "./globals.css";
 import { APP_NAME } from "@/lib/brand";
 import { Nav } from "@/components/nav";
+import { PageKicker } from "@/components/page-kicker";
 import { TopBar } from "@/components/top-bar";
 import { SystemBanner } from "@/components/system-banner";
 import { ThemeProvider } from "@/components/theme-provider";
@@ -79,6 +80,7 @@ export default function RootLayout({
               <Autocorrect agent={getConfig().agent_name || "Celeste"} />
               <SettingsSync token={getOrCreateToken()} />
               <OrbBridge token={getOrCreateToken()} />
+              <PageKicker />
             </>}
           >
             {children}

@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
  */
 export function PageHeader({ kicker, title, sub, right }: { kicker: string; title: string; sub?: ReactNode; right?: ReactNode }) {
   return (
-    <header className="mb-5 flex flex-wrap items-end justify-between gap-3">
+    <header data-no-kicker="" className="mb-5 flex flex-wrap items-end justify-between gap-3">
       <div className="min-w-0">
         <p className="kicker">{"// "}{kicker}</p>
         <h1 className="page-title mt-1">{title}</h1>

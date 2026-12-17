@@ -1,8 +1,9 @@
-// Tests for the operator-mode redesign's pure parts: spend aggregation (lib/spend-calc.ts),
-// thread slash filters (lib/thread-filter.ts) and the theme list (lib/themes.ts).
+// Tests for the visual redesign's pure parts: the reply footer (lib/turn-meta-format.ts), the
+// page eyebrows (lib/kicker.ts), thread slash filters (lib/thread-filter.ts) and the theme list
+// (lib/themes.ts), plus a check that no layout pages from the first pass came back.
 // Run: node scripts/test_redesign.mjs   (Node 22.6+; strips the TypeScript types itself)
 
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -10,81 +11,65 @@ import assert from "node:assert/strict";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dir = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "redesign-test-"));
-for (const f of ["spend-calc", "thread-filter", "themes"]) writeFileSync(join(dir, `${f}.ts`), readFileSync(join(root, "lib", `${f}.ts`), "utf8"));
+for (const f of ["turn-meta-format", "kicker", "thread-filter", "themes"]) writeFileSync(join(dir, `${f}.ts`), readFileSync(join(root, "lib", `${f}.ts`), "utf8"));
 const load = (f) => import(pathToFileURL(join(dir, `${f}.ts`)).href);
-const spend = await load("spend-calc");
+const tm = await load("turn-meta-format");
+const kk = await load("kicker");
 const tf = await load("thread-filter");
 const themes = await load("themes");
 
 let n = 0;
 const test = (name, fn) => { fn(); n++; console.log(`ok - ${name}`); };
 
-// A fixed "now": Dec 16 2026, 15:00 local.
-const now = new Date(2026, 11, 16, 15, 0, 0).getTime();
-const at = (daysAgo, hour = 12) => { const d = new Date(now); d.setDate(d.getDate() - daysAgo); d.setHours(hour, 0, 0, 0); return d.getTime() / 1000; };
-const row = (o) => ({ title: "t", model: "claude-opus-5-5", source: "api_server", started_at: at(0), input_tokens: 10, output_tokens: 5, cache_read_tokens: 80, cache_write_tokens: 5, reasoning_tokens: 0, estimated_cost_usd: 1, actual_cost_usd: null, ...o });
+const sess = (o) => ({ id: "run_7260680939af4a1c", model: "claude-opus-5-5", started_at: 1000, last_activity_at: 1242.4, ended_at: null,
+  input_tokens: 38, output_tokens: 11214, cache_read_tokens: 855145, cache_write_tokens: 56959, estimated_cost_usd: 0.680256, actual_cost_usd: null, ...o });
 
-test("window covers today plus the days before it, with no gaps", () => {
-  const r = spend.buildSpend([], 7, now);
-  assert.equal(r.daily.length, 7);
-  assert.equal(r.daily.at(-1).day, "2026-12-16");
-  assert.equal(r.daily[0].day, "2026-12-10");
-  assert.equal(r.totals.cost, 0);
+test("reply footer: model, all tokens, Hermes' cost, run time", () => {
+  const m = tm.metaFromRow(sess({}));
+  assert.equal(m.tokens, 923356);
+  assert.equal(m.seconds, 242);
+  assert.deepEqual(tm.metaParts(m), ["opus-5.5", "923k tok", "$0.68", "4m 02s"]);
 });
 
-test("rows outside the window are left out, inside ones are summed per day and model", () => {
-  const rows = [
-    row({ started_at: at(0), estimated_cost_usd: 1.5 }),
-    row({ started_at: at(1), estimated_cost_usd: 2, model: "gpt-6-luna" }),
-    row({ started_at: at(6, 1), estimated_cost_usd: 0.25 }),
-    row({ started_at: at(7), estimated_cost_usd: 100 }), // 8th day back: outside a 7-day window
-  ];
-  const r = spend.buildSpend(rows, 7, now);
-  assert.equal(r.totals.sessions, 3);
-  assert.equal(r.totals.cost, 3.75);
-  assert.equal(r.daily.at(-1).cost, 1.5);
-  assert.equal(r.daily.at(-2).cost, 2);
-  assert.equal(r.daily[0].cost, 0.25);
-  assert.deepEqual(r.models.map((m) => m.model), ["gpt-6-luna", "claude-opus-5-5"]);
-  assert.equal(r.models[0].share, Math.round((2 / 3.75) * 1e4) / 1e4);
+test("reply footer: actual cost wins, free and unpriced runs, missing times", () => {
+  assert.equal(tm.metaFromRow(sess({ actual_cost_usd: 0.5 })).cost, 0.5);
+  assert.deepEqual(tm.metaParts(tm.metaFromRow(sess({ model: "gpt-6-luna", estimated_cost_usd: 0, input_tokens: 35697, output_tokens: 249, cache_read_tokens: 0, cache_write_tokens: 0, last_activity_at: 1009 }))),
+    ["gpt-6-luna", "36k tok", "free", "9s"]);
+  const none = tm.metaFromRow(sess({ model: "stepfun/step-3.7-flash:free", estimated_cost_usd: null, input_tokens: null, output_tokens: null, cache_read_tokens: null, cache_write_tokens: null, last_activity_at: null }));
+  assert.deepEqual(tm.metaParts(none), ["step-3.7-flash"]);
+  assert.equal(tm.metaFromRow(sess({ last_activity_at: 900 })).seconds, null); // clock went backwards: unknown, not negative
 });
 
-test("actual cost wins over the estimate; nulls count as zero; local models are free", () => {
-  const r = spend.buildSpend([
-    row({ actual_cost_usd: 0.5, estimated_cost_usd: 9 }),
-    row({ model: "qwen3.5:9b-64k", estimated_cost_usd: 0 }),
-    row({ model: null, estimated_cost_usd: null, input_tokens: null, output_tokens: null, cache_read_tokens: null, cache_write_tokens: null }),
-  ], 30, now);
-  assert.equal(r.totals.cost, 0.5);
-  const q = r.models.find((m) => m.model === "qwen3.5:9b-64k");
-  assert.ok(q.free);
-  assert.ok(r.models.find((m) => m.model === "unknown"));
-  assert.equal(r.totals.tokens, 200);
+test("reply footer: formatting edges", () => {
+  assert.equal(tm.fmtTokens(950), "950 tok");
+  assert.equal(tm.fmtTokens(3127524), "3.13M tok");
+  assert.equal(tm.fmtCost(0.004), "<$0.01");
+  assert.equal(tm.fmtCost(12.34), "$12.3");
+  assert.equal(tm.fmtSeconds(3725), "1h 02m");
+  assert.equal(tm.shortModel("claude-haiku-5-5"), "haiku-5.5");
+  assert.ok(tm.RUN_ID.test("run_5f250f50490f46098bd4ad06947447eb"));
+  assert.ok(!tm.RUN_ID.test("run_x'; DROP TABLE sessions;--"));
 });
 
-test("cache share and token kinds", () => {
-  const r = spend.buildSpend([row({})], 7, now);
-  assert.equal(r.totals.input, 10);
-  assert.equal(r.totals.cacheRead, 80);
-  assert.equal(r.totals.cacheShare, 0.8421);
+test("page eyebrows name the sidebar group and the page", () => {
+  assert.equal(kk.kickerFor("/settings"), "// system / settings");
+  assert.equal(kk.kickerFor("/skills/caio"), "// work / skills / caio");
+  assert.equal(kk.kickerFor("/wiki/a/b/c"), "// brain / wiki / a");
+  assert.equal(kk.kickerFor("/"), "// daily / brain");
+  assert.equal(kk.kickerFor("/somewhere-new"), "// somewhere-new");
 });
 
-test("costliest sessions are sorted and capped; untitled ones get a name", () => {
-  const rows = Array.from({ length: 20 }, (_, i) => row({ title: i === 3 ? null : `s${i}`, estimated_cost_usd: i }));
-  const r = spend.buildSpend(rows, 7, now, 12);
-  assert.equal(r.sessions.length, 12);
-  assert.equal(r.sessions[0].title, "s19");
-  assert.ok(spend.buildSpend([row({ title: "  " })], 7, now).sessions[0].title === "Untitled session");
+test("the first pass's extra pages and nav entries are gone (layout stays as it was)", () => {
+  for (const f of ["app/control/page.tsx", "app/spend/page.tsx", "app/api/control/route.ts", "app/api/spend/route.ts"]) assert.ok(!existsSync(join(root, f)), `${f} should not exist`);
+  const nav = readFileSync(join(root, "components/nav.tsx"), "utf8");
+  assert.ok(!/href: "\/(control|spend)"/.test(nav));
 });
 
-test("money and compact formatting", () => {
-  assert.equal(spend.money(9458.2), "$9,458");
-  assert.equal(spend.money(12.345), "$12.35");
-  assert.equal(spend.money(0), "$0.00");
-  assert.equal(spend.money(0.0042), "$0.0042");
-  assert.equal(spend.compact(13_400_000_000), "13.4B");
-  assert.equal(spend.compact(254_400_000), "254.4M");
-  assert.equal(spend.compact(950), "950");
+test("PageHeader stays for pages that use it (Steer) and opts out of the automatic eyebrow", () => {
+  const ph = readFileSync(join(root, "components/page-header.tsx"), "utf8");
+  assert.ok(ph.includes("data-no-kicker"));
+  assert.ok(readFileSync(join(root, "components/page-kicker.tsx"), "utf8").includes("[data-no-kicker]"));
+  assert.equal(kk.kickerFor("/steer"), "// write / steer");
 });
 
 const rows = [

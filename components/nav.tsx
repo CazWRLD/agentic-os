@@ -38,8 +38,6 @@ import {
   Zap,
   GraduationCap,
   LifeBuoy,
-  Radar,
-  Coins,
   SlidersHorizontal,
 } from "lucide-react";
 import { findSkills, findTasks, runSkillPrompt } from "@/lib/skill-finder";
@@ -62,7 +60,6 @@ const groups: { name: string; items: NavItem[] }[] = [
       { href: "/chat", label: "Chat", icon: MessageSquare, keywords: "talk celeste hermes" },
       { href: "/projects", label: "Projects", icon: FolderKanban, keywords: "workspaces parallel side by side workstreams threads multitask" },
       { href: "/chat?learn=1", label: "Learn", icon: GraduationCap, keywords: "learning station study browse web read quiz notes together internet" },
-      { href: "/control", label: "Control room", icon: Radar, keywords: "running now agents crew threads health doctor systems status vault numbers operator" },
       { href: "/inbox", label: "Inbox", icon: Mail, keywords: "email gmail" },
     ],
   },
@@ -98,7 +95,6 @@ const groups: { name: string; items: NavItem[] }[] = [
     name: "System",
     items: [
       { href: "/preview", label: "Preview", icon: MonitorSmartphone, keywords: "mobile view" },
-      { href: "/spend", label: "Spend", icon: Coins, keywords: "usage cost tokens money dollars model billing credits" },
       { href: "/insights", label: "Insights", icon: BarChart3, keywords: "stats usage cost" },
       { href: "/backups", label: "Backups", icon: LifeBuoy, keywords: "model fallback keys sign in openrouter credits api key env restore" },
       { href: "/settings", label: "Settings", icon: Settings, keywords: "config preferences" },
@@ -108,8 +104,8 @@ const groups: { name: string; items: NavItem[] }[] = [
 
 const allItems = groups.flatMap((g) => g.items);
 
-/** Ctrl+1..6 jumps (reel 1's ⌘-number rail), shown as hints beside the links. */
-const HOTKEYS: Record<string, number> = { "/chat": 1, "/projects": 2, "/chat?learn=1": 3, "/": 4, "/control": 5, "/spend": 6 };
+/** Ctrl+1..4 jumps to the main pages, shown as hints beside the links. */
+const HOTKEYS: Record<string, number> = { "/chat": 1, "/projects": 2, "/chat?learn=1": 3, "/": 4 };
 const HOTKEY_HREF = Object.fromEntries(Object.entries(HOTKEYS).map(([h, n]) => [String(n), h]));
 
 /** Navigate, reloading when only the query changes on the same page (Chat ⇄ Learn): a client push would not restart it. */
@@ -118,7 +114,7 @@ function goTo(router: ReturnType<typeof useRouter>, href: string) {
   else router.push(href);
 }
 
-type SpendMini = { cost: number; days: number; sessions: number };
+type Systems = { at: number; console: boolean; gateway: boolean | null; model: string; outbox: number };
 
 const BRAIN_FOLDED = ["Media", "System"];
 const SEARCH_PAGES = groups.flatMap((g) => g.items.map((i) => ({ ...i, group: g.name })));
@@ -150,7 +146,7 @@ function readJSON<T>(key: string, fallback: T): T {
 export function Nav({ agent = "Celeste", skills = [], token }: { agent?: string; skills?: PaletteSkill[]; token?: string }) {
   const path = usePathname();
   const router = useRouter();
-  const [spend, setSpend] = useState<SpendMini | null>(null);
+  const [systems, setSystems] = useState<Systems | null>(null);
   const [open, setOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [hermesUp, setHermesUp] = useState<boolean | null>(null);
@@ -226,20 +222,27 @@ export function Nav({ agent = "Celeste", skills = [], token }: { agent?: string;
       .catch(() => setHermesUp(false));
   }, []);
 
-  // The footer's spend line: fetched after the page settles, then every 5 minutes (state.db is local).
+  // The footer's "systems live" line: the Console's own health check (no token needed), after the
+  // page settles and then once a minute. A failed fetch means the Console itself isn't answering.
   useEffect(() => {
-    if (!token) return;
     let stop = false;
-    const load = () => fetch("/api/spend?days=30&summary=1", { headers: { authorization: `Bearer ${token}` }, cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : null)).then((d) => { if (!stop && d?.totals) setSpend({ cost: d.totals.cost, days: d.days, sessions: d.totals.sessions }); }).catch(() => {});
-    const first = setTimeout(load, 4000);
-    const id = setInterval(load, 300_000);
+    const load = () => fetch("/api/health?full=1", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (stop) return;
+        setSystems(d
+          ? { at: Date.now(), console: true, gateway: d.gateway ? Boolean(d.gateway.running) : null, model: d.model?.state ?? "unknown", outbox: Number(d.outbox) || 0 }
+          : { at: Date.now(), console: false, gateway: null, model: "unknown", outbox: 0 });
+      })
+      .catch(() => { if (!stop) setSystems({ at: Date.now(), console: false, gateway: null, model: "unknown", outbox: 0 }); });
+    const first = setTimeout(load, 3000);
+    const id = setInterval(load, 60_000);
     return () => { stop = true; clearTimeout(first); clearInterval(id); };
-  }, [token]);
+  }, []);
 
   // Ctrl+K / Cmd+K opens the quick-jump box from anywhere; other parts of the
   // shell (top bar, Brain HUD) open it with the "aos:quickjump" window event.
-  // Ctrl+1..6 jump straight to the main pages.
+  // Ctrl+1..4 jump straight to the main pages.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -290,8 +293,9 @@ export function Nav({ agent = "Celeste", skills = [], token }: { agent?: string;
           onClick={() => setOpen(false)}
           title={collapsed ? (hotkey ? `${label} (Ctrl ${hotkey})` : label) : undefined}
           aria-keyshortcuts={hotkey ? `Control+${hotkey}` : undefined}
+          aria-current={active ? "page" : undefined}
           className={cn(
-            "relative flex items-center gap-2.5 rounded-md transition-colors duration-150",
+            "nav-link relative flex items-center gap-2.5 rounded-md transition-colors duration-150",
             collapsed ? "justify-center px-1.5 py-2" : "px-2.5 py-[5px] pr-8",
             active
               ? "text-[hsl(var(--fg-primary))] font-medium bg-[hsl(var(--accent-base)/0.10)]"
@@ -575,17 +579,7 @@ export function Nav({ agent = "Celeste", skills = [], token }: { agent?: string;
             )}
             <ThemeToggle compact className={collapsed ? "" : "shrink-0"} />
           </div>
-          {!collapsed && spend && (
-            <Link
-              href="/spend"
-              title={`Estimated from ${spend.sessions} Hermes sessions in the last ${spend.days} days`}
-              className="mt-1.5 flex items-center gap-2 rounded-md px-2.5 py-1 font-mono text-[10px] text-[hsl(var(--fg-dim))] transition-colors hover:bg-[hsl(var(--bg-elevated))] hover:text-[hsl(var(--fg-secondary))]"
-            >
-              <Coins className="h-3 w-3 shrink-0" />
-              <span className="flex-1">Spend · {spend.days}d</span>
-              <span className="text-[hsl(var(--status-warn))]">${spend.cost < 100 ? spend.cost.toFixed(2) : Math.round(spend.cost).toLocaleString()}</span>
-            </Link>
-          )}
+          {!collapsed && systems && <SystemsLine s={systems} />}
         </div>
       </aside>
 
@@ -608,6 +602,32 @@ function BrandMark() {
 
 type PaletteSkill = { name: string; suite: string; description: string };
 type Row = { key: string; icon: typeof Orbit; label: string; sub?: string; group: string; pinned?: boolean; accent?: boolean; run: () => void };
+
+/** One line under the Hermes card: console / gateway / model / outbox, each a lit or dark pip. */
+function SystemsLine({ s }: { s: Systems }) {
+  const parts: { k: string; state: "ok" | "warn" | "down" | "unknown"; title: string }[] = [
+    { k: "con", state: s.console ? "ok" : "down", title: s.console ? "Console answering" : "Console not answering" },
+    { k: "gw", state: s.gateway === null ? "unknown" : s.gateway ? "ok" : "down", title: s.gateway ? "Hermes gateway running" : s.gateway === false ? "Hermes gateway down" : "Gateway not checked" },
+    { k: "mdl", state: s.model === "ok" ? "ok" : s.model === "degraded" ? "warn" : s.model === "down" ? "down" : "unknown", title: `Model chain: ${s.model}` },
+    { k: "out", state: s.outbox ? "warn" : "ok", title: s.outbox ? `${s.outbox} message${s.outbox === 1 ? "" : "s"} waiting to send` : "Nothing waiting to send" },
+  ];
+  const bad = parts.filter((p) => p.state === "down").length;
+  const warn = parts.filter((p) => p.state === "warn").length;
+  const live = parts.filter((p) => p.state === "ok").length;
+  const label = bad ? `${live}/${parts.length} live · ${bad} down` : warn ? `${live}/${parts.length} live · degraded` : `${live}/${parts.length} systems live`;
+  const tone = bad ? "down" : warn ? "warn" : "ok";
+  const time = new Date(s.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  return (
+    <div role="status" aria-label={`${label}: ${parts.map((p) => p.title).join(", ")}. Checked ${time}.`}
+      title={`Checked ${time}`} className="systems-line mt-1.5 flex items-center gap-2 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.08em] text-[hsl(var(--fg-dim))]">
+      <span className={cn("sys-pip", `sys-${tone}`, tone === "ok" && "status-pulsing")} aria-hidden />
+      <span className={cn("flex-1 truncate", tone !== "ok" && `sys-text-${tone}`)}>{label}</span>
+      <span className="flex items-center gap-1" aria-hidden>
+        {parts.map((p) => <span key={p.k} title={p.title} className={cn("sys-seg", `sys-${p.state}`)} />)}
+      </span>
+    </div>
+  );
+}
 
 function QuickJump({ pins, agent, skills, onClose }: { pins: string[]; agent: string; skills: PaletteSkill[]; onClose: () => void }) {
   const router = useRouter();

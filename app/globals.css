@@ -245,7 +245,7 @@
   /* Page titles (components/page-header.tsx) and the brand: the earlier look in Mission / Light,
    * VT323 uppercase with a blinking block cursor in the terminal themes. */
   .page-title { font-size: 1.5rem; line-height: 2rem; font-weight: 600; letter-spacing: -0.02em; color: hsl(var(--fg-primary)); }
-  .phosphor .page-title, .amber .page-title {
+  .phosphor .page-title, .amber .page-title, .phosphor main h1[data-kicker], .amber main h1[data-kicker] {
     font-family: var(--font-display); font-size: 2.5rem; line-height: 1; font-weight: 400;
     letter-spacing: 0.03em; text-transform: uppercase; color: hsl(var(--accent-base));
     text-shadow: 0 0 14px rgb(var(--glow-rgb) / 0.35);
@@ -261,7 +261,8 @@
   .phosphor .crumb-chev, .amber .crumb-chev { display: none; }
   .phosphor .crumbs, .amber .crumbs { font-family: var(--font-code); text-transform: lowercase; }
   /* Blinking block cursor after a title (terminal themes only); still under reduced motion. */
-  .phosphor .page-title::after, .amber .page-title::after, .term-cursor::after {
+  .phosphor .page-title::after, .amber .page-title::after, .term-cursor::after,
+  .phosphor main h1[data-kicker]::after, .amber main h1[data-kicker]::after {
     content: "";
     display: inline-block;
     width: 0.5em;
@@ -348,7 +349,7 @@
 .phosphor .data-callout, .amber .data-callout { font-size: 2rem; font-weight: 400; letter-spacing: 0; }
 .phosphor .data-callout-lg, .amber .data-callout-lg { font-size: 2.75rem; font-weight: 400; letter-spacing: 0; }
 @media (prefers-reduced-motion: reduce) {
-  .term-cursor::after, .page-title::after, .status-pulsing, .running-dots span, .animate-pulse { animation: none !important; }
+  .term-cursor::after, .page-title::after, main h1[data-kicker]::after, .status-pulsing, .sys-pip, .turn-meta, .running-dots span, .animate-pulse { animation: none !important; }
 }
 
 /* Chat header beside an open browser panel: the conversation column is narrow even on a wide
@@ -421,3 +422,214 @@
 [data-aos-orb] .aos-ring:focus-visible { box-shadow: 0 0 0 2px rgba(52,211,153,.5); }
 .aos-ring-land { animation: aos-ring-land 900ms cubic-bezier(.2,.8,.2,1); }
 @keyframes aos-ring-land { 0% { filter: brightness(1.9) drop-shadow(0 0 22px rgba(52,211,153,.9)); transform: scale(1.08); } 100% { filter: none; transform: scale(1); } }
+
+/* =====================================================================================
+ * Terminal polish (DESIGN-REDESIGN.md). Visual only: no element moves. Every colour is a
+ * theme token, so Mission and Light keep their look unless a rule says otherwise.
+ * ===================================================================================== */
+
+/* "// group / page" eyebrow above each page title (components/page-kicker.tsx tags the h1).
+ * It sits on its own line in block and flex titles alike. */
+main h1[data-kicker] { flex-wrap: wrap; }
+main h1[data-kicker]::before {
+  content: attr(data-kicker);
+  display: block;
+  flex-basis: 100%;
+  margin-bottom: 0.3rem;
+  font-family: var(--font-code);
+  font-size: 0.625rem;
+  font-weight: 400;
+  line-height: 1.2;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  text-shadow: none;
+  color: hsl(var(--fg-dim));
+}
+.phosphor main h1[data-kicker] svg, .amber main h1[data-kicker] svg { width: 1.6rem; height: 1.6rem; filter: drop-shadow(0 0 6px rgb(var(--glow-rgb) / 0.35)); }
+
+/* Sidebar: the active page is a lit hairline box with a phosphor edge (reel 2's nav). */
+.phosphor .nav-link[aria-current="page"], .amber .nav-link[aria-current="page"] {
+  box-shadow: inset 0 0 0 1px hsl(var(--accent-base) / 0.28), inset 2px 0 0 hsl(var(--accent-base));
+  text-shadow: 0 0 10px rgb(var(--glow-rgb) / 0.35);
+}
+.phosphor .nav-link:not([aria-current]):hover, .amber .nav-link:not([aria-current]):hover {
+  box-shadow: inset 0 0 0 1px hsl(var(--border-default));
+}
+
+/* "4/4 systems live" under the Hermes card. */
+.sys-pip { width: 6px; height: 6px; flex-shrink: 0; border-radius: 9999px; }
+.sys-seg { width: 8px; height: 3px; border-radius: 1px; }
+.sys-ok { background: hsl(var(--status-ok)); }
+.sys-warn { background: hsl(var(--status-warn)); }
+.sys-down { background: hsl(var(--status-err)); }
+.sys-unknown { background: hsl(var(--fg-dim) / 0.5); }
+.sys-text-warn { color: hsl(var(--status-warn)); }
+.sys-text-down { color: hsl(var(--status-err)); }
+.phosphor .sys-ok, .amber .sys-ok { box-shadow: 0 0 6px rgb(var(--glow-rgb) / 0.6); }
+.phosphor .sys-down, .amber .sys-down { box-shadow: 0 0 6px hsl(var(--status-err) / 0.7); }
+
+/* Reply footer: model · tokens · cost · time. Fades in so a finished reply doesn't jump. */
+.turn-meta { animation: meta-in 360ms ease-out both; letter-spacing: 0.02em; }
+@keyframes meta-in { from { opacity: 0; } to { opacity: 1; } }
+
+/* Status dots glow a little in the terminal looks. */
+.phosphor .rounded-full[class*="bg-[hsl(var(--status-ok))]"], .amber .rounded-full[class*="bg-[hsl(var(--status-ok))]"],
+.phosphor .rounded-full[class*="bg-[hsl(var(--accent-base))]"]:not(button), .amber .rounded-full[class*="bg-[hsl(var(--accent-base))]"]:not(button) {
+  box-shadow: 0 0 6px rgb(var(--glow-rgb) / 0.55);
+}
+.phosphor .rounded-full[class*="bg-[hsl(var(--status-err))]"], .amber .rounded-full[class*="bg-[hsl(var(--status-err))]"] { box-shadow: 0 0 6px hsl(var(--status-err) / 0.6); }
+.phosphor .rounded-full[class*="bg-[hsl(var(--status-warn))]"], .amber .rounded-full[class*="bg-[hsl(var(--status-warn))]"] { box-shadow: 0 0 6px hsl(var(--status-warn) / 0.55); }
+
+/* Cards: hairline box with phosphor corner ticks; titles read like terminal section labels. */
+.phosphor [data-card]:not([class*="bg-gradient"]), .amber [data-card]:not([class*="bg-gradient"]) {
+  background-image:
+    linear-gradient(hsl(var(--accent-base) / 0.55), hsl(var(--accent-base) / 0.55)),
+    linear-gradient(hsl(var(--accent-base) / 0.55), hsl(var(--accent-base) / 0.55)),
+    linear-gradient(hsl(var(--accent-base) / 0.55), hsl(var(--accent-base) / 0.55)),
+    linear-gradient(hsl(var(--accent-base) / 0.55), hsl(var(--accent-base) / 0.55));
+  background-size: 7px 1px, 1px 7px, 7px 1px, 1px 7px;
+  background-position: -1px -1px, -1px -1px, calc(100% + 1px) calc(100% + 1px), calc(100% + 1px) calc(100% + 1px);
+  background-repeat: no-repeat;
+  background-origin: border-box;
+}
+.phosphor [data-card]:hover, .amber [data-card]:hover { border-color: hsl(var(--border-strong)); }
+.phosphor [data-card-title], .amber [data-card-title] {
+  font-family: var(--font-code);
+  font-size: 0.6875rem !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: hsl(var(--fg-secondary));
+}
+.phosphor [data-card-title]::before, .amber [data-card-title]::before { content: "▸ "; color: hsl(var(--accent-base)); }
+
+/* Solid accent buttons (flat or gradient) become lit outlines that fill on hover: the terminal's "[ OK ]" key. */
+:is(.phosphor, .amber) :is(button, a):is([class*="bg-[hsl(var(--accent-base))]"], [class*="from-[hsl(var(--accent-base))]"]):is(.text-white, [class*="text-[hsl(var(--primary-foreground))]"], [class*="text-[hsl(var(--on-accent))]"]):not(:disabled) {
+  background-color: hsl(var(--accent-base) / 0.1);
+  background-image: none;
+  color: hsl(var(--accent-base));
+  border-color: transparent;
+  box-shadow: inset 0 0 0 1px hsl(var(--accent-base) / 0.75), 0 0 12px -6px rgb(var(--glow-rgb) / 0.6);
+  text-shadow: 0 0 8px rgb(var(--glow-rgb) / 0.4);
+  opacity: 1;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+:is(.phosphor, .amber) :is(button, a):is([class*="bg-[hsl(var(--accent-base))]"], [class*="from-[hsl(var(--accent-base))]"]):is(.text-white, [class*="text-[hsl(var(--primary-foreground))]"], [class*="text-[hsl(var(--on-accent))]"]):not(:disabled):is(:hover, :focus-visible) {
+  background-color: hsl(var(--accent-base));
+  color: hsl(var(--on-accent));
+  text-shadow: none;
+  box-shadow: 0 0 18px -4px rgb(var(--glow-rgb) / 0.7);
+}
+
+/* Pill buttons (prompt chips, filters) take the theme's square corners; selected = bordered, not filled. */
+.phosphor button.rounded-full[class*="border"], .amber button.rounded-full[class*="border"] { border-radius: var(--radius); }
+.phosphor button.rounded-full[class*="border"]:hover, .amber button.rounded-full[class*="border"]:hover { box-shadow: 0 0 10px -5px rgb(var(--glow-rgb) / 0.7); }
+
+/* Press feedback on every button, one pixel; nothing animates under reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+  button:not(:disabled):active { transform: translateY(1px); }
+}
+
+/* Text entry: phosphor caret, a glow on the focused field. */
+.phosphor input, .phosphor textarea, .amber input, .amber textarea { caret-color: hsl(var(--accent-base)); }
+.phosphor :is(input, textarea, select):focus-visible, .amber :is(input, textarea, select):focus-visible {
+  outline-color: hsl(var(--accent-base) / 0.6);
+  box-shadow: 0 0 14px -6px rgb(var(--glow-rgb) / 0.7);
+}
+.phosphor [class*="focus-within:border"]:focus-within, .amber [class*="focus-within:border"]:focus-within {
+  box-shadow: 0 0 14px -8px rgb(var(--glow-rgb) / 0.8);
+}
+
+/* Top bar: a phosphor hairline under it. */
+.phosphor .crumbs [aria-current="page"], .amber .crumbs [aria-current="page"] { color: hsl(var(--accent-base)); text-shadow: 0 0 8px rgb(var(--glow-rgb) / 0.35); }
+
+/* Scrollbars: square and dim. */
+.phosphor *::-webkit-scrollbar-thumb, .amber *::-webkit-scrollbar-thumb { border-radius: 0; background: hsl(var(--border-strong) / 0.8); }
+.phosphor *::-webkit-scrollbar-thumb:hover, .amber *::-webkit-scrollbar-thumb:hover { background: hsl(var(--accent-base) / 0.45); }
+
+/* Projects: each pane is lit faintly in its own colour from the top (reel 2's ambient glow). */
+.phosphor .project-pane, .amber .project-pane, .mission .project-pane, .dark .project-pane {
+  background-image: radial-gradient(640px 300px at 50% -80px, hsl(var(--pane-hue, 145) 72% 58% / 0.07), transparent 70%);
+  transition: background-color 200ms ease;
+}
+.phosphor .project-pane[data-focused], .amber .project-pane[data-focused], .mission .project-pane[data-focused], .dark .project-pane[data-focused] {
+  background-image: radial-gradient(720px 340px at 50% -80px, hsl(var(--pane-hue, 145) 72% 58% / 0.16), transparent 70%);
+}
+
+/* Markdown in the terminal looks: headings in the display face, code on an inset hairline. */
+.phosphor .markdown-body h1, .amber .markdown-body h1,
+.phosphor .markdown-body h2, .amber .markdown-body h2 { font-family: var(--font-display); font-weight: 400; letter-spacing: 0.03em; color: hsl(var(--accent-base)); }
+.phosphor .markdown-body h1, .amber .markdown-body h1 { font-size: 1.9rem; line-height: 1.1; }
+.phosphor .markdown-body h2, .amber .markdown-body h2 { font-size: 1.45rem; line-height: 1.15; }
+.phosphor .markdown-body h3, .amber .markdown-body h3 { text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.8rem; }
+.phosphor .markdown-body pre, .amber .markdown-body pre { border: 1px solid hsl(var(--border-default)); border-radius: var(--radius); }
+.phosphor .markdown-body blockquote, .amber .markdown-body blockquote { border-left-color: hsl(var(--accent-base) / 0.6); font-style: normal; }
+.phosphor .markdown-body ul > li::marker, .amber .markdown-body ul > li::marker { color: hsl(var(--accent-base)); }
+
+/* The terminal looks recolour Tailwind's fixed palette (status chips, the Learning Station's
+ * watch bar, warnings) onto the theme's status tokens, so nothing violet or sky-blue is left. */
+.phosphor .text-red-400, .amber .text-red-400 { color: hsl(var(--status-err)); }
+.phosphor .text-emerald-400, .amber .text-emerald-400 { color: hsl(var(--status-ok)); }
+.phosphor .text-amber-400, .amber .text-amber-400 { color: hsl(var(--status-warn)); }
+.phosphor .text-amber-300, .amber .text-amber-300 { color: hsl(var(--status-warn)); }
+.phosphor .text-cyan-400, .amber .text-cyan-400 { color: hsl(var(--status-info)); }
+.phosphor .bg-amber-500\/10, .amber .bg-amber-500\/10 { background-color: hsl(var(--status-warn) / 0.1); }
+.phosphor .text-red-300, .amber .text-red-300 { color: hsl(var(--status-err)); }
+.phosphor .text-emerald-300, .amber .text-emerald-300 { color: hsl(var(--status-ok)); }
+.phosphor .text-cyan-300, .amber .text-cyan-300 { color: hsl(var(--status-info)); }
+.phosphor .text-amber-200, .amber .text-amber-200 { color: hsl(var(--status-warn)); }
+.phosphor .border-amber-500\/40, .amber .border-amber-500\/40 { border-color: hsl(var(--status-warn) / 0.4); }
+.phosphor .bg-red-500\/10, .amber .bg-red-500\/10 { background-color: hsl(var(--status-err) / 0.1); }
+.phosphor .bg-red-400, .amber .bg-red-400 { background-color: hsl(var(--status-err)); }
+.phosphor .bg-cyan-500\/15, .amber .bg-cyan-500\/15 { background-color: hsl(var(--status-info) / 0.15); }
+.phosphor .bg-amber-400\/15, .amber .bg-amber-400\/15 { background-color: hsl(var(--status-warn) / 0.15); }
+.phosphor .text-red-200, .amber .text-red-200 { color: hsl(var(--status-err)); }
+.phosphor .border-red-500\/50, .amber .border-red-500\/50 { border-color: hsl(var(--status-err) / 0.5); }
+.phosphor .bg-emerald-500\/15, .amber .bg-emerald-500\/15 { background-color: hsl(var(--status-ok) / 0.15); }
+.phosphor .bg-emerald-500\/10, .amber .bg-emerald-500\/10 { background-color: hsl(var(--status-ok) / 0.1); }
+.phosphor .text-violet-400, .amber .text-violet-400 { color: hsl(var(--accent-glow)); }
+.phosphor .border-red-500\/40, .amber .border-red-500\/40 { border-color: hsl(var(--status-err) / 0.4); }
+.phosphor .border-red-400\/40, .amber .border-red-400\/40 { border-color: hsl(var(--status-err) / 0.4); }
+.phosphor .bg-amber-500\/15, .amber .bg-amber-500\/15 { background-color: hsl(var(--status-warn) / 0.15); }
+.phosphor .text-red-300\/90, .amber .text-red-300\/90 { color: hsl(var(--status-err) / 0.9); }
+.phosphor .text-red-300\/80, .amber .text-red-300\/80 { color: hsl(var(--status-err) / 0.8); }
+.phosphor .text-emerald-200, .amber .text-emerald-200 { color: hsl(var(--status-ok)); }
+.phosphor .border-emerald-500\/50, .amber .border-emerald-500\/50 { border-color: hsl(var(--status-ok) / 0.5); }
+.phosphor .border-emerald-500\/40, .amber .border-emerald-500\/40 { border-color: hsl(var(--status-ok) / 0.4); }
+.phosphor .border-amber-500\/50, .amber .border-amber-500\/50 { border-color: hsl(var(--status-warn) / 0.5); }
+.phosphor .bg-sky-500\/15, .amber .bg-sky-500\/15 { background-color: hsl(var(--status-info) / 0.15); }
+.phosphor .bg-red-500\/20, .amber .bg-red-500\/20 { background-color: hsl(var(--status-err) / 0.2); }
+.phosphor .bg-red-500\/15, .amber .bg-red-500\/15 { background-color: hsl(var(--status-err) / 0.15); }
+.phosphor .bg-red-500, .amber .bg-red-500 { background-color: hsl(var(--status-err)); }
+.phosphor .bg-emerald-500\/20, .amber .bg-emerald-500\/20 { background-color: hsl(var(--status-ok) / 0.2); }
+.phosphor .bg-emerald-400, .amber .bg-emerald-400 { background-color: hsl(var(--status-ok)); }
+.phosphor .bg-amber-400, .amber .bg-amber-400 { background-color: hsl(var(--status-warn)); }
+.phosphor .text-violet-200, .amber .text-violet-200 { color: hsl(var(--accent-glow)); }
+.phosphor .text-sky-400, .amber .text-sky-400 { color: hsl(var(--status-info)); }
+.phosphor .text-red-300\/85, .amber .text-red-300\/85 { color: hsl(var(--status-err) / 0.85); }
+.phosphor .text-red-300\/70, .amber .text-red-300\/70 { color: hsl(var(--status-err) / 0.7); }
+.phosphor .text-fuchsia-400, .amber .text-fuchsia-400 { color: hsl(var(--accent-glow)); }
+.phosphor .text-emerald-500, .amber .text-emerald-500 { color: hsl(var(--status-ok)); }
+.phosphor .text-amber-500, .amber .text-amber-500 { color: hsl(var(--status-warn)); }
+.phosphor .text-amber-300\/90, .amber .text-amber-300\/90 { color: hsl(var(--status-warn) / 0.9); }
+.phosphor .text-amber-300\/70, .amber .text-amber-300\/70 { color: hsl(var(--status-warn) / 0.7); }
+.phosphor .text-amber-100, .amber .text-amber-100 { color: hsl(var(--status-warn)); }
+.phosphor .border-sky-400\/60, .amber .border-sky-400\/60 { border-color: hsl(var(--status-info) / 0.6); }
+.phosphor .border-red-500\/30, .amber .border-red-500\/30 { border-color: hsl(var(--status-err) / 0.3); }
+.phosphor .border-red-400\/60, .amber .border-red-400\/60 { border-color: hsl(var(--status-err) / 0.6); }
+.phosphor .border-fuchsia-400, .amber .border-fuchsia-400 { border-color: hsl(var(--accent-glow)); }
+.phosphor .border-emerald-400\/60, .amber .border-emerald-400\/60 { border-color: hsl(var(--status-ok) / 0.6); }
+.phosphor .border-emerald-400\/50, .amber .border-emerald-400\/50 { border-color: hsl(var(--status-ok) / 0.5); }
+.phosphor .border-amber-500\/30, .amber .border-amber-500\/30 { border-color: hsl(var(--status-warn) / 0.3); }
+.phosphor .border-amber-400\/60, .amber .border-amber-400\/60 { border-color: hsl(var(--status-warn) / 0.6); }
+.phosphor .border-amber-400\/40, .amber .border-amber-400\/40 { border-color: hsl(var(--status-warn) / 0.4); }
+.phosphor .bg-violet-500\/20, .amber .bg-violet-500\/20 { background-color: hsl(var(--accent-glow) / 0.2); }
+.phosphor .bg-violet-400\/25, .amber .bg-violet-400\/25 { background-color: hsl(var(--accent-glow) / 0.25); }
+.phosphor .bg-red-400\/80, .amber .bg-red-400\/80 { background-color: hsl(var(--status-err) / 0.8); }
+.phosphor .bg-red-400\/10, .amber .bg-red-400\/10 { background-color: hsl(var(--status-err) / 0.1); }
+.phosphor .bg-fuchsia-500\/90, .amber .bg-fuchsia-500\/90 { background-color: hsl(var(--accent-glow) / 0.9); }
+.phosphor .bg-fuchsia-400\/5, .amber .bg-fuchsia-400\/5 { background-color: hsl(var(--accent-glow) / 0.05); }
+.phosphor .bg-cyan-500\/10, .amber .bg-cyan-500\/10 { background-color: hsl(var(--status-info) / 0.1); }
+.phosphor .bg-amber-500, .amber .bg-amber-500 { background-color: hsl(var(--status-warn)); }
+.phosphor .bg-amber-400\/90, .amber .bg-amber-400\/90 { background-color: hsl(var(--status-warn) / 0.9); }
+.phosphor .bg-amber-400\/10, .amber .bg-amber-400\/10 { background-color: hsl(var(--status-warn) / 0.1); }

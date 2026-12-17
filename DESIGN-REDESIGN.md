@@ -1,72 +1,93 @@
-# Dark Horse interface redesign: "Operator mode"
+# Dark Horse visual redesign: "Phosphor"
 
 Source material: two Bennett Spooner reels torn down by sibling threads
 (`scratch/reel_ui1/REPORT.md` = FounderOS desktop, `scratch/reel_ui2/REPORT.md` = Bennett OS V3
 "operator mode"). Both downloads worked; nothing is missing.
 
+## Brief (revised)
+
+**Keep the layout, redo the design.** Nothing moves: same sidebar, same pages, same panels in the
+same places, same navigation. The redesign is visual only (colour, type, spacing, borders,
+surfaces, icons, backdrop, hover/focus, micro-motion, status indicators, `//` eyebrows) plus a few
+low-risk additions that slot into spots that already exist.
+
+The first pass added two pages (Control room, Spend) and two nav entries. Those were layout
+changes, so they are **reverted** and listed below as candidates for later.
+
 ## Direction
 
-The user's own identity is a lo-fi "hent watchdogs" terminal: green phosphor on near-black,
-VT323 for display, Space Mono for text. The shipped Console had drifted to a navy/violet
-"mission control" look in Inter. Reel 2 is all-mono, hairline boxes, `// KICKER` headings and a
-graph-paper canvas, which is the user's identity done well, so the redesign moves Dark Horse
-back to green phosphor and borrows reel 2's structure. Reel 1's glass-over-oil-painting look
-is skipped (it fights the identity); its functional ideas (spend, running agents, usage widget)
-are adopted.
+The user's identity is a lo-fi "hent watchdogs" terminal: green phosphor on near-black, VT323
+for display, Space Mono for text. Reel 2 is that identity done well (all-mono, hairline boxes,
+`// KICKER` headings, graph-paper canvas, "systems live" footer), so Dark Horse pushes further
+in that direction. Reel 1's glass-over-oil-painting look fights the identity and is skipped.
 
-Nothing is taken away: the old looks stay as selectable themes.
+Nothing is taken away: the earlier looks stay as selectable themes (Settings → Look, or the
+palette button in the sidebar footer, which used to be the light/dark toggle).
 
 | Theme | What it is |
 |---|---|
-| **Phosphor** (new default) | green on green-black, VT323 + Space Mono, 3 px radius, grid + faint scanlines |
-| **Amber** | the same terminal in amber phosphor (reel 1 F9, "alternative phosphor colours") |
+| **Phosphor** (default) | green on green-black, VT323 + Space Mono, 3 px radius, grid + faint scanlines |
+| **Amber** | the same terminal in amber phosphor |
 | **Mission** | the previous navy/violet look in Inter, unchanged |
 | **Light** | the previous light look, unchanged |
 
-Everything is driven by one token set in `app/globals.css` (`--bg-*`, `--fg-*`, `--accent-*`,
-`--status-*`, `--border-*`, plus new `--font-body`, `--font-display`, `--font-code`,
-`--radius`). Components already paint with `hsl(var(--token))` (about 1,950 uses), so Chat,
-threads, Projects, Learning Station and the browser panel restyle without per-file edits.
-Tailwind's `dark:` variant now means "any theme except Light".
+## Shared tokens
 
-## Patterns adopted and where they land
+One token set in `app/globals.css`, per theme class on `<html>`:
+`--bg-page/-surface/-elevated/-inset`, `--fg-primary/-secondary/-dim`, `--accent-base/-dim/-glow`,
+`--status-ok/-warn/-err/-info` (+ `-dim`), `--border-default/-subtle/-strong`, `--on-accent`,
+`--radius`, `--glow-rgb`, `--font-body/-display/-code`. Components already paint with
+`hsl(var(--token))`, so Chat, threads, Projects, Learning Station and the browser panel restyle
+without per-file edits. In the terminal themes, the Tailwind palette classes the app uses for
+status (emerald, amber, red, cyan, sky, violet, fuchsia) are remapped onto the status tokens, so
+nothing off-theme (violet, sky blue) is left, including inside the Learning Station, whose files
+belong to another thread and were not edited.
 
-| Reel pattern | Verdict | Dark Horse mapping |
-|---|---|---|
-| R2 G1/G4/G5 mono, hairline panels, navy-black base | adopt, restyled green | Phosphor/Amber themes |
-| R2 G7 graph-paper grid, R1 P14 alt "faint scanline" | adopt | page backdrop in terminal themes (static CSS, no animation cost) |
-| R2 G6 ambient radial glow | adopt | soft accent glow behind the page and the Control room hero |
-| R2 G3 `// KICKER` + mono H1 with blinking block cursor | adopt | `components/page-header.tsx`, used by the new pages; top bar breadcrumb becomes `dark-horse / chat` |
-| R1 P1 nav with ⌘1..5 hints | adopt | Ctrl+1..6 (Chat, Projects, Learn, Brain, Control room, Spend) with hints in the sidebar |
-| R1 P11 / R2 G2 grouped sidebar + "systems live" footer | adopt | existing groups kept; brand reads `DARK HORSE · OPERATOR MODE`; footer shows gateway, model and 30-day spend |
-| R1 P9 usage mini widget | adopt | spend line in the sidebar footer, links to Spend |
-| R1 P10/F3 Usage sheet (top pick) | adopt | new **Spend** page `/spend`: cost from Hermes' local `state.db` session log, 7/30/90 d, Cost/Tokens, KPI row (sessions, tokens, cache read, cache writes, output, est. cost), per-model and per-session tables with inline bars, auto-refresh every 5 min |
-| R1 P6/F2 running-agents strip, R2 F10 conductor card | adopt | new **Control room** `/control`: Celeste "conductor" card with an inline ask box, then a crew strip of running / waiting / finished threads and project tasks with status dots |
-| R1 F5 / R2 F14 health checks ("Doctor") | adopt | Control room **Systems** grid: Console, Hermes gateway, model chain, Ollama, vault, voice key (presence only), outbox |
-| R2 F7 "the brain in numbers" | adopt | Control room **Vault** card: notes, links, groups, most-linked notes, query box + try chips that ask Celeste |
-| R1 P13/F7 slash-filter search | adopt | thread search takes `/running /waiting /done /failed /stopped /idle /resolved /project` tokens (lib/thread-filter.ts). Reel 2's `/` hotkey is not used: `/` already opens the voice dock's text box |
-| R1 P5 per-card status footer | adopt (light) | the crew cards carry state, elapsed time and plan progress; per-thread cost needs a thread-to-session link Hermes does not record yet |
-| R1 P15 hierarchy (tiny uppercase labels, big numbers) | adopt | `.kicker` and VT323 `.data-callout` numbers |
-| R1 P17 chart hover band + tooltip, live counters | adopt | Spend chart tooltip; crew counters |
+## What changed, by surface (no element moves)
 
-Also fixed on the way: the Chat header no longer wraps or overlaps "Main" when the browser
-panel narrows it (seen in the "before" Learn screenshot).
-
-## Deferred or skipped, and why
-
-| Item | Why |
+| Reel pattern | Where it lands |
 |---|---|
-| R1 P3/F1 infinite canvas of real Claude/Codex terminals (xterm + node-pty) | heavy native dependency and a new process model; Projects already gives 3 side-by-side panes |
-| R1 P8 / R2 F3-F4 radial org map and drill-down trees | eye candy; the Brain page already has a 3D graph. Worth a later pass as a "radar" on the Control room |
-| R2 F8 SOP drawer with autonomy ladder | skills have no autonomy / "breaks into" metadata yet; needs a skill-format change first |
-| R2 F1 capture bar | Sources already ingests; a capture bar is a small follow-up once the user picks where captures land |
-| R1 P14 glass over a painting, R1 F8 multi-machine, R2 F9 personas, business modules, social/finance dashboards | public-product or business features, or they fight the identity |
+| R2 G1/G4/G5 mono type, hairline panels, 0-4 px radius, no shadows | Phosphor/Amber tokens; cards get a hairline box with phosphor corner ticks and `▸ SECTION` titles |
+| R2 G7 graph-paper grid (+ R1's faint scanline) | static page backdrop in the terminal themes (no animation, no per-frame cost) |
+| R2 G3 `// KICKER` + display H1 with blinking block cursor | every page title, automatically: `components/page-kicker.tsx` tags the page's `h1`, CSS draws `// group / page` above it and the VT323 title with cursor. No page file edited |
+| R2 G2 nav: active item is a bordered, lit box | sidebar active link gets a hairline box and a phosphor left edge; hover shows the hairline |
+| R2 G2 "0/21 systems live" footer | **systems line** under the existing Hermes card: `4/4 SYSTEMS LIVE`, four pips (console, gateway, model chain, outbox) and the check time, from `/api/health?full=1` once a minute |
+| R1 P5 per-card status footer | **reply footer** on every finished reply, at the end of the existing Copy / Retry row: `opus-5.5 · 923k tok · $0.68 · 4m 02s`, looked up by run id in Hermes' own `state.db` (each API run is a session named after the run) |
+| R2 G6 ambient radial glow | each Projects pane is lit faintly from the top in its own project colour; the focused pane a little brighter |
+| R2 "pills use bordered selected states" | prompt chips and filter pills take square corners and glow on hover |
+| R2/R1 accent buttons | solid accent buttons become lit outlines (an `[ OK ]` key) that fill on hover |
+| R1 P15 hierarchy | tiny uppercase labels, VT323 numbers and markdown headings, green list markers |
+| focus / hover / motion | accent focus ring everywhere, glow on the focused field, phosphor caret, 1 px press on buttons, glowing status dots, footer fades in; motion stops under `prefers-reduced-motion` |
+| breadcrumb | `dark-horse / chat` in mono, current page lit |
+
+Kept from the first pass because they change no layout: Ctrl+1..4 jumps (Chat, Projects, Learn,
+Brain) with faint hints beside those links; slash filters in the existing thread search box
+(`/running /waiting /done /failed /stopped /idle /resolved /project`); the Chat header keeping
+its controls on one line beside an open browser panel; the Look card in Settings.
+
+`components/page-header.tsx` stays: the Steer page (another thread's work) uses it. It marks
+itself `data-no-kicker` so the automatic eyebrow doesn't draw a second `//` line there.
+
+## Deferred candidates (pick any for a later pass)
+
+| Candidate | From | What it would be | Why not now |
+|---|---|---|---|
+| **Spend panel** | R1 P9/P10/F3 | cost from `state.db`, 7/30/90 d chart, per-model and costliest-session tables | a new page; built once in the first pass (commit `948895d`), easy to bring back |
+| **Control room / running-agents strip** | R1 P6/F2, R2 F10 | Celeste "conductor" card, crew strip of running / waiting / done threads, health sweep | a new page; also in `948895d` |
+| **Skill detail panel** | R2 F8 | SOP drawer per skill with steps and an autonomy ladder | skills carry no autonomy metadata yet |
+| **Vault dashboard** | R2 F7 | "the brain in numbers": notes, links, hubs, query box | a new page or panel |
+| **Capture bar** | R2 F1 | one-line capture that files into the vault | needs a decision on where captures land |
+| **Brain map** | R1 P8, R2 F3-F4 | radial agent/department map with drill-down | a new view; Brain already has a 3D graph |
+| **Org chart** | R2 F9 crews | departments and agent crews | business feature, low value for one user |
+| Nav rail swap, thread-tree sidebar | R1 P1/P2 | icon rail and nested thread tree | layout changes, out of scope |
+| Live Claude/Codex terminals on a canvas | R1 P3/F1 | xterm + node-pty | heavy native dependency |
 
 ## Performance and access
 
-- New pages are server-rendered shells; the Spend chart (recharts) is loaded with `next/dynamic`
-  only on `/spend`. No WebGL, no animated canvas, the backdrop is static CSS.
-  The blinking cursor and pulses stop under `prefers-reduced-motion`.
-- All new controls are real buttons/links with visible `:focus-visible` rings in the accent colour.
-- The spend API opens `state.db` read-only and caches for 60 s; the vault numbers cache for 2 min.
-- No keys are read into the browser: the voice check reports only whether a key is configured.
+- No new pages, no new client libraries; the only new client code is two tiny components
+  (page eyebrow, reply footer). The reply footer batches every visible reply into one request
+  and caches finished runs for the Console's life; `state.db` is opened read-only.
+- The backdrop and every effect are static CSS (gradients, box-shadows); no WebGL or canvas.
+- Every control keeps its button/link semantics; the systems line is a `role="status"` with a
+  spoken summary; focus rings are visible in every theme.
+- No keys anywhere: the health check reports only states.
