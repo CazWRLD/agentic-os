@@ -635,7 +635,7 @@ main h1[data-kicker]::before {
 .phosphor .bg-amber-400\/10, .amber .bg-amber-400\/10 { background-color: hsl(var(--status-warn) / 0.1); }
 
 /* =====================================================================================
- * GLASS: clear, rounded glass over an oil painting, in the spirit of Apple's glass material.
+ * GLASS: clear, rounded glass over an oil painting, after Apple's Liquid Glass material.
  * Visual only, same layout. Wallpaper: Thomas Cole, "The Consummation of Empire" (1836),
  * public domain, public/wallpapers/consummation-of-empire.jpg.
  * The material is: strong blur + saturation, a bright rim on the top-left edge that fades
@@ -653,41 +653,45 @@ main h1[data-kicker]::before {
   --fg-secondary:   30 10% 86%;
   --fg-dim:         30 8% 72%;
 
-  --accent-base:    22 95% 62%;
-  --accent-dim:     22 55% 18%;
-  --accent-glow:    40 95% 66%;
+  /* Apple's dark-mode system colours: blue, green, orange, red, teal. */
+  --accent-base:    211 100% 60%;
+  --accent-dim:     211 60% 18%;
+  --accent-glow:    199 100% 70%;
 
-  --status-ok:      146 62% 56%;
-  --status-ok-dim:  146 40% 14%;
-  --status-warn:    40 95% 62%;
-  --status-warn-dim: 40 55% 15%;
-  --status-err:     4 90% 70%;
-  --status-err-dim: 4 50% 16%;
-  --status-info:    205 90% 68%;
-  --status-info-dim: 205 50% 16%;
+  --status-ok:      135 64% 50%;
+  --status-ok-dim:  135 40% 13%;
+  --status-warn:    36 100% 52%;
+  --status-warn-dim: 36 55% 14%;
+  --status-err:     3 100% 66%;
+  --status-err-dim: 3 50% 15%;
+  --status-info:    197 100% 70%;
+  --status-info-dim: 197 50% 15%;
 
   --border-default: 0 0% 100% / 0.14;
   --border-subtle:  0 0% 100% / 0.08;
   --border-strong:  250 6% 42%;
 
-  --primary-foreground: 20 60% 8%;
-  --destructive-foreground: 20 60% 8%;
-  --on-accent:      20 60% 8%;
-  --radius:         16px;
-  --glow-rgb:       255 150 90;
+  --primary-foreground: 0 0% 100%;
+  --destructive-foreground: 0 0% 100%;
+  --on-accent:      0 0% 100%;
+  --radius:         10px;
+  --glow-rgb:       10 132 255;
+  accent-color:     #0a84ff;
 
-  --glass-blur:     blur(32px) saturate(190%) brightness(1.06);
-  --glass-tint:     rgb(26 23 32 / 0.46);
-  --glass-solid:    rgb(34 30 40 / 0.86);
+  --glass-blur:     blur(22px) saturate(190%) brightness(1.06);
+  --glass-tint:     rgb(40 36 44 / 0.28);
+  --lg-fill:        rgb(255 255 255 / 0.07);
+  --lg-fill-2:      rgb(255 255 255 / 0.12);
+  --glass-solid:    rgb(36 32 40 / 0.78);
   --glass-rim:
-    inset 0 1px 0 rgb(255 255 255 / 0.30),
-    inset 1px 0 0 rgb(255 255 255 / 0.10),
-    inset 0 -1px 0 rgb(255 255 255 / 0.07),
-    inset 0 18px 28px -26px rgb(255 255 255 / 0.45);
+    inset 0 1px 0 rgb(255 255 255 / 0.38), inset 0 -1px 0 rgb(255 255 255 / 0.06),
+    inset 1px 0 0 rgb(255 255 255 / 0.10), inset -1px 0 0 rgb(255 255 255 / 0.10);
+  --glass-drop:     0 18px 50px -22px rgb(0 0 0 / 0.65), 0 2px 6px -2px rgb(0 0 0 / 0.25);
 
+  /* San Francisco on a Mac; Inter, its closest open cousin, on Windows. */
   --font-body:    -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-inter);
   --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", var(--font-inter);
-  --font-code:    var(--font-mono);
+  --font-code:    ui-monospace, "SF Mono", var(--font-mono), monospace;
 }
 
 /* The painting, fixed behind every page, with a soft dark scrim so text stays readable. */
@@ -711,7 +715,7 @@ main h1[data-kicker]::before {
   background-color: var(--glass-tint);
 }
 :root.glass :is([class^="bg-[hsl(var(--bg-page)"], [class*=" bg-[hsl(var(--bg-page)"]):not(.inset-0) {
-  background-color: rgb(16 14 20 / 0.40);
+  background-color: rgb(30 27 34 / 0.26);
 }
 :root.glass :is(aside, [data-card], [class*="backdrop-blur"]):not(.inset-0),
 :root.glass :is([role="dialog"], [role="menu"], [role="listbox"]):not(.inset-0),
@@ -720,21 +724,39 @@ main h1[data-kicker]::before {
   backdrop-filter: var(--glass-blur);
 }
 
-/* Sidebar and top bar: the clearest panes. */
-:root.glass aside[class*=" bg-[hsl(var(--bg-surface)"] {
-  background-color: rgb(22 19 28 / 0.34);
-  box-shadow: inset -1px 0 0 rgb(255 255 255 / 0.10), 16px 0 48px -32px rgb(0 0 0 / 0.7);
+/* Floating sidebar: a rounded slab of glass held off the window edge (desktop widths). */
+@media (min-width: 768px) {
+  :root.glass aside.md\:sticky {
+    top: 10px;
+    height: calc(100vh - 20px);
+    margin: 10px 0 10px 10px;
+    border: 0;
+    border-radius: 24px;
+    background-color: rgb(40 36 44 / 0.22);
+    box-shadow: var(--glass-rim), var(--glass-drop);
+    overflow: hidden;
+  }
+  /* The full-bleed Brain canvas starts after the floating sidebar, not under it. */
+  :root.glass [class*="--aos-nav-w"] { left: calc(var(--aos-nav-w, 236px) + 20px); }
+  /* Panes that only get their fill at desktop widths (thread list, project panes). */
+  :root.glass [class*=":bg-[hsl(var(--bg-page))]"].project-pane { background-color: rgb(30 27 34 / 0.26); }
+}
+/* Top bar: a thin clear band. */
+:root.glass main > .hidden.md\:flex:first-child {
+  background-color: rgb(30 27 34 / 0.16);
+  border-bottom-color: transparent;
+  box-shadow: inset 0 -1px 0 rgb(255 255 255 / 0.07);
 }
 
-/* Cards: big soft corners, bright rim, wide quiet shadow. */
+/* Cards: clear glass, bright rim, big soft corners. */
 :root.glass [data-card] {
-  background-color: var(--glass-tint);
-  border-color: rgb(255 255 255 / 0.12);
+  background-color: var(--lg-fill);
+  border-color: transparent;
   border-radius: 22px;
-  box-shadow: var(--glass-rim), 0 24px 56px -28px rgb(0 0 0 / 0.7);
-  transition: border-color 200ms ease, background-color 200ms ease;
+  box-shadow: var(--glass-rim), var(--glass-drop);
+  transition: background-color 200ms ease;
 }
-:root.glass [data-card]:hover { border-color: rgb(255 255 255 / 0.24); background-color: rgb(34 30 40 / 0.48); }
+:root.glass [data-card]:hover { background-color: var(--lg-fill-2); }
 .glass [data-card-title] { letter-spacing: -0.015em; }
 
 /* Menus, dialogs, popovers and the quick-jump palette: denser glass, readable over content. */
@@ -742,42 +764,53 @@ main h1[data-kicker]::before {
 :root.glass :is(.fixed, .absolute)[class*=" bg-[hsl(var(--bg-elevated)"],
 :root.glass .fixed.inset-0 > .shadow-2xl {
   background-color: var(--glass-solid);
-  border-color: rgb(255 255 255 / 0.16);
+  border-color: transparent;
   border-radius: 18px;
-  box-shadow: var(--glass-rim), 0 32px 72px -24px rgb(0 0 0 / 0.8);
+  box-shadow: var(--glass-rim), var(--glass-drop);
 }
 
-/* Sidebar links: the active page is a lit pill. */
+/* Sidebar, Finder style: blue icons, sentence-case headers in the system face, a raised lozenge
+ * for the active page. */
 .glass .nav-link { border-radius: 12px; }
-.glass .nav-link[aria-current="page"] {
-  background: rgb(255 255 255 / 0.18);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.28), inset 0 0 0 1px rgb(255 255 255 / 0.08), 0 6px 16px -10px rgb(0 0 0 / 0.6);
-}
+.glass .nav-link svg { color: hsl(var(--accent-base)); }
+.glass .nav-link[aria-current="page"] { color: #fff; background: var(--lg-fill-2); box-shadow: var(--glass-rim); }
 .glass .nav-link[aria-current="page"] > span.absolute:first-child { display: none; }
-.glass .nav-link[aria-current="page"] svg { color: hsl(var(--fg-primary)); }
-
-/* Capsules: chips, filters and segmented controls. A light press, like a real button. */
-.glass :is(button, a).rounded-full[class*="border"] {
-  background-color: rgb(255 255 255 / 0.10);
-  border-color: rgb(255 255 255 / 0.16);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22);
+.glass .nav-link[aria-current="page"] svg { color: #fff; }
+.glass :is(aside, main > .hidden.md\:flex:first-child) :is(.font-mono, kbd) { font-family: var(--font-body); }
+.glass aside :is(.uppercase, .label-uppercase) {
+  text-transform: none; letter-spacing: 0; font-size: 11px; font-weight: 600; color: hsl(var(--fg-dim));
 }
-.glass :is(button, a).rounded-full[class*="border"]:hover { background-color: rgb(255 255 255 / 0.18); }
-.glass [role="tablist"] { border-radius: 999px; }
+.glass aside button.uppercase > span:first-child { text-transform: capitalize; }
+.glass .kicker, .glass .label-uppercase { font-family: var(--font-body); letter-spacing: 0.02em; }
+.glass main h1[data-kicker]::before { display: none; }
+.glass main h1[data-kicker], .glass .page-title { font-family: var(--font-display); font-weight: 700; letter-spacing: -0.025em; }
+
+/* Buttons are capsules: outline ones are clear glass, filled ones Apple blue with a lit rim.
+ * Big multi-line tiles (rounded-xl and up, or left-aligned) keep their own corners. */
+.glass :is(button, a)[class*="rounded"].border:not(.nav-link, .text-left, .rounded-xl, .rounded-2xl, .rounded-3xl) { border-radius: 999px; }
+.glass :is(button, a)[class*="rounded"].border:not(.nav-link, .text-left, .rounded-xl, .rounded-2xl, .rounded-3xl, [class*=" bg-[hsl(var(--accent-"], [class^="bg-[hsl(var(--accent-"]) {
+  background-color: var(--lg-fill);
+  border-color: transparent;
+  box-shadow: var(--glass-rim);
+}
+.glass :is(button, a)[class*="rounded"].border:not(.nav-link, .text-left, .rounded-xl, .rounded-2xl, .rounded-3xl, [class*=" bg-[hsl(var(--accent-"], [class^="bg-[hsl(var(--accent-"]):hover { background-color: var(--lg-fill-2); }
+.glass [role="tablist"] { border-radius: 999px; background-color: rgb(255 255 255 / 0.05); }
 .glass [role="tab"] { border-radius: 999px; }
-.glass [role="tab"][aria-selected="true"] {
-  background: rgb(255 255 255 / 0.20);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.28), 0 2px 8px -3px rgb(0 0 0 / 0.5);
-}
-
-/* Solid accent buttons: warm fill, dark text, a glassy top light. */
+.glass [role="tab"][aria-selected="true"] { background: var(--lg-fill-2); box-shadow: var(--glass-rim); }
+:root.glass :is(button, a):is([class^="bg-[hsl(var(--accent-base))]"], [class*=" bg-[hsl(var(--accent-base))]"]) { border-radius: 999px; }
 :root.glass :is(button, a):is([class^="bg-[hsl(var(--accent-base))]"], [class*=" bg-[hsl(var(--accent-base))]"]):not(:disabled) {
-  color: hsl(var(--on-accent));
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.45), 0 8px 22px -10px rgb(var(--glow-rgb) / 0.6);
+  color: #fff;
+  background-image: linear-gradient(rgb(255 255 255 / 0.10), rgb(255 255 255 / 0));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.45), inset 0 -1px 0 rgb(0 0 0 / 0.15), 0 8px 20px -10px rgb(var(--glow-rgb) / 0.7);
 }
 
-.glass [class*="from-[hsl(var(--accent-base))]"]:is(button, a).text-white,
-.glass [class*="from-[hsl(var(--accent-base))]"]:is(button, a) .text-white { color: hsl(var(--on-accent)); }
+/* Fields: recessed clear glass, blue focus ring. */
+.glass :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea)[class*=" bg-[hsl"] { background-color: rgb(255 255 255 / 0.06); }
+.glass [class*="focus-within:border"] { border-radius: 18px; }
+.glass :focus-visible { outline: 3px solid hsl(var(--accent-base) / 0.55); outline-offset: 1px; }
+/* A composer shows focus on its own rounded border, so the bare field inside draws no box. */
+.glass [class*="focus-within:"] :is(input, textarea):focus-visible { outline: none; }
+:root.glass :is(button, a)[class*="from-[hsl(var(--accent-base))]"] { border-radius: 999px; }
 
 /* The page pane is a touch darker, so text set straight on the painting stays readable. */
 .glass main { background: rgb(10 8 14 / 0.26); }
@@ -792,9 +825,9 @@ main h1[data-kicker]::before {
 
 /* The talk / message pill (voice dock) floats as one clear capsule. */
 :root.glass .rounded-full[class*="backdrop-blur"] {
-  background-color: rgb(28 25 34 / 0.55);
-  border-color: rgb(255 255 255 / 0.18);
-  box-shadow: var(--glass-rim), 0 16px 40px -16px rgb(0 0 0 / 0.8);
+  background-color: rgb(255 255 255 / 0.10);
+  border-color: transparent;
+  box-shadow: var(--glass-rim), var(--glass-drop);
 }
 
 .glass :is(input, textarea) { caret-color: hsl(var(--accent-base)); }
@@ -806,5 +839,5 @@ main h1[data-kicker]::before {
 
 @media (prefers-reduced-transparency: reduce) {
   .glass { --glass-tint: rgb(26 23 32 / 0.96); --glass-solid: rgb(34 30 40 / 0.98); --glass-blur: none; }
-  :root.glass aside[class*=" bg-[hsl(var(--bg-surface)"], :root.glass [data-card]:hover { background-color: rgb(26 23 32 / 0.96); }
+  :root.glass :is(aside, aside.md\:sticky, [data-card], [data-card]:hover, [class*="backdrop-blur"]) { background-color: rgb(26 23 32 / 0.96); }
 }
