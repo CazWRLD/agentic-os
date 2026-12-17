@@ -1170,12 +1170,12 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               <span className="font-medium">Drop to add it to your message</span>
             </div>
           )}
-          <header className="flex h-10 shrink-0 items-center gap-2 border-b border-[hsl(var(--border-default))] px-3 text-xs">
+          <header data-panel={browser.open ? "open" : undefined} className="chat-header flex h-10 shrink-0 items-center gap-2 whitespace-nowrap border-b border-[hsl(var(--border-default))] px-3 text-xs">
             <button type="button" onClick={() => { setShowThreads(true); setMobileList(true); }} title="Show chats" aria-label="Show chats"
               className={`rounded-md p-1 text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 ${showThreads ? "md:hidden" : ""}`}><PanelLeftOpen className="h-4 w-4" /></button>
             {onMain ? (
-              <span className="flex min-w-0 flex-1 items-center gap-2">
-                <span className="font-semibold">Main</span>
+              <span className="flex min-w-[2.5rem] flex-1 items-center gap-2 overflow-hidden">
+                <span className="shrink-0 font-semibold">Main</span>
                 <span className="hidden truncate text-[11px] text-[hsl(var(--fg-dim))] sm:inline">{agent} answers quick asks here and starts threads for real work</span>
               </span>
             ) : threadId && renaming !== null ? (

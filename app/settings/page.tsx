@@ -13,6 +13,7 @@ import { SaveSettingsButton } from "@/components/settings/save-settings-button";
 import { SearchEngineSettings } from "@/components/settings/search-engine-settings";
 import { ModelsCard } from "@/components/settings/models-card";
 import { ShutdownCard } from "@/components/settings/shutdown-card";
+import { ThemePicker } from "@/components/theme-toggle";
 
 export const dynamic = "force-dynamic";
 
@@ -36,6 +37,15 @@ export default async function SettingsPage() {
       </header>
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm font-medium">Look</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <ThemePicker />
+            <p className="text-xs text-[hsl(var(--fg-dim))]">The sidebar&apos;s palette button steps through these too.</p>
+          </CardContent>
+        </Card>
         <CelesteCard token={getOrCreateToken()} agent={cfg.agent_name || "Celeste"} />
         <BrainViewSettings />
         <AutocorrectSettings />

@@ -38,6 +38,8 @@ import {
   Zap,
   GraduationCap,
   LifeBuoy,
+  Radar,
+  Coins,
 } from "lucide-react";
 import { findSkills, findTasks, runSkillPrompt } from "@/lib/skill-finder";
 import { cn } from "@/lib/cn";
@@ -59,6 +61,7 @@ const groups: { name: string; items: NavItem[] }[] = [
       { href: "/chat", label: "Chat", icon: MessageSquare, keywords: "talk celeste hermes" },
       { href: "/projects", label: "Projects", icon: FolderKanban, keywords: "workspaces parallel side by side workstreams threads multitask" },
       { href: "/chat?learn=1", label: "Learn", icon: GraduationCap, keywords: "learning station study browse web read quiz notes together internet" },
+      { href: "/control", label: "Control room", icon: Radar, keywords: "running now agents crew threads health doctor systems status vault numbers operator" },
       { href: "/inbox", label: "Inbox", icon: Mail, keywords: "email gmail" },
     ],
   },
@@ -93,6 +96,7 @@ const groups: { name: string; items: NavItem[] }[] = [
     name: "System",
     items: [
       { href: "/preview", label: "Preview", icon: MonitorSmartphone, keywords: "mobile view" },
+      { href: "/spend", label: "Spend", icon: Coins, keywords: "usage cost tokens money dollars model billing credits" },
       { href: "/insights", label: "Insights", icon: BarChart3, keywords: "stats usage cost" },
       { href: "/backups", label: "Backups", icon: LifeBuoy, keywords: "model fallback keys sign in openrouter credits api key env restore" },
       { href: "/settings", label: "Settings", icon: Settings, keywords: "config preferences" },
@@ -101,6 +105,18 @@ const groups: { name: string; items: NavItem[] }[] = [
 ];
 
 const allItems = groups.flatMap((g) => g.items);
+
+/** Ctrl+1..6 jumps (reel 1's ⌘-number rail), shown as hints beside the links. */
+const HOTKEYS: Record<string, number> = { "/chat": 1, "/projects": 2, "/chat?learn=1": 3, "/": 4, "/control": 5, "/spend": 6 };
+const HOTKEY_HREF = Object.fromEntries(Object.entries(HOTKEYS).map(([h, n]) => [String(n), h]));
+
+/** Navigate, reloading when only the query changes on the same page (Chat ⇄ Learn): a client push would not restart it. */
+function goTo(router: ReturnType<typeof useRouter>, href: string) {
+  if (href.includes("?") ? window.location.pathname === href.split("?")[0] : window.location.search.includes("learn=1") && href === "/chat") window.location.assign(href);
+  else router.push(href);
+}
+
+type SpendMini = { cost: number; days: number; sessions: number };
 
 const BRAIN_FOLDED = ["Media", "System"];
 const SEARCH_PAGES = groups.flatMap((g) => g.items.map((i) => ({ ...i, group: g.name })));
@@ -131,6 +147,8 @@ function readJSON<T>(key: string, fallback: T): T {
 
 export function Nav({ agent = "Celeste", skills = [], token }: { agent?: string; skills?: PaletteSkill[]; token?: string }) {
   const path = usePathname();
+  const router = useRouter();
+  const [spend, setSpend] = useState<SpendMini | null>(null);
   const [open, setOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [hermesUp, setHermesUp] = useState<boolean | null>(null);
@@ -206,13 +224,31 @@ export function Nav({ agent = "Celeste", skills = [], token }: { agent?: string;
       .catch(() => setHermesUp(false));
   }, []);
 
+  // The footer's spend line: fetched after the page settles, then every 5 minutes (state.db is local).
+  useEffect(() => {
+    if (!token) return;
+    let stop = false;
+    const load = () => fetch("/api/spend?days=30&summary=1", { headers: { authorization: `Bearer ${token}` }, cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null)).then((d) => { if (!stop && d?.totals) setSpend({ cost: d.totals.cost, days: d.days, sessions: d.totals.sessions }); }).catch(() => {});
+    const first = setTimeout(load, 4000);
+    const id = setInterval(load, 300_000);
+    return () => { stop = true; clearTimeout(first); clearInterval(id); };
+  }, [token]);
+
   // Ctrl+K / Cmd+K opens the quick-jump box from anywhere; other parts of the
   // shell (top bar, Brain HUD) open it with the "aos:quickjump" window event.
+  // Ctrl+1..6 jump straight to the main pages.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && HOTKEY_HREF[e.key]) {
+        e.preventDefault();
+        setPaletteOpen(false);
+        goTo(router, HOTKEY_HREF[e.key]);
       }
     };
     const onOpen = () => setPaletteOpen(true);
@@ -222,7 +258,7 @@ export function Nav({ agent = "Celeste", skills = [], token }: { agent?: string;
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("aos:quickjump", onOpen);
     };
-  }, []);
+  }, [router]);
 
   const togglePin = (href: string) =>
     setPins((p) => (p.includes(href) ? p.filter((h) => h !== href) : [...p, href]));
@@ -243,13 +279,15 @@ export function Nav({ agent = "Celeste", skills = [], token }: { agent?: string;
   const renderLink = (item: NavItem, keyPrefix: string) => {
     const { href, label, icon: Icon } = item;
     const active = isActive(path, href);
+    const hotkey = HOTKEYS[href];
     const pinned = pins.includes(href);
     return (
       <div key={keyPrefix + href} className="group relative">
         <Link
           href={href}
           onClick={() => setOpen(false)}
-          title={collapsed ? label : undefined}
+          title={collapsed ? (hotkey ? `${label} (Ctrl ${hotkey})` : label) : undefined}
+          aria-keyshortcuts={hotkey ? `Control+${hotkey}` : undefined}
           className={cn(
             "relative flex items-center gap-2.5 rounded-md transition-colors duration-150",
             collapsed ? "justify-center px-1.5 py-2" : "px-2.5 py-[5px] pr-8",
@@ -268,6 +306,9 @@ export function Nav({ agent = "Celeste", skills = [], token }: { agent?: string;
             )}
           />
           {!collapsed && <span className="text-[13px]">{label}</span>}
+          {!collapsed && hotkey && !badges[href] && (
+            <kbd aria-hidden className="ml-auto font-mono text-[9.5px] text-[hsl(var(--fg-dim))] opacity-60 transition-opacity group-hover:opacity-0">^{hotkey}</kbd>
+          )}
           {badges[href] && (collapsed
             ? <span title={badges[href].title} className={cn("absolute right-1 top-1 h-2 w-2 rounded-full", BADGE_DOT[badges[href].tone])} />
             : <span title={badges[href].title} className={cn("ml-auto min-w-[18px] rounded-full px-1.5 text-center font-mono text-[10px] leading-[16px] transition-opacity group-hover:opacity-0", BADGE_PILL[badges[href].tone])}>
@@ -372,7 +413,7 @@ export function Nav({ agent = "Celeste", skills = [], token }: { agent?: string;
             <BrandMark />
             {!collapsed && (
               <span className="flex flex-col leading-tight">
-                <span className="text-[13px] font-semibold tracking-tight text-[hsl(var(--fg-primary))]">
+                <span className="brand-name">
                   {APP_NAME}
                 </span>
                 <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-[hsl(var(--fg-dim))]">
@@ -532,6 +573,17 @@ export function Nav({ agent = "Celeste", skills = [], token }: { agent?: string;
             )}
             <ThemeToggle compact className={collapsed ? "" : "shrink-0"} />
           </div>
+          {!collapsed && spend && (
+            <Link
+              href="/spend"
+              title={`Estimated from ${spend.sessions} Hermes sessions in the last ${spend.days} days`}
+              className="mt-1.5 flex items-center gap-2 rounded-md px-2.5 py-1 font-mono text-[10px] text-[hsl(var(--fg-dim))] transition-colors hover:bg-[hsl(var(--bg-elevated))] hover:text-[hsl(var(--fg-secondary))]"
+            >
+              <Coins className="h-3 w-3 shrink-0" />
+              <span className="flex-1">Spend · {spend.days}d</span>
+              <span className="text-[hsl(var(--status-warn))]">${spend.cost < 100 ? spend.cost.toFixed(2) : Math.round(spend.cost).toLocaleString()}</span>
+            </Link>
+          )}
         </div>
       </aside>
 
@@ -569,8 +621,7 @@ function QuickJump({ pins, agent, skills, onClose }: { pins: string[]; agent: st
     (href: string) => {
       onClose();
       // Already on that page (Chat with a new ?q=): a client push would not restart it, so load it fresh.
-      if (href.includes("?") && window.location.pathname === href.split("?")[0]) window.location.assign(href);
-      else router.push(href);
+      goTo(router, href);
     },
     [onClose, router],
   );

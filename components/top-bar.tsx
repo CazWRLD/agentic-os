@@ -15,6 +15,8 @@ const SEGMENT_LABELS: Record<string, string> = {
   caio: "AI Ops Pack",
   cfo: "Finance Pack",
   wiki: "Wiki",
+  control: "Control room",
+  spend: "Spend",
   journal: "Journal",
   sources: "Sources",
   automations: "Automations",
@@ -38,15 +40,17 @@ export function TopBar({ agent = "Celeste", token }: { agent?: string; token?: s
 
   return (
     <div className="hidden md:flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface)/0.7)] px-6 backdrop-blur dense">
-      <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-xs">
+      <nav aria-label="Breadcrumb" className="crumbs flex min-w-0 items-center gap-1.5 text-xs">
         <Link href="/" className="text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-secondary))] transition-colors">
-          Console
+          <span className="crumb-chev">Console</span>
+          <span className="crumb-slash">dark-horse</span>
         </Link>
         {trail.map((label, i) => {
           const last = i === trail.length - 1;
           return (
             <span key={i} className="flex min-w-0 items-center gap-1.5">
-              <ChevronRight className="h-3 w-3 shrink-0 text-[hsl(var(--fg-dim))]" />
+              <ChevronRight className="crumb-chev h-3 w-3 shrink-0 text-[hsl(var(--fg-dim))]" />
+              <span className="crumb-slash" aria-hidden>/</span>
               {last || !hrefs[i] ? (
                 <span
                   aria-current={last ? "page" : undefined}

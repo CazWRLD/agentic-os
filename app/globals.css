@@ -2,9 +2,14 @@
 @tailwind components;
 @tailwind utilities;
 
-/* === AGENTIC OS CONSOLE — TOKEN SYSTEM ===
- * Instrument-panel aesthetic. Light is default, dark is opt-in.
- * Both modes share: muted electric indigo accent, status hue family. */
+/* === DARK HORSE — TOKEN SYSTEM ===
+ * Every surface paints with these tokens (hsl(var(--token))), so a theme is just a token set.
+ * Themes (next-themes puts one class on <html>, see components/theme-provider.tsx):
+ *   phosphor  default. Green phosphor on green-black, VT323 + Space Mono ("operator mode").
+ *   amber     the same terminal in amber phosphor.
+ *   mission   the earlier navy / violet look in Inter (".dark" is kept as an alias).
+ *   light     the earlier light look.
+ * Fonts: --font-body (text), --font-display (titles, big numbers), --font-code (code, labels). */
 
 /* --- LIGHT MODE (default) --- */
 :root {
@@ -54,11 +59,16 @@
   --input:             var(--bg-elevated);
   --ring:              var(--accent-base);
   --radius:            0.5rem;
+  --on-accent:         0 0% 100%;    /* text on a solid accent fill */
+
+  --font-body:    var(--font-inter);
+  --font-display: var(--font-inter);
+  --font-code:    var(--font-mono);
 }
 
-/* --- DARK MODE: "mission control" --- deep navy, violet accent, cyan glow.
- * Matches the Brain view so the whole console reads as one instrument. */
-.dark {
+/* --- MISSION: deep navy, violet accent, cyan glow (the earlier dark look). --- */
+.dark, .mission {
+  color-scheme: dark;
   --bg-page:        230 35% 5%;
   --bg-surface:     230 30% 8%;
   --bg-elevated:    230 26% 12%;
@@ -89,8 +99,73 @@
   --destructive-foreground: 0 0% 96%;
 }
 
+
+/* --- PHOSPHOR (default): green phosphor on green-black, hairline boxes, small radius. ---
+ * Lifted from the user's own terminal look (VT323 + Space Mono) and the "operator mode"
+ * structure in DESIGN-REDESIGN.md. */
+.phosphor, .amber {
+  color-scheme: dark;
+  --bg-page:        150 30% 3%;
+  --bg-surface:     150 26% 5%;
+  --bg-elevated:    150 22% 8%;
+  --bg-inset:       150 20% 11%;
+
+  --fg-primary:     135 38% 86%;
+  --fg-secondary:   138 20% 66%;
+  --fg-dim:         142 13% 45%;
+
+  --accent-base:    145 100% 58%;
+  --accent-dim:     145 60% 13%;
+  --accent-glow:    168 100% 52%;
+
+  --status-ok:      145 90% 55%;
+  --status-ok-dim:  145 50% 11%;
+  --status-warn:    40 95% 58%;
+  --status-warn-dim: 40 60% 12%;
+  --status-err:     2 85% 62%;
+  --status-err-dim: 2 55% 13%;
+  --status-info:    188 90% 58%;
+  --status-info-dim: 188 55% 12%;
+
+  --border-default: 145 28% 14%;
+  --border-subtle:  145 24% 9%;
+  --border-strong:  145 34% 23%;
+
+  --primary-foreground: 150 40% 5%;
+  --destructive-foreground: 0 0% 96%;
+  --on-accent:      150 45% 5%;
+  --radius:         3px;
+  --glow-rgb:       51 255 136;
+
+  --font-body:    var(--font-space-mono);
+  --font-display: var(--font-vt323);
+  --font-code:    var(--font-space-mono);
+}
+/* --- AMBER: the same terminal, amber phosphor. --- */
+.amber {
+  --bg-page:        30 30% 3%;
+  --bg-surface:     30 24% 5%;
+  --bg-elevated:    30 20% 8%;
+  --bg-inset:       30 18% 11%;
+  --fg-primary:     38 60% 86%;
+  --fg-secondary:   36 30% 66%;
+  --fg-dim:         34 16% 46%;
+  --accent-base:    38 100% 56%;
+  --accent-dim:     38 60% 13%;
+  --accent-glow:    22 100% 58%;
+  --status-ok:      90 70% 52%;
+  --status-ok-dim:  90 40% 11%;
+  --status-warn:    28 100% 60%;
+  --border-default: 34 30% 14%;
+  --border-subtle:  34 24% 9%;
+  --border-strong:  34 34% 23%;
+  --primary-foreground: 30 50% 5%;
+  --on-accent:      30 50% 5%;
+  --glow-rgb:       255 176 0;
+}
+
 /* Ambient backdrop: soft violet/cyan glow and a faint grid, fixed behind every page. */
-.dark body {
+.dark body, .mission body {
   background-color: hsl(var(--bg-page));
   background-image:
     radial-gradient(1200px 600px at 85% -10%, hsl(258 90% 60% / 0.16), transparent 60%),
@@ -100,16 +175,44 @@
   background-size: auto, auto, 40px 40px, 40px 40px;
   background-attachment: fixed;
 }
-/* Cards and panels get a glassy face and a hairline top highlight in dark mode. */
-.dark [class*="bg-[hsl(var(--bg-surface))]"] {
+/* Terminal backdrop: graph-paper grid, faint scanlines and a soft phosphor glow from the top.
+ * Static CSS only (no animation), so it costs nothing per frame. */
+.phosphor body, .amber body {
+  background-color: hsl(var(--bg-page));
+  background-image:
+    radial-gradient(1100px 520px at 70% -12%, rgb(var(--glow-rgb) / 0.08), transparent 60%),
+    repeating-linear-gradient(0deg, rgb(0 0 0 / 0.18) 0 1px, transparent 1px 3px),
+    linear-gradient(rgb(var(--glow-rgb) / 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(var(--glow-rgb) / 0.035) 1px, transparent 1px);
+  background-size: auto, auto, 32px 32px, 32px 32px;
+  background-attachment: fixed;
+}
+/* Cards and panels get a slightly see-through face in every dark theme. */
+:root:not(.light) [class*="bg-[hsl(var(--bg-surface))]"] {
   background-color: hsl(var(--bg-surface) / 0.78);
 }
-.dark [class*="rounded"][class*="border"][class*="bg-[hsl(var(--bg-surface))]"] {
+.dark [class*="rounded"][class*="border"][class*="bg-[hsl(var(--bg-surface))]"],
+.mission [class*="rounded"][class*="border"][class*="bg-[hsl(var(--bg-surface))]"] {
   box-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.04), 0 10px 30px -18px hsl(258 90% 40% / 0.45);
 }
-.dark .hero-glow::before {
+.dark .hero-glow::before, .mission .hero-glow::before {
   background: radial-gradient(ellipse 70% 60% at 30% -20%, hsl(258 90% 60% / 0.28), transparent 70%);
 }
+/* Terminal themes: a phosphor bloom on solid accents,
+ * and dark text on the bright accent so buttons stay readable. */
+.phosphor [class*="bg-[hsl(var(--accent-base))]"].text-white:not(:disabled),
+.amber [class*="bg-[hsl(var(--accent-base))]"].text-white:not(:disabled),
+.phosphor [class*="from-[hsl(var(--accent-base))]"].text-white,
+.amber [class*="from-[hsl(var(--accent-base))]"].text-white {
+  color: hsl(var(--on-accent));
+  box-shadow: 0 0 14px -4px rgb(var(--glow-rgb) / 0.55);
+}
+.phosphor [class*="from-[hsl(var(--accent-base))]"] .text-white,
+.amber [class*="from-[hsl(var(--accent-base))]"] .text-white { color: hsl(var(--on-accent)); }
+.phosphor .hero-glow::before, .amber .hero-glow::before {
+  background: radial-gradient(ellipse 70% 60% at 30% -20%, rgb(var(--glow-rgb) / 0.12), transparent 70%);
+}
+.phosphor ::selection, .amber ::selection { background: hsl(var(--accent-base) / 0.3); color: hsl(var(--fg-primary)); }
 @layer base {
   * { @apply border-border; }
   body {
@@ -120,9 +223,55 @@
   }
   button, a { min-height: 44px; }
   .dense button, .dense a, .dense [role="button"] { min-height: auto; }
+  /* One visible keyboard focus ring everywhere, in the theme's accent. */
+  :focus-visible { outline: 2px solid hsl(var(--accent-base) / 0.85); outline-offset: 2px; }
+  input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offset: 0; }
 }
 
 @layer components {
+  /* "// KICKER" line above a page title (reel 2's header pattern). */
+  .kicker {
+    font-family: var(--font-code);
+    font-size: 0.625rem;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: hsl(var(--fg-dim));
+  }
+  .font-display-title {
+    font-family: var(--font-display);
+    letter-spacing: 0.02em;
+    line-height: 1;
+  }
+  /* Page titles (components/page-header.tsx) and the brand: the earlier look in Mission / Light,
+   * VT323 uppercase with a blinking block cursor in the terminal themes. */
+  .page-title { font-size: 1.5rem; line-height: 2rem; font-weight: 600; letter-spacing: -0.02em; color: hsl(var(--fg-primary)); }
+  .phosphor .page-title, .amber .page-title {
+    font-family: var(--font-display); font-size: 2.5rem; line-height: 1; font-weight: 400;
+    letter-spacing: 0.03em; text-transform: uppercase; color: hsl(var(--accent-base));
+    text-shadow: 0 0 14px rgb(var(--glow-rgb) / 0.35);
+  }
+  .brand-name { font-size: 13px; font-weight: 600; letter-spacing: -0.01em; color: hsl(var(--fg-primary)); }
+  .phosphor .brand-name, .amber .brand-name {
+    font-family: var(--font-display); font-size: 21px; font-weight: 400; line-height: 0.9;
+    letter-spacing: 0.06em; text-transform: uppercase; color: hsl(var(--accent-base));
+    text-shadow: 0 0 10px rgb(var(--glow-rgb) / 0.4);
+  }
+  .crumb-slash { display: none; }
+  .phosphor .crumb-slash, .amber .crumb-slash { display: inline; color: hsl(var(--fg-dim)); }
+  .phosphor .crumb-chev, .amber .crumb-chev { display: none; }
+  .phosphor .crumbs, .amber .crumbs { font-family: var(--font-code); text-transform: lowercase; }
+  /* Blinking block cursor after a title (terminal themes only); still under reduced motion. */
+  .phosphor .page-title::after, .amber .page-title::after, .term-cursor::after {
+    content: "";
+    display: inline-block;
+    width: 0.5em;
+    height: 0.82em;
+    margin-left: 0.18em;
+    vertical-align: -0.04em;
+    background: hsl(var(--accent-base));
+    animation: term-blink 1.06s steps(1) infinite;
+  }
+  .phosphor .term-glow, .amber .term-glow { text-shadow: 0 0 12px rgb(var(--glow-rgb) / 0.45); }
   .label-uppercase {
     font-size: 0.6875rem;
     font-weight: 600;
@@ -131,7 +280,7 @@
     color: hsl(var(--fg-dim));
   }
   .data-callout {
-    font-family: var(--font-mono);
+    font-family: var(--font-display);
     font-size: 1.5rem;
     font-weight: 700;
     color: hsl(var(--fg-primary));
@@ -139,7 +288,7 @@
     line-height: 1.1;
   }
   .data-callout-lg {
-    font-family: var(--font-mono);
+    font-family: var(--font-display);
     font-size: 2rem;
     font-weight: 700;
     color: hsl(var(--fg-primary));
@@ -193,6 +342,21 @@
   z-index: 0;
 }
 .hero-glow > * { position: relative; z-index: 1; }
+
+@keyframes term-blink { 0%, 50% { opacity: 1; } 50.01%, 100% { opacity: 0; } }
+/* VT323 is a pixel face with a small x-height: big numbers need a bump to match Inter's. */
+.phosphor .data-callout, .amber .data-callout { font-size: 2rem; font-weight: 400; letter-spacing: 0; }
+.phosphor .data-callout-lg, .amber .data-callout-lg { font-size: 2.75rem; font-weight: 400; letter-spacing: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .term-cursor::after, .page-title::after, .status-pulsing, .running-dots span, .animate-pulse { animation: none !important; }
+}
+
+/* Chat header beside an open browser panel: the conversation column is narrow even on a wide
+ * window, so the buttons drop their text labels (titles still name them) instead of spilling
+ * over the panel. */
+.chat-header[data-panel="open"] .sm\:inline,
+.chat-header[data-panel="open"] .lg\:inline { display: none; }
+.chat-header[data-panel="open"] label > span:first-child { display: none; }
 
 /* 3-dot running indicator */
 @keyframes dot-pulse {

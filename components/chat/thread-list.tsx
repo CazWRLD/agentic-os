@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import type { ChatSummary } from "@/lib/chats";
 import { lookedAt, type RunSummary } from "@/lib/run-watch";
+import { parseThreadFilter, threadMatches } from "@/lib/thread-filter";
 
 /**
  * The left rail of the Chat page: Main on top (where you talk to the assistant
@@ -168,8 +169,10 @@ export function ThreadList({ rows, current, mainId, mainUnread, agent, mobile, o
     try { localStorage.setItem(FOLDED_KEY, JSON.stringify(next)); } catch { /* not remembered */ }
     return next;
   });
-  const needle = q.trim().toLowerCase();
-  const match = (r: Row) => !needle || r.title.toLowerCase().includes(needle) || (r.sub ?? "").toLowerCase().includes(needle) || (r.projectName ?? "").toLowerCase().includes(needle);
+  // Free text plus slash filters (/running /waiting /done /failed /idle /project), lib/thread-filter.ts.
+  const filter = parseThreadFilter(q);
+  const needle = filter.text;
+  const match = (r: Row) => threadMatches(r, filter);
   const open = rows.filter((r) => !r.resolved && match(r));
   const counts = { needs: open.filter((r) => r.state === "needs_you").length, working: open.filter((r) => r.state === "working").length };
   const onMain = current === mainId || (!current && !!mainId && !currentProject);
@@ -214,7 +217,9 @@ export function ThreadList({ rows, current, mainId, mainUnread, agent, mobile, o
 
       <div className="mx-2 mt-2 flex items-center gap-1.5 rounded-md border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-page))] px-2 focus-within:border-[hsl(var(--accent-base)/0.6)]">
         <Search className="h-3 w-3 shrink-0 text-[hsl(var(--fg-dim))]" />
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a thread" aria-label="Find a thread"
+        <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape" && q) { e.stopPropagation(); setQ(""); } }}
+          placeholder="Find, or /running /done /failed" aria-label="Find a thread (slash filters: /running /waiting /done /failed /stopped /idle /resolved /project)"
+          title="Type words, or filter with /running /waiting /done /failed /stopped /idle /resolved /project"
           className="min-w-0 flex-1 bg-transparent py-1 text-xs outline-none placeholder:text-[hsl(var(--fg-dim))]" />
         {q && <button type="button" onClick={() => setQ("")} aria-label="Clear" className="text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--fg-primary))]"><X className="h-3 w-3" /></button>}
       </div>
@@ -232,8 +237,8 @@ export function ThreadList({ rows, current, mainId, mainUnread, agent, mobile, o
             .sort((a, b) => Number(b.state === "needs_you") - Number(a.state === "needs_you") || b.updated - a.updated);
           if (!list.length) return null;
           const total = list.length;
-          const isOpen = !folded[g.key] || !!needle; // a search opens every divider
-          const shown = g.key === "idle" && !showAllIdle && !needle ? list.slice(0, 12) : list;
+          const isOpen = !folded[g.key] || filter.active; // a search opens every divider
+          const shown = g.key === "idle" && !showAllIdle && !filter.active ? list.slice(0, 12) : list;
           return (
             <section key={g.key} className="mt-3" aria-label={g.label}>
               <button type="button" onClick={() => fold(g.key)} aria-expanded={isOpen}

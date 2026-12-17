@@ -2,7 +2,8 @@ import type { Config } from "tailwindcss";
 import tailwindcssAnimate from "tailwindcss-animate";
 
 const config: Config = {
-  darkMode: ["class"],
+  // `dark:` means every theme except Light (Phosphor, Amber, Mission; ".dark" is Mission's old name).
+  darkMode: ["variant", "&:not(.light *)"],
   content: [
     "./app/**/*.{ts,tsx}",
     "./components/**/*.{ts,tsx}",
@@ -49,13 +50,17 @@ const config: Config = {
         },
       },
       borderRadius: {
+        "2xl": "calc(var(--radius) + 8px)",
+        xl: "calc(var(--radius) + 4px)",
         lg: "var(--radius)",
         md: "calc(var(--radius) - 2px)",
         sm: "calc(var(--radius) - 4px)",
       },
       fontFamily: {
-        sans: ["var(--font-inter)", "system-ui", "-apple-system", "sans-serif"],
-        mono: ["var(--font-mono)", "ui-monospace", "SFMono-Regular", "monospace"],
+        // Per theme (app/globals.css): Space Mono / VT323 in the terminal themes, Inter / JetBrains Mono otherwise.
+        sans: ["var(--font-body)", "system-ui", "-apple-system", "sans-serif"],
+        mono: ["var(--font-code)", "ui-monospace", "SFMono-Regular", "monospace"],
+        display: ["var(--font-display)", "ui-monospace", "monospace"],
       },
       keyframes: {
         "accordion-down": {

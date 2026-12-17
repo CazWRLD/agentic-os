@@ -12,7 +12,8 @@
  */
 
 export const SYNCED_KEYS = [
-  "agentic-os-theme-v2", // light / dark
+  "aos.theme", // look: phosphor / amber / mission / light
+  "agentic-os-theme-v2", // the old light / dark choice (read once, to keep Light users on Light)
   "aos.brain.prefs", // Brain view: spread, link length, effects, colour
   "aos.autocorrect", // autocorrect mode and your words
   "darkhorses-search-engine", // browser bar search engine

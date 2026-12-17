@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { Inter, JetBrains_Mono } from "next/font/google";
+import { Inter, JetBrains_Mono, Space_Mono, VT323 } from "next/font/google";
 import "./globals.css";
 import { APP_NAME } from "@/lib/brand";
 import { Nav } from "@/components/nav";
@@ -30,6 +30,21 @@ const mono = JetBrains_Mono({
   weight: ["400", "500", "700"],
 });
 
+// The terminal themes (Phosphor, Amber): VT323 for titles and big numbers, Space Mono for text.
+const spaceMono = Space_Mono({
+  subsets: ["latin"],
+  variable: "--font-space-mono",
+  display: "swap",
+  weight: ["400", "700"],
+});
+
+const vt323 = VT323({
+  subsets: ["latin"],
+  variable: "--font-vt323",
+  display: "swap",
+  weight: "400",
+});
+
 export const metadata: Metadata = {
   // The desktop app and the orb find the OS window by this title ending in "Dark Horse" (or the old "Agentic OS");
   // a side-by-side preview sets AOS_WINDOW_TITLE so it is never mistaken for the live one.
@@ -39,7 +54,7 @@ export const metadata: Metadata = {
   appleWebApp: { capable: true, title: APP_NAME, statusBarStyle: "black-translucent" },
 };
 
-export const viewport: Viewport = { themeColor: "#0b1220" };
+export const viewport: Viewport = { themeColor: "#050a07" };
 
 export default function RootLayout({
   children,
@@ -49,7 +64,7 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${inter.variable} ${mono.variable}`}
+      className={`${inter.variable} ${mono.variable} ${spaceMono.variable} ${vt323.variable}`}
       suppressHydrationWarning
     >
       <body className="min-h-screen antialiased font-sans">
