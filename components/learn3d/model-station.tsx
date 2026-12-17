@@ -8,12 +8,12 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Box, ChevronLeft, ChevronRight, Crosshair, Eye, EyeOff, Focus, Keyboard, Layers, Library, Loader2, MessageSquareQuote, Pause, Play,
+  Box, Camera, ChevronLeft, ChevronRight, Crosshair, Download, Eye, EyeOff, Focus, Keyboard, Layers, Library, Loader2, MessageSquareQuote, Pause, Play,
   RotateCcw, Scissors, ScanEye, SkipBack, SkipForward, Sparkles, Upload, Volume2, VolumeX, X, ZoomIn,
 } from "lucide-react";
 import { levelOf, pathTo, stepSeconds, tree, type Part, type Scene, type Section, type Step } from "@/lib/learn3d/scene";
 import { speechBusy } from "@/components/voice/speech";
-import type { Look, ModelViewer } from "./viewer";
+import type { Look, ModelViewer, PhotoState } from "./viewer";
 
 const LOOK_KEY = "aos3d-look";
 const savedLook = (): Look => {
@@ -80,6 +80,9 @@ export default function ModelStation({ token, agent, request, onClose, onAsk, sp
   const [showHelp, setShowHelp] = useState(false);
   const [sidebar, setSidebar] = useState(true);
   const [extent, setExtent] = useState<{ min: number[]; max: number[] } | null>(null);
+  // Photo mode: the path-traced render. `photo` is its progress (null when off).
+  const [photoOn, setPhotoOn] = useState(false);
+  const [photo, setPhoto] = useState<PhotoState | null>(null);
 
   // ---- three.js, loaded on first open ---------------------------------------------
   useEffect(() => {
@@ -96,6 +99,7 @@ export default function ModelStation({ token, agent, request, onClose, onAsk, sp
           onTime: (x) => setTime(x),
           onExtraParts: (parts) => setExtra((e) => [...e, ...parts]),
           onError: (m) => setWarnings((w) => [...w, m]),
+          onPhoto: (s) => { setPhoto(s); if (!s) setPhotoOn(false); },
         }, auth);
         v.setLook(savedLook());
         viewer.current = v;
@@ -117,6 +121,7 @@ export default function ModelStation({ token, agent, request, onClose, onAsk, sp
   }, [auth]);
 
   const resetView = useCallback(() => {
+    setPhotoOn(false);
     setSelected(null); setHidden(new Set()); setIsolated(null); setExplode(0); setXray(false); setSection(null);
     setAnimating(false); setStep(null); setTouring(false); setStepHighlight([]); setExtra([]);
   }, []);
@@ -198,6 +203,7 @@ export default function ModelStation({ token, agent, request, onClose, onAsk, sp
   useEffect(() => { viewer.current?.setSelected(selected); }, [selected, ready]);
   useEffect(() => { viewer.current?.setHighlight(stepHighlight); }, [stepHighlight, ready]);
   useEffect(() => { viewer.current?.setPlaying(animating); }, [animating, ready]);
+  useEffect(() => { viewer.current?.setDrift(touring); }, [touring, ready]);
   useEffect(() => {
     const ids = [...new Set([...(selected ? [selected] : []), ...stepHighlight])];
     viewer.current?.setLabels(ids);
@@ -268,7 +274,31 @@ export default function ModelStation({ token, agent, request, onClose, onAsk, sp
     return () => window.clearInterval(iv);
   }, [step, steps]);
 
-  const startTour = () => { setTouring(true); goStep(step === null || step >= steps.length - 1 ? 0 : step); };
+  // ---- Photo mode -------------------------------------------------------------------------
+  const photoFocusRef = useRef<string[] | null>(null);
+  photoFocusRef.current = selected ? [selected] : stepHighlight.length ? stepHighlight : null;
+  const stopSpeechRef = useRef(stopSpeech);
+  stopSpeechRef.current = stopSpeech;
+  useEffect(() => {
+    const v = viewer.current;
+    if (!v || !ready) return;
+    if (photoOn) {
+      // A photo is a still: stop the motion and the walkthrough. The path tracer can't cut, so the section comes off.
+      setAnimating(false); setTouring(false); stopSpeechRef.current?.(); setSection(null);
+      void v.setPhoto(true, photoFocusRef.current);
+    } else void v.setPhoto(false);
+  }, [photoOn, ready]);
+  const savePhoto = () => {
+    const url = viewer.current?.photoImage();
+    if (!url) return;
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${model?.id ?? "model"}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.png`;
+    document.body.appendChild(a); a.click(); a.remove();
+  };
+
+  const startTour = () => {
+    setPhotoOn(false); setTouring(true); goStep(step === null || step >= steps.length - 1 ? 0 : step); };
   const stopTour = () => { setTouring(false); stopSpeech?.(); };
 
   // ---- Part actions ----------------------------------------------------------------------
@@ -322,7 +352,8 @@ export default function ModelStation({ token, agent, request, onClose, onAsk, sp
     else if (k === "]") setExplode((x) => Math.min(1, +(x + 0.1).toFixed(2)));
     else if (k === "x" || k === "X") setXray((x) => !x);
     else if (k === "m" || k === "M") setLook((l) => (l === "studio" ? "schematic" : "studio"));
-    else if (k === "s" || k === "S") setSection((s) => (!s ? { axis: "z", offset: 0 } : s.axis === "z" ? { axis: "x", offset: 0 } : s.axis === "x" ? { axis: "y", offset: midY(extent) } : null));
+    else if (k === "o" || k === "O") setPhotoOn((p) => !p);
+    else if ((k === "s" || k === "S") && !photoOn) setSection((s) => (!s ? { axis: "z", offset: 0 } : s.axis === "z" ? { axis: "x", offset: 0 } : s.axis === "x" ? { axis: "y", offset: midY(extent) } : null));
     else if (k === "a" || k === "A") setAnimating((a) => !a);
     else if (k === " ") { if (!steps.length) setAnimating((a) => !a); else if (touring) stopTour(); else startTour(); }
     else if (k === "n" || k === "N" || k === "PageDown") goStep(step === null ? 0 : step + 1);
@@ -332,7 +363,7 @@ export default function ModelStation({ token, agent, request, onClose, onAsk, sp
     else if (k === "u" || k === "U") { setHidden(new Set()); setIsolated(null); }
     else if (k === "Enter" && part?.detail) drill(part);
     else if (k === "Backspace") { if (part?.parent) select(part.parent); else if (stack.length > 1) upTo(stack.length - 2); }
-    else if (k === "Escape") { if (showHelp) setShowHelp(false); else if (showLib) setShowLib(false); else if (selected) select(null); else if (isolated) setIsolated(null); else used = false; }
+    else if (k === "Escape") { if (photoOn) setPhotoOn(false); else if (showHelp) setShowHelp(false); else if (showLib) setShowLib(false); else if (selected) select(null); else if (isolated) setIsolated(null); else used = false; }
     else if (k === "l" || k === "L") setShowLib((s) => !s);
     else if (k === "v" || k === "V") setNarrate((n) => !n);
     else if (k === "?") setShowHelp((s) => !s);
@@ -392,8 +423,12 @@ export default function ModelStation({ token, agent, request, onClose, onAsk, sp
           title={look === "studio" ? "Studio look: real metals, shadows and glow. Switch to the flat schematic (M)" : "Schematic look. Switch to real metals, shadows and glow (M)"}>
           <Sparkles className="h-3.5 w-3.5" /> {look === "studio" ? "Studio" : "Schematic"}
         </button>
+        <button type="button" className={btn} aria-pressed={photoOn} onClick={() => setPhotoOn((p) => !p)} disabled={!model}
+          title={photoOn ? "Back to the live view (O or Esc)" : "Photo mode: render this view with real bouncing light, reflections and focus blur (O)"}>
+          <Camera className="h-3.5 w-3.5" /> Photo
+        </button>
         <div className="flex items-center gap-1" role="group" aria-label="Section plane">
-          <button type="button" className={btn} aria-pressed={!!section} onClick={() => setSection((s) => (s ? null : { axis: "z", offset: 0 }))} title="Cut the model open (S)"><Scissors className="h-3.5 w-3.5" /> Cut</button>
+          <button type="button" className={btn} aria-pressed={!!section} disabled={photoOn} onClick={() => setSection((s) => (s ? null : { axis: "z", offset: 0 }))} title={photoOn ? "Cuts aren't available in photo mode" : "Cut the model open (S)"}><Scissors className="h-3.5 w-3.5" /> Cut</button>
           {section && (
             <>
               {(["x", "y", "z"] as const).map((a) => (
@@ -426,7 +461,7 @@ export default function ModelStation({ token, agent, request, onClose, onAsk, sp
           <div ref={host} className="absolute inset-0" />
           <div ref={labels} className="pointer-events-none absolute inset-0 overflow-hidden" />
           <div className="aos3d-scan pointer-events-none absolute inset-0" />
-          {hovered && t?.byId.get(hovered) && hovered !== selected && (
+          {hovered && !photoOn && t?.byId.get(hovered) && hovered !== selected && (
             <p className="pointer-events-none absolute left-2 top-2 rounded border border-[#1d4d33] bg-[#060a08]/85 px-1.5 py-0.5 text-[11px] text-[#9fe8bf]">{t.byId.get(hovered)!.name}</p>
           )}
           {/* The reel-style caption and stat callout for the current step */}
@@ -441,6 +476,23 @@ export default function ModelStation({ token, agent, request, onClose, onAsk, sp
               <p className="max-w-[60ch] rounded border border-[#1d4d33] bg-[#050806]/85 px-2.5 py-1.5 text-[12px] leading-relaxed text-[#d8f5e6]">
                 <span className="mr-1.5 text-[#39ff88]">{String(step! + 1).padStart(2, "0")}/{String(steps.length).padStart(2, "0")} {cur.title}:</span>{cur.say}
               </p>
+            </div>
+          )}
+          {photoOn && (
+            <div className="absolute left-2 top-2 z-10 flex max-w-[calc(100%-1rem)] flex-wrap items-center gap-1.5 rounded border border-[#1d4d33] bg-[#050806]/85 px-2 py-1 text-[11px] text-[#9fe8bf]" role="status" aria-live="polite">
+              <Camera className="h-3.5 w-3.5 text-[#39ff88]" />
+              {!photo || photo.compiling ? (
+                <span className="flex items-center gap-1"><Loader2 className="h-3 w-3 animate-spin" /> Preparing light paths… (the first time takes about half a minute and may pause the window briefly)</span>
+              ) : (
+                <>
+                  <span className="whitespace-nowrap" title={`${photo.samples} of ${photo.max} light samples per pixel`}>{photo.samples >= photo.max ? "Photo ready" : "Rendering"}</span>
+                  <span className="relative h-1 w-16 overflow-hidden rounded bg-[#163a27]" aria-hidden>
+                    <span className="absolute inset-y-0 left-0 bg-[#39ff88]" style={{ width: `${Math.min(100, (photo.samples / photo.max) * 100)}%` }} />
+                  </span>
+                </>
+              )}
+              <button type="button" className={`${btn} ml-1`} onClick={savePhoto} disabled={!photo || photo.compiling || photo.samples < 8} title="Save the photo as a PNG"><Download className="h-3.5 w-3.5" /> Save</button>
+              <button type="button" className={btn} onClick={() => setPhotoOn(false)} aria-label="Leave photo mode (Esc)"><X className="h-3.5 w-3.5" /></button>
             </div>
           )}
           {!model && !loading && !error && !showLib && (
@@ -481,7 +533,7 @@ export default function ModelStation({ token, agent, request, onClose, onAsk, sp
             <div className="absolute inset-0 z-10 overflow-y-auto bg-[#060a08]/95 p-3 text-[11px]" role="dialog" aria-label="Keyboard shortcuts">
               <div className="mb-2 flex items-center"><p className={`${label} flex-1`}>Keys (click the model first)</p><button type="button" className={btn} onClick={() => setShowHelp(false)} aria-label="Close"><X className="h-3.5 w-3.5" /></button></div>
               <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
-                {[["← → ↑ ↓", "Orbit (Shift: pan)"], ["+ / −", "Zoom"], ["Mouse", "Left drag orbit, right drag pan, wheel zoom, click a part"], ["Space", "Play / pause the walkthrough"], ["N / P", "Next / previous step"], ["A", "Play / pause the motion"], ["E, [ ]", "Explode toggle, less / more"], ["X", "X-ray"], ["M", "Studio / schematic look"], ["S", "Cut: Z, X, Y, off"], ["F", "Frame the selection"], ["R", "Reset view"], ["H / I / U", "Hide, isolate, show all"], ["Enter", "Open the deeper model"], ["Backspace", "Up a level"], ["V", "Narration on / off"], ["L", "Library"], ["Esc", "Clear selection"]].map(([k, d]) => (
+                {[["← → ↑ ↓", "Orbit (Shift: pan)"], ["O", "Photo mode (real light bounces, focus blur)"], ["+ / −", "Zoom"], ["Mouse", "Left drag orbit, right drag pan, wheel zoom, click a part"], ["Space", "Play / pause the walkthrough"], ["N / P", "Next / previous step"], ["A", "Play / pause the motion"], ["E, [ ]", "Explode toggle, less / more"], ["X", "X-ray"], ["M", "Studio / schematic look"], ["S", "Cut: Z, X, Y, off"], ["F", "Frame the selection"], ["R", "Reset view"], ["H / I / U", "Hide, isolate, show all"], ["Enter", "Open the deeper model"], ["Backspace", "Up a level"], ["V", "Narration on / off"], ["L", "Library"], ["Esc", "Clear selection"]].map(([k, d]) => (
                   <Fragment key={k}><dt className="text-[#39ff88]">{k}</dt><dd className="text-[#9fe8bf]">{d}</dd></Fragment>
                 ))}
               </dl>

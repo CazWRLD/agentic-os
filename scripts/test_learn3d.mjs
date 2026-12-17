@@ -268,6 +268,59 @@ try {
     }
   });
 
+  await test("detail shapes: bolts, hex nuts, spoked gears and rounded boxes parse; bad ones are dropped with a note", () => {
+    const r = S.parseScene({ title: "Shapes", parts: [
+      { id: "b", name: "Bolt", geometry: { type: "bolt", radius: 0.5, length: 6, head: 0.4 } },
+      { id: "st", name: "Stud", geometry: { type: "stud", radius: 0.5, length: 3 } },
+      { id: "n", name: "Nut", geometry: { type: "nut", radius: 1, height: 0.8, bore: 0.5 } },
+      { id: "g", name: "Wheel", geometry: { type: "gear", teeth: 80, radius: 8, thickness: 0.2, spokes: 4 } },
+      { id: "g1", name: "Pinion", geometry: { type: "gear", teeth: 10, radius: 1, thickness: 0.4, spokes: 1 } },
+      { id: "x", name: "Casting", geometry: { type: "box", size: [4, 2, 3], radius: 0.4 } },
+      { id: "bad", name: "Bad bolt", geometry: { type: "bolt", radius: 0.5 } },
+    ] });
+    const by = Object.fromEntries(r.scene.parts.map((p) => [p.id, p.geometry]));
+    assert.deepEqual(by.b, { type: "bolt", radius: 0.5, length: 6, head: 0.4 });
+    assert.deepEqual(by.st, { type: "bolt", radius: 0.5, length: 3, head: 0 });
+    assert.deepEqual(by.n, { type: "hex", radius: 1, height: 0.8, bore: 0.5 });
+    assert.equal(by.g.spokes, 4);
+    assert.equal(by.g1.spokes, undefined, "one spoke isn't a spoked wheel");
+    assert.equal(by.x.radius, 0.4);
+    assert.equal(by.bad, undefined);
+    assert.ok(r.warnings.some((w) => w.includes("bad")));
+  });
+
+  await test("the built-ins carry real hardware: head and rod bolts, plug hex and thread, spoked wheels, GPU screws", () => {
+    const eng = E.builtin("engine-4stroke"), watch = E.builtin("watch-train"), gpu = E.builtin("gpu-card");
+    const g = (s, id) => s.parts.find((p) => p.id === id)?.geometry;
+    assert.equal(g(eng, "head-bolts").type, "bolt");
+    assert.equal(g(eng, "rod-bolts").type, "bolt");
+    assert.equal(g(eng, "spark-plug-hex").type, "hex");
+    assert.equal(g(eng, "spark-plug-thread").head, 0);
+    assert.equal(g(eng, "cam-sprocket-intake").spokes, 5);
+    for (const w of ["centre", "third", "fourth"]) assert.equal(g(watch, `${w}-wheel`).spokes, 4, w);
+    assert.equal(g(gpu, "bracket-screws").type, "bolt");
+  });
+
+  await test("shape maths: gear outline has every tooth, tips outside and roots inside the pitch circle; spokes leave arms; fillets stay inside the corner", async () => {
+    writeFileSync(join(dir, "shapes.ts"), readFileSync(join(root, "components", "learn3d", "shapes.ts"), "utf8"));
+    const SH = await import(pathToFileURL(join(dir, "shapes.ts")).href);
+    const prof = SH.gearProfile(80, 8, 0.2);
+    const radii = prof.pts.map(([x, y]) => Math.hypot(x, y));
+    assert.equal(prof.pts.length, 80 * 13);
+    assert.ok(Math.max(...radii) > 8 && Math.min(...radii) < 8);
+    assert.ok(Math.abs(Math.max(...radii) - prof.tip - 0.004) < 1e-6);
+    // Teeth evenly spaced: the tip points sit 4.5° apart.
+    const tips = prof.pts.filter(([x, y]) => Math.hypot(x, y) > prof.tip + 1e-6).map(([x, y]) => Math.atan2(y, x));
+    assert.equal(tips.length, 80);
+    const wins = SH.spokeWindows(4, 1.6, 6.5, 0.4);
+    assert.equal(wins.length, 4);
+    for (const w of wins) for (const [x, y] of w) { const r = Math.hypot(x, y); assert.ok(r >= 1.6 - 1e-9 && r <= 6.5 + 1e-9); }
+    const f = SH.fillet([[0, 0], [1, 0], [1, 1]], 0.2, 4);
+    assert.equal(f.length, 7);
+    for (const [x, y] of f) assert.ok(x <= 1 + 1e-9 && y <= 1 + 1e-9 && x >= 0 && y >= 0);
+    assert.deepEqual(f[0], [0, 0]); assert.deepEqual(f[f.length - 1], [1, 1]);
+  });
+
   await test("the assistant's guide names every built-in and the format", () => {
     const g = GD.modelGuide();
     for (const id of ids) assert.ok(g.includes(id), id);

@@ -17,8 +17,13 @@ export const FORMAT = "darkhorse.model/1";
 
 export type Vec3 = [number, number, number];
 
-/** Shapes the viewer can build without any file. Sizes are in scene units. */
+/**
+ * Shapes the viewer can build without any file. Sizes are in scene units.
+ * Edges are rounded or chamfered automatically (the way machined and cast parts
+ * are), so highlights roll over them instead of stopping at a knife edge.
+ */
 export type Geometry =
+  /** `radius` rounds the edges; left out, it gets a small machined round. */
   | { type: "box"; size: Vec3; radius?: number }
   | { type: "cylinder"; radius: number; radiusTop?: number; height: number; segments?: number }
   | { type: "tube"; outer: number; inner: number; height: number; segments?: number }
@@ -26,7 +31,12 @@ export type Geometry =
   | { type: "cone"; radius: number; height: number }
   | { type: "torus"; radius: number; tube: number; arc?: number }
   | { type: "capsule"; radius: number; length: number }
-  | { type: "gear"; teeth: number; radius: number; thickness: number; toothDepth?: number; bore?: number }
+  /** Involute-style teeth with chamfered faces. `spokes` cuts that many windows between hub and rim (watch "crossings"). */
+  | { type: "gear"; teeth: number; radius: number; thickness: number; toothDepth?: number; bore?: number; spokes?: number }
+  /** A hex-head bolt along y: head on top (from y = 0 up), threaded shank below (down to y = -length). `head: 0` gives a threaded stud. */
+  | { type: "bolt"; radius: number; length: number; head?: number; thread?: boolean }
+  /** A hex nut or hex body along y, centred, with an optional round bore. */
+  | { type: "hex"; radius: number; height: number; bore?: number }
   /** A coil spring along y: valve springs, mainsprings drawn as coils. */
   | { type: "helix"; radius: number; pitch: number; turns: number; wire: number }
   /** A flat spiral in the x-y plane: hairsprings, mainsprings. */
@@ -242,7 +252,20 @@ function geometry(g: unknown, w: string[], where: string): Geometry | undefined 
       if (teeth < 3 || !radius) break;
       const bore = num(g.bore, 0, radius * 0.9);
       const toothDepth = num(g.toothDepth, 0, radius * 0.5);
-      return { type: "gear", teeth, radius, thickness: thickness!, ...(toothDepth !== undefined ? { toothDepth } : {}), ...(bore ? { bore } : {}) };
+      const spokes = Math.round(num(g.spokes, 0, 12) ?? 0);
+      return { type: "gear", teeth, radius, thickness: thickness!, ...(toothDepth !== undefined ? { toothDepth } : {}), ...(bore ? { bore } : {}), ...(spokes >= 2 ? { spokes } : {}) };
+    }
+    case "bolt": case "screw": case "stud": {
+      const radius = pos(g.radius), length = pos(g.length ?? g.height);
+      if (!radius || !length) break;
+      const head = num(g.head, 0, length * 4);
+      return { type: "bolt", radius, length, ...(head !== undefined ? { head } : t === "stud" ? { head: 0 } : {}), ...(g.thread === false ? { thread: false } : {}) };
+    }
+    case "hex": case "nut": {
+      const radius = pos(g.radius), height = pos(g.height ?? g.thickness);
+      if (!radius || !height) break;
+      const bore = num(g.bore, 0, radius * 0.85);
+      return { type: "hex", radius, height, ...(bore ? { bore } : {}) };
     }
     case "helix": case "spring": case "coil": {
       const radius = pos(g.radius), pitch = pos(g.pitch), turns = num(g.turns, 0.25, 200), wire = pos(g.wire, 0.05);

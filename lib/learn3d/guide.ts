@@ -19,7 +19,7 @@ export function modelGuide(): string {
     '"repeat"?:{"count","offset"},"function","material","connects":[ids],"specs":{…},"anim"?:[…],"detail"? (id of a deeper model)}. ' +
     "Children sit relative to their parent; a part with no geometry is a group. y is up. " +
     'Geometry types: box{size:[x,y,z]}, cylinder{radius,height} (along y), tube{outer,inner,height}, sphere{radius}, cone, torus{radius,tube} (in the x-y plane), ' +
-    "capsule, gear{teeth,radius,thickness} (in the x-y plane), helix{radius,pitch,turns,wire}, spiral{inner,outer,turns,wire}, glb{src}. " +
+    "capsule, gear{teeth,radius,thickness,spokes?} (in the x-y plane), bolt{radius,length,head?} (hex head up from y=0, threads down), hex{radius,height,bore?}, helix{radius,pitch,turns,wire}, spiral{inner,outer,turns,wire}, glb{src}. Edges are rounded automatically; add bolts, nuts and spokes where the real thing has them. " +
     "Motion over one cycle t=0..1: rotate{axis,turns}, tick{axis,turns,steps}, oscillate{axis,amplitude°,count}, slide{axis,amplitude,count}, " +
     "piston{axis,r,l,turns} and rod{axis,pivot,r,l,turns} (exact slider-crank), lift{axis,lift,windows:[[a,b]]}, glow{windows,color,fade}. " +
     'A step: {"title","say" (one or two spoken sentences: you narrate it),"focus":[ids],"highlight":[ids],"isolate"?,"hide"?,"explode"? 0..1,' +

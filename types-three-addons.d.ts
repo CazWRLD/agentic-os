@@ -6,3 +6,6 @@ declare module "three/examples/jsm/postprocessing/RenderPass.js";
 declare module "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 declare module "three/examples/jsm/postprocessing/OutputPass.js";
 declare module "three/examples/jsm/postprocessing/ShaderPass.js";
+declare module "three/examples/jsm/geometries/RoundedBoxGeometry.js";
+declare module "three/examples/jsm/utils/BufferGeometryUtils.js";
+declare module "three/examples/jsm/postprocessing/GTAOPass.js";

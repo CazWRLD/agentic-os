@@ -11,15 +11,20 @@
 
 import { pose, tree, type Geometry, type Part, type Scene, type Section, type Tree, type Vec3 } from "@/lib/learn3d/scene";
 import { resolveFinish, type Grain } from "@/lib/learn3d/finish";
+import { buildShape, type ShapeKit } from "./shapes";
 
 // three ships without types here (see types-three.d.ts); keep the looseness in one alias.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
 
-export type Three = { THREE: Any; OrbitControls: Any; GLTFLoader: Any; RoomEnvironment: Any; post: { EffectComposer: Any; RenderPass: Any; UnrealBloomPass: Any; OutputPass: Any; ShaderPass: Any } };
+export type Three = {
+  THREE: Any; OrbitControls: Any; GLTFLoader: Any; RoomEnvironment: Any;
+  RoundedBoxGeometry: Any; geoUtils: { mergeGeometries: Any; toCreasedNormals: Any };
+  post: { EffectComposer: Any; RenderPass: Any; UnrealBloomPass: Any; OutputPass: Any; ShaderPass: Any; GTAOPass: Any };
+};
 
 export async function loadThree(): Promise<Three> {
-  const [THREE, oc, gl, env, ec, rp, bp, op, sp] = await Promise.all([
+  const [THREE, oc, gl, env, ec, rp, bp, op, sp, rb, gu, ao] = await Promise.all([
     import("three"),
     import("three/examples/jsm/controls/OrbitControls.js"),
     import("three/examples/jsm/loaders/GLTFLoader.js"),
@@ -29,10 +34,14 @@ export async function loadThree(): Promise<Three> {
     import("three/examples/jsm/postprocessing/UnrealBloomPass.js"),
     import("three/examples/jsm/postprocessing/OutputPass.js"),
     import("three/examples/jsm/postprocessing/ShaderPass.js"),
+    import("three/examples/jsm/geometries/RoundedBoxGeometry.js"),
+    import("three/examples/jsm/utils/BufferGeometryUtils.js"),
+    import("three/examples/jsm/postprocessing/GTAOPass.js"),
   ]);
   return {
     THREE, OrbitControls: oc.OrbitControls, GLTFLoader: gl.GLTFLoader, RoomEnvironment: env.RoomEnvironment,
-    post: { EffectComposer: ec.EffectComposer, RenderPass: rp.RenderPass, UnrealBloomPass: bp.UnrealBloomPass, OutputPass: op.OutputPass, ShaderPass: sp.ShaderPass },
+    RoundedBoxGeometry: rb.RoundedBoxGeometry, geoUtils: { mergeGeometries: gu.mergeGeometries, toCreasedNormals: gu.toCreasedNormals },
+    post: { EffectComposer: ec.EffectComposer, RenderPass: rp.RenderPass, UnrealBloomPass: bp.UnrealBloomPass, OutputPass: op.OutputPass, ShaderPass: sp.ShaderPass, GTAOPass: ao.GTAOPass },
   };
 }
 
@@ -47,7 +56,11 @@ export type ViewerEvents = {
   /** Parts found inside GLB files (expand: true), to add to the tree. */
   onExtraParts?: (parts: Part[]) => void;
   onError?: (msg: string) => void;
+  /** Photo mode progress: samples so far, the target, and whether the light-path shader is still compiling. null when it ends. */
+  onPhoto?: (s: PhotoState | null) => void;
 };
+
+export type PhotoState = { samples: number; max: number; compiling: boolean };
 
 type Node = {
   part: Part;
@@ -63,6 +76,8 @@ type Node = {
 };
 
 const GREEN = 0x39ff88;
+/** Samples per pixel before a photo counts as finished (it looks clean well before this). */
+const PHOTO_SAMPLES = 400;
 const BG = 0x060a08;
 
 export class ModelViewer {
@@ -122,6 +137,16 @@ export class ModelViewer {
   private bloom: Any = null;
   private black: Any = null;
   private bloomOn = true;
+  private ao: Any = null;
+  private aoOn = true;
+  /** Rough model radius, for effects that work in world units (ambient occlusion, focus blur). */
+  private modelR = 10;
+  /** Slow turntable drift during a walkthrough, paused while the user is steering. */
+  private drift = false;
+  private lastUser = 0;
+  // Photo mode (path tracing): built on first use and kept, because its shader takes a while to compile.
+  private photo: { cam: Any; floor: Any; saved: { env: Any; envInt: number; bg: Any; exposure: number }; stale: number; camDirty: boolean; lastReport: number; max: number } | null = null;
+  private photoKit: { lib: Any; pt: Any; envRT: Any; bg: Any } | null = null;
   /** Frame times while something moves, to step quality down on a slow GPU. */
   private perf = { frames: 0, ms: 0, since: 0, demoted: 0 };
 
@@ -178,8 +203,9 @@ export class ModelViewer {
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.12;
     this.controls.screenSpacePanning = true;
-    this.controls.addEventListener("change", () => { this.dirty = true; });
-    this.controls.addEventListener("start", () => { this.tween = null; });
+    this.controls.addEventListener("change", () => { this.dirty = true; if (this.photo) this.photo.camDirty = true; });
+    this.controls.addEventListener("start", () => { this.tween = null; this.lastUser = performance.now(); });
+    this.controls.addEventListener("end", () => { this.lastUser = performance.now(); });
 
     this.root = new T.Group();
     this.scene3.add(this.root);
@@ -204,69 +230,14 @@ export class ModelViewer {
     const key = JSON.stringify(g);
     const hit = this.geoCache.get(key);
     if (hit) return hit;
-    const T = this.T;
-    let geo: Any = null;
-    switch (g.type) {
-      case "box": geo = new T.BoxGeometry(...g.size); break;
-      case "cylinder": geo = new T.CylinderGeometry(g.radiusTop ?? g.radius, g.radius, g.height, g.segments ?? 40); break;
-      case "cone": geo = new T.ConeGeometry(g.radius, g.height, 40); break;
-      case "sphere": geo = new T.SphereGeometry(g.radius, 32, 18); break;
-      case "torus": geo = new T.TorusGeometry(g.radius, g.tube, 12, 64, ((g.arc ?? 360) * Math.PI) / 180); break;
-      case "capsule": geo = new T.CapsuleGeometry(g.radius, g.length, 6, 16); break;
-      case "tube": {
-        const h = g.height / 2;
-        const pts = [new T.Vector2(g.inner, -h), new T.Vector2(g.outer, -h), new T.Vector2(g.outer, h), new T.Vector2(g.inner, h), new T.Vector2(g.inner, -h)];
-        geo = new T.LatheGeometry(pts, g.segments ?? 48);
-        break;
-      }
-      case "gear": geo = this.gear(g); break;
-      case "helix": {
-        const h = g.pitch * g.turns;
-        const curve = new T.Curve();
-        curve.getPoint = (u: number, out = new T.Vector3()) => out.set(g.radius * Math.cos(u * g.turns * Math.PI * 2), -h / 2 + u * h, g.radius * Math.sin(u * g.turns * Math.PI * 2));
-        geo = new T.TubeGeometry(curve, Math.min(900, Math.ceil(g.turns * 28)), g.wire, 6, false);
-        break;
-      }
-      case "spiral": {
-        const curve = new T.Curve();
-        curve.getPoint = (u: number, out = new T.Vector3()) => {
-          const r = g.inner + (g.outer - g.inner) * u, a = u * g.turns * Math.PI * 2;
-          return out.set(r * Math.cos(a), r * Math.sin(a), 0);
-        };
-        geo = new T.TubeGeometry(curve, Math.min(1200, Math.ceil(g.turns * 40)), g.wire, 5, false);
-        break;
-      }
-      case "glb": return null;
-    }
-    if (geo) this.geoCache.set(key, geo);
-    return geo;
-  }
-
-  private gear(g: Extract<Geometry, { type: "gear" }>): Any {
-    const T = this.T;
-    const n = g.teeth, R = g.radius;
-    const d = g.toothDepth ?? Math.min(R * 0.25, (2.2 * R) / n);
-    const ro = R + d * 0.45, rr = Math.max(R * 0.2, R - d * 0.55);
-    const p = (Math.PI * 2) / n;
-    const s = new T.Shape();
-    for (let i = 0; i < n; i++) {
-      const a = i * p;
-      const pts: [number, number][] = [[rr, a], [ro, a + 0.18 * p], [ro, a + 0.42 * p], [rr, a + 0.6 * p]];
-      pts.forEach(([r, ang], j) => {
-        const x = r * Math.cos(ang), y = r * Math.sin(ang);
-        if (i === 0 && j === 0) s.moveTo(x, y); else s.lineTo(x, y);
-      });
-      // Root arc to the next tooth.
-      s.absarc(0, 0, rr, a + 0.6 * p, a + p, false);
-    }
-    if (g.bore && g.bore > 0) {
-      const hole = new T.Path();
-      hole.absarc(0, 0, g.bore, 0, Math.PI * 2, true);
-      s.holes.push(hole);
-    }
-    const geo = new T.ExtrudeGeometry(s, { depth: g.thickness, bevelEnabled: false, curveSegments: 3 });
-    geo.translate(0, 0, -g.thickness / 2);
-    return geo;
+    const kit: ShapeKit = { T: this.T, RoundedBoxGeometry: this.three.RoundedBoxGeometry, ...this.three.geoUtils };
+    let built = null;
+    try { built = buildShape(kit, g); } catch (e) { this.ev.onError?.(`Couldn't build a ${g.type}: ${(e as Error).message}`); }
+    if (!built) return null;
+    // The plain version of the shape gives the outline: one line per real edge, not one per facet of a rounded corner.
+    if (built.edge) built.geo.userData.edgeSrc = built.edge;
+    this.geoCache.set(key, built.geo);
+    return built.geo;
   }
 
   private material(p: Part): Any {
@@ -446,6 +417,8 @@ export class ModelViewer {
       cam.updateProjectionMatrix();
       key.shadow.normalBias = R * 0.004;
       key.shadow.radius = 4;
+      this.modelR = R;
+      this.tuneAo();
       if (this.ground) { this.scene3.remove(this.ground); this.ground.geometry.dispose(); this.ground.material.dispose(); this.ground = null; }
       if (studio) {
         this.ground = new T.Mesh(new T.PlaneGeometry(R * 12, R * 12), new T.ShadowMaterial({ color: 0x000000, opacity: 0.55 }));
@@ -460,6 +433,15 @@ export class ModelViewer {
     if (studio && !this.backdrop) this.backdrop = this.backdropTexture();
     this.scene3.background = studio ? this.backdrop : null;
     for (const n of this.nodes.values()) for (const m of n.meshes) { m.receiveShadow = studio; }
+    // In photo mode the path tracer brings its own floor and lights.
+    if (this.photo) {
+      if (this.grid) this.grid.visible = false;
+      if (this.ground) this.ground.visible = false;
+      for (const l of Object.values(this.lights)) l.visible = false;
+      this.scene3.background = this.photoKit?.bg ?? this.scene3.background;
+      this.scene3.environment = this.photoKit?.envRT.texture ?? this.scene3.environment;
+      this.photoStale();
+    }
     this.dirty = true;
   }
 
@@ -524,10 +506,37 @@ export class ModelViewer {
       main.setPixelRatio(pr);
       main.setSize(w, h);
       main.addPass(new P.RenderPass(this.scene3, this.camera));
+      // Ambient occlusion: the soft darkening where parts meet and in corners, which is what makes them look seated, not floating.
+      try {
+        const ao = new P.GTAOPass(this.scene3, this.camera, w, h);
+        ao.blendIntensity = 1;
+        ao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 4, rings: 2, samples: 16 });
+        // See-through housings and the x-ray ghosts mustn't cast occlusion onto what's inside them,
+        // and a cut-away half mustn't either: hide them and apply the section plane for the AO's own depth pass.
+        const over = ao._overrideVisibility.bind(ao), restore = ao._restoreVisibility.bind(ao);
+        ao._overrideVisibility = () => {
+          over();
+          this.scene3.traverse((o: Any) => {
+            if (!o.isMesh || !o.visible || o.userData.stage) return;
+            const m = Array.isArray(o.material) ? o.material[0] : o.material;
+            if ((m?.opacity ?? 1) < 0.6 || !m?.depthWrite) { o.visible = false; ao._visibilityCache.push(o); }
+          });
+          this.renderer.clippingPlanes = this.section ? [this.plane] : [];
+          ao.normalMaterial.side = this.section ? T.DoubleSide : T.FrontSide;
+        };
+        ao._restoreVisibility = () => { restore(); this.renderer.clippingPlanes = []; };
+        main.addPass(ao);
+        this.ao = ao;
+        this.tuneAo();
+      } catch (e) {
+        this.aoOn = false;
+        this.ev.onError?.(`Contact shadows unavailable: ${(e as Error).message}`);
+      }
       const mix = new P.ShaderPass(new T.ShaderMaterial({
-        uniforms: { baseTexture: { value: null }, bloomTexture: { value: glow.renderTarget2.texture } },
+        uniforms: { baseTexture: { value: null }, bloomTexture: { value: glow.renderTarget2.texture }, vignette: { value: 0.32 } },
         vertexShader: "varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
-        fragmentShader: "uniform sampler2D baseTexture; uniform sampler2D bloomTexture; varying vec2 vUv; void main() { gl_FragColor = texture2D(baseTexture, vUv) + vec4(texture2D(bloomTexture, vUv).rgb, 0.0); }",
+        // Glow added on top, then a gentle lens vignette that pulls the eye to the middle of the frame.
+        fragmentShader: "uniform sampler2D baseTexture; uniform sampler2D bloomTexture; uniform float vignette; varying vec2 vUv; void main() { vec4 c = texture2D(baseTexture, vUv) + vec4(texture2D(bloomTexture, vUv).rgb, 0.0); float d = length((vUv - 0.5) * vec2(1.0, 0.85)) * 1.4142; c.rgb *= 1.0 - vignette * smoothstep(0.35, 1.0, d); gl_FragColor = c; }",
       }), "baseTexture");
       mix.needsSwap = true;
       main.addPass(mix);
@@ -580,6 +589,14 @@ export class ModelViewer {
     post.render();
   }
 
+  /** Occlusion reach scales with the model: a watch and an engine differ by a factor of ten in scene units. */
+  private tuneAo() {
+    if (!this.ao) return;
+    const R = this.modelR;
+    this.ao.updateGtaoMaterial({ radius: R * 0.035, thickness: R * 0.5, distanceExponent: 1, distanceFallOff: 0.5, scale: 1.6, samples: 16 });
+    this.ao.enabled = this.aoOn;
+  }
+
   /** Nothing glows: blank the glow buffer instead of rendering it. */
   private glowClear = false;
   private clearGlow() {
@@ -600,9 +617,10 @@ export class ModelViewer {
     if (p.frames < 90) return;
     const avg = p.ms / p.frames;
     p.frames = 0; p.ms = 0;
-    if (avg < 28 || p.demoted >= 2) return;
+    if (avg < 28 || p.demoted >= 3) return;
     p.demoted++;
-    if (this.bloomOn) this.bloomOn = false;
+    if (this.aoOn && this.ao) { this.aoOn = false; this.ao.enabled = false; }
+    else if (this.bloomOn) this.bloomOn = false;
     else { this.renderer.setPixelRatio(1); this.resize(); }
     this.dirty = true;
   }
@@ -610,6 +628,7 @@ export class ModelViewer {
   /** Build the model. GLB parts arrive asynchronously; the promise waits for them. */
   async load(model: Scene): Promise<void> {
     const T = this.T;
+    this.exitPhoto();
     this.clear();
     this.model = model;
     this.tree = tree(model);
@@ -676,9 +695,11 @@ export class ModelViewer {
     const k = `edge:${key}`;
     const hit = this.geoCache.get(k);
     if (hit) return hit;
-    const count = geo.attributes?.position?.count ?? 0;
+    const src = geo.userData?.edgeSrc ?? geo;
+    const count = src.attributes?.position?.count ?? 0;
     if (count > 60000) return null;
-    const e = new this.T.EdgesGeometry(geo, 28);
+    const e = new this.T.EdgesGeometry(src, 28);
+    if (src !== geo) { src.dispose(); delete geo.userData.edgeSrc; }
     this.geoCache.set(k, e);
     return e;
   }
@@ -831,6 +852,7 @@ export class ModelViewer {
         this.lookOf(n);
       }
     }
+    this.photoStale();
   }
 
   private visibleIds(): Set<string> | null {
@@ -861,6 +883,7 @@ export class ModelViewer {
       this.lookOf(n);
     }
     this.dirty = true;
+    this.photoStale();
   }
 
   /** In isolate mode a part's own meshes show only if it is inside an isolated subtree (ancestors are just carriers). */
@@ -885,6 +908,7 @@ export class ModelViewer {
       if (fade) opacity = Math.max(0, glow * 0.85);
       if (this.xray && !sel && !lit) opacity = Math.min(opacity, 0.14);
       else if (dimOthers && !this.xray) opacity = Math.min(opacity, 0.55);
+      if (this.photo && !fade) opacity = this.photoMaterial(m, opacity);
       const transparent = opacity < 0.999;
       if (m.transparent !== transparent) { m.transparent = transparent; m.needsUpdate = true; }
       m.opacity = opacity;
@@ -892,7 +916,8 @@ export class ModelViewer {
       const side = this.section ? T.DoubleSide : T.FrontSide;
       if (m.side !== side) { m.side = side; m.needsUpdate = true; }
       if ((m.clippingPlanes?.length ?? 0) !== planes.length) { m.clippingPlanes = planes; m.needsUpdate = true; }
-      if (m.emissive) {
+      if (m.emissive && this.photo && glow <= 0.01) m.emissive.setHex(0x000000);
+      else if (m.emissive) {
         // In Studio, glow (a spark, a signal) is pushed past the bloom threshold so it actually shines.
         if (glow > 0.01) m.emissive.set(m.userData.glowColor ?? GREEN).multiplyScalar((0.25 + glow * 1.1) * (this.look === "studio" ? 1.5 : 1));
         else if (sel) m.emissive.setHex(GREEN).multiplyScalar(0.42);
@@ -909,7 +934,7 @@ export class ModelViewer {
       mesh.castShadow = this.look === "studio" && solid && !fades;
     }
     for (const e of n.edges) {
-      e.visible = n.shown && !fades;
+      e.visible = n.shown && !fades && !this.photo;
       const mat = e.material;
       // Studio keeps outlines for what you are pointing at; the rest is just the surface.
       const quiet = this.look === "studio" && !this.xray;
@@ -924,6 +949,18 @@ export class ModelViewer {
     const dt = Math.min(0.1, (now - (this.last || now)) / 1000);
     this.last = now;
     let moved = false;
+    if (this.photo) {
+      // A photo holds still: no motion, no drift. Only the camera and the view settings change it.
+      if (Math.abs(this.explodeTarget - this.explodeAmt) > 1e-4) {
+        this.explodeAmt += (this.explodeTarget - this.explodeAmt) * Math.min(1, dt * 7);
+        if (Math.abs(this.explodeTarget - this.explodeAmt) < 1e-3) this.explodeAmt = this.explodeTarget;
+        this.applyPose();
+      }
+      if (this.tween) { this.tween = null; }
+      this.controls.update();
+      this.photoFrame(now);
+      return;
+    }
     if (this.range) {
       const k = Math.min(1, (now - this.range.start) / this.range.ms);
       this.t = this.range.from + (this.range.to - this.range.from) * k;
@@ -945,11 +982,25 @@ export class ModelViewer {
     }
     if (this.tween) {
       const k = Math.min(1, (now - this.tween.start) / this.tween.ms);
-      const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
-      this.camera.position.lerpVectors(this.tween.from[0], this.tween.to[0], e);
-      this.controls.target.lerpVectors(this.tween.from[1], this.tween.to[1], e);
-      if (k >= 1) this.tween = null;
+      // Ease in and out (smootherstep), and swing round the subject on an arc instead of cutting through it.
+      const e = k * k * k * (k * (k * 6 - 15) + 10);
+      const T = this.T;
+      const [p0, t0] = this.tween.from, [p1, t1] = this.tween.to;
+      const s0 = new T.Spherical().setFromVector3(p0.clone().sub(t0)), s1 = new T.Spherical().setFromVector3(p1.clone().sub(t1));
+      let dTheta = s1.theta - s0.theta;
+      if (dTheta > Math.PI) dTheta -= Math.PI * 2; else if (dTheta < -Math.PI) dTheta += Math.PI * 2;
+      const s = new T.Spherical(
+        Math.exp(Math.log(Math.max(s0.radius, 1e-6)) + (Math.log(Math.max(s1.radius, 1e-6)) - Math.log(Math.max(s0.radius, 1e-6))) * e),
+        s0.phi + (s1.phi - s0.phi) * e,
+        s0.theta + dTheta * e,
+      );
+      this.controls.target.lerpVectors(t0, t1, e);
+      this.camera.position.copy(this.controls.target).add(new T.Vector3().setFromSpherical(s));
+      if (k >= 1) { this.tween = null; this.camera.position.copy(p1); this.controls.target.copy(t1); }
       this.dirty = true;
+    } else if (this.drift && now - this.lastUser > 2500 && !document.hidden) {
+      // A slow turntable while the walkthrough plays, the way a product reel keeps the camera alive.
+      this.orbit(dt * 2.2, 0);
     }
     if (this.controls.update()) this.dirty = true;
     this.measure(dt * 1000, moved || !!this.tween);
@@ -1095,7 +1146,14 @@ export class ModelViewer {
       this.controls.target.copy(target);
       this.controls.update();
     } else {
-      this.tween = { from: [this.camera.position.clone(), this.controls.target.clone()], to: [pos, target], start: performance.now(), ms: 850 };
+      const from: [Any, Any] = [this.camera.position.clone(), this.controls.target.clone()];
+      const a = from[0].clone().sub(from[1]), b = pos.clone().sub(target);
+      const turn = a.lengthSq() > 1e-9 && b.lengthSq() > 1e-9 ? a.angleTo(b) : 0;
+      const zoom = Math.abs(Math.log(Math.max(b.length(), 1e-6) / Math.max(a.length(), 1e-6)));
+      const slide = from[1].distanceTo(target) / Math.max(this.modelR, 1e-3);
+      // Longer moves take longer, so every move reads at the same, unhurried pace.
+      const ms = Math.min(2200, 750 + turn * 420 + zoom * 380 + slide * 260);
+      this.tween = { from, to: [pos, target], start: performance.now(), ms };
     }
     const r = pos.distanceTo(target);
     this.camera.near = Math.max(0.01, r / 500);
@@ -1134,10 +1192,208 @@ export class ModelViewer {
     this.dirty = true;
   }
 
+
+  // ---- Photo mode --------------------------------------------------------------------
+  //
+  // The live view is rasterised: fast, but light only bounces once. Photo mode hands the
+  // same scene to a GPU path tracer (three-gpu-pathtracer), which follows light as it
+  // bounces between parts, through the ruby and glass, and off a glossy floor, with a real
+  // lens (focus blur). Each frame adds samples, so the image starts grainy and clears up
+  // over a few seconds while the view holds still. The library and its shader load only
+  // the first time photo mode opens.
+
+  isPhoto() { return !!this.photo; }
+
+  async setPhoto(on: boolean, focus: string[] | null = null): Promise<void> {
+    if (!on) { this.exitPhoto(); return; }
+    if (this.photo || this.disposed) return;
+    const T = this.T;
+    this.ev.onPhoto?.({ samples: 0, max: PHOTO_SAMPLES, compiling: true });
+    try {
+      if (!this.photoKit) {
+        const lib = await import("three-gpu-pathtracer");
+        if (this.disposed) return;
+        const pt = new lib.WebGLPathTracer(this.renderer);
+        pt.tiles.set(2, 2);
+        pt.renderDelay = 0;
+        pt.minSamples = 2;
+        pt.fadeDuration = 300;
+        pt.bounces = 8;
+        pt.transmissiveBounces = 8;
+        pt.filterGlossyFactor = 0.5;
+        // Multiple importance sampling roughly doubles the shader. On Windows (ANGLE/D3D11) that one change takes the
+        // first-ever compile from about 70 s, with a 35 s freeze of the window, to about 20 s in the background
+        // with a ~5 s pause. Our light is mostly the big soft environment, where MIS buys little.
+        pt.multipleImportanceSampling = false;
+        pt.dynamicLowRes = true;
+        pt.lowResScale = 0.3;
+        // While the light-path shader compiles (a few seconds the first time), keep showing the normal view.
+        pt.rasterizeSceneCallback = () => this.renderer.render(this.scene3, this.camera);
+        // The studio's softbox room as a cube map: the path tracer lights the model from its bright panels.
+        const envRT = new T.WebGLCubeRenderTarget(512, { type: T.HalfFloatType });
+        const room = this.softboxRoom();
+        new T.CubeCamera(0.05, 50, envRT).update(this.renderer, room);
+        room.traverse((o: Any) => { o.geometry?.dispose?.(); o.material?.dispose?.(); });
+        const bg = new lib.GradientEquirectTexture(128);
+        bg.topColor.set(0x010302); bg.bottomColor.set(0x0b1b13); bg.exponent = 1.6;
+        bg.update();
+        this.photoKit = { lib, pt, envRT, bg };
+      }
+      if (this.disposed || this.photo) return;
+      const { lib, pt, envRT, bg } = this.photoKit;
+      const box = new T.Box3().setFromObject(this.root);
+      const R = this.modelR;
+      const c = box.isEmpty() ? new T.Vector3() : box.getCenter(new T.Vector3());
+      const floorY = box.isEmpty() ? 0 : box.min.y - (box.max.y - box.min.y) * 0.04;
+      // A dark studio floor, glossy under the model (it shows a soft reflection) and fading to matte
+      // towards the edge, so there's no hard horizon line behind the model.
+      const fade = this.radialTexture(["#4d4d4d", "#9a9a9a", "#ffffff"]);
+      const floor = new T.Mesh(new T.PlaneGeometry(R * 14, R * 14), new T.MeshPhysicalMaterial({ color: 0x0b0f0d, roughness: 1, roughnessMap: fade, metalness: 0, specularIntensity: 0.25 }));
+      floor.rotation.x = -Math.PI / 2;
+      floor.position.set(c.x, floorY, c.z);
+      floor.userData.photo = true;
+      // All the light comes from the studio room's softboxes (the environment). A separate area light
+      // looked the same but, without multiple importance sampling, sprinkled the image with fireflies.
+      this.scene3.add(floor);
+      const saved = { env: this.scene3.environment, envInt: this.scene3.environmentIntensity, bg: this.scene3.background, exposure: this.renderer.toneMappingExposure };
+      this.scene3.environment = envRT.texture;
+      this.scene3.environmentIntensity = 2.2;
+      this.scene3.background = bg;
+      this.renderer.toneMappingExposure = 1.25;
+      // Lights the path tracer can't use well (hard directional sun, hemisphere) are swapped for the softbox and the room.
+      for (const l of Object.values(this.lights)) l.visible = false;
+      if (this.grid) this.grid.visible = false;
+      if (this.ground) this.ground.visible = false;
+      this.labelsEl.style.visibility = "hidden";
+      const cam = new lib.PhysicalCamera(this.camera.fov, this.camera.aspect, this.camera.near, this.camera.far);
+      cam.apertureBlades = 6;
+      this.photo = { cam, floor, saved, stale: 0, camDirty: true, lastReport: 0, max: PHOTO_SAMPLES };
+      this.photoFocus = focus && focus.length ? focus : null;
+      this.applyLook();
+      this.syncPhotoCamera();
+      pt.setScene(this.scene3, cam);
+      this.photo.stale = 0;
+      this.dirty = true;
+    } catch (e) {
+      this.exitPhoto();
+      this.ev.onError?.(`Photo mode isn't available here: ${(e as Error).message}`);
+      this.ev.onPhoto?.(null);
+    }
+  }
+
+  private photoFocus: string[] | null = null;
+
+  /**
+   * A path tracer renders "40% opaque" as a random sprinkle of hits and misses, which stays grainy
+   * for hundreds of samples. So in a photo, see-through housings become what they'd be on a real
+   * display model, clear glass, and gems become real refracting stones; everything else is solid.
+   * Returns the opacity to use. The originals come back when photo mode ends.
+   */
+  private photoMaterial(m: Any, opacity: number): number {
+    if (!("transmission" in m)) return opacity < 0.6 ? opacity : 1;
+    if (!m.userData.photoOrig) m.userData.photoOrig = { tr: m.transmission, ro: m.roughness, me: m.metalness, th: m.thickness, ior: m.ior };
+    const o = m.userData.photoOrig;
+    if (m.userData.gem) { m.transmission = 1; m.roughness = 0.02; m.metalness = 0; m.thickness = 0.5; m.ior = 1.76; }
+    else if (opacity < 0.6) { m.transmission = 1; m.roughness = 0.05; m.metalness = 0; m.thickness = 0; m.ior = 1.5; }
+    else { m.transmission = o.tr; m.roughness = o.ro; m.metalness = o.me; m.thickness = o.th; m.ior = o.ior; }
+    return 1;
+  }
+
+  private restorePhotoMaterials() {
+    for (const n of this.nodes.values()) for (const m of n.mats) {
+      const o = m.userData.photoOrig;
+      if (!o) continue;
+      m.transmission = o.tr; m.roughness = o.ro; m.metalness = o.me; m.thickness = o.th; m.ior = o.ior;
+      delete m.userData.photoOrig;
+    }
+  }
+
+  /** A small radial gradient (centre → edge), for the photo floor's fade. */
+  private radialTexture(stops: string[]): Any {
+    const c = document.createElement("canvas");
+    c.width = c.height = 128;
+    const g = c.getContext("2d")!;
+    const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    stops.forEach((s, i) => grad.addColorStop(i / (stops.length - 1), s));
+    g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
+    return new this.T.CanvasTexture(c);
+  }
+
+  /** Point the lens where the live camera is, focused on the selected part or the orbit centre. */
+  private syncPhotoCamera() {
+    const ph = this.photo;
+    if (!ph) return;
+    const T = this.T;
+    const cam = ph.cam;
+    cam.position.copy(this.camera.position);
+    cam.quaternion.copy(this.camera.quaternion);
+    cam.fov = this.camera.fov; cam.aspect = this.camera.aspect; cam.near = this.camera.near; cam.far = this.camera.far;
+    cam.updateProjectionMatrix();
+    const fb = this.photoFocus ? this.boxOf(this.photoFocus) : null;
+    const target = fb ? fb.getCenter(new T.Vector3()) : this.controls.target;
+    // Distance along the view axis, so the focal plane passes through the subject.
+    const dir = new T.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
+    const dist = Math.max(cam.near * 2, target.clone().sub(cam.position).dot(dir));
+    cam.focusDistance = dist;
+    // Aperture in world units (the library reads bokehSize in thousandths): a shallow, product-shot depth of field.
+    cam.bokehSize = dist * 0.016 * 1000;
+    cam.updateMatrixWorld();
+    ph.camDirty = false;
+  }
+
+  private photoStale() { if (this.photo) this.photo.stale = performance.now() + 140; }
+
+  private photoFrame(now: number) {
+    const ph = this.photo, kit = this.photoKit;
+    if (!ph || !kit) return;
+    const pt = kit.pt;
+    if (ph.stale && now >= ph.stale) {
+      ph.stale = 0;
+      this.scene3.updateMatrixWorld(true);
+      try { pt.setScene(this.scene3, ph.cam); } catch (e) { this.ev.onError?.(`Photo update failed: ${(e as Error).message}`); }
+    }
+    if (ph.camDirty) { this.syncPhotoCamera(); pt.updateCamera(); }
+    if (pt.samples < ph.max || pt.isCompiling) pt.renderSample();
+    if (now - ph.lastReport > 200) {
+      ph.lastReport = now;
+      this.ev.onPhoto?.({ samples: Math.floor(pt.samples), max: ph.max, compiling: !!pt.isCompiling });
+    }
+  }
+
+  /** The finished photo as a PNG data URL. */
+  photoImage(): string | null {
+    const ph = this.photo, kit = this.photoKit;
+    if (!ph || !kit) return null;
+    // Draw the accumulated image and read it back in the same task, before the browser clears the canvas.
+    kit.pt.renderSample();
+    return this.renderer.domElement.toDataURL("image/png");
+  }
+
+  private exitPhoto() {
+    const ph = this.photo;
+    if (!ph) return;
+    this.photo = null;
+    this.restorePhotoMaterials();
+    this.scene3.remove(ph.floor);
+    ph.floor.geometry.dispose(); ph.floor.material.roughnessMap?.dispose(); ph.floor.material.dispose();
+    this.scene3.environment = ph.saved.env;
+    this.scene3.environmentIntensity = ph.saved.envInt;
+    this.scene3.background = ph.saved.bg;
+    this.renderer.toneMappingExposure = ph.saved.exposure;
+    for (const l of Object.values(this.lights)) l.visible = true;
+    this.labelsEl.style.visibility = "";
+    this.photoKit?.pt.reset();
+    this.applyStage();
+    this.applyLook();
+    this.ev.onPhoto?.(null);
+    this.dirty = true;
+  }
+
   // ---- Settings from the UI -----------------------------------------------------------
 
   setExplode(a: number, instant = false) { this.explodeTarget = Math.max(0, Math.min(1, a)); if (instant) { this.explodeAmt = this.explodeTarget; this.applyPose(); } this.dirty = true; }
   setXray(on: boolean) { this.xray = on; this.applyLook(); }
+  setDrift(on: boolean) { this.drift = on; if (on) this.lastUser = performance.now() - 1500; }
   setSection(s: Section | null) {
     this.section = s;
     if (s) {
@@ -1183,6 +1439,7 @@ export class ModelViewer {
     if (this.glowComposer) this.glowClear = false;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    if (this.photo) this.photo.camDirty = true;
     this.dirty = true;
   }
 
@@ -1208,6 +1465,7 @@ export class ModelViewer {
   }
 
   dispose() {
+    this.exitPhoto();
     this.disposed = true;
     cancelAnimationFrame(this.raf);
     this.ro.disconnect();
@@ -1227,6 +1485,7 @@ export class ModelViewer {
     this.bloom?.dispose?.();
     this.black?.dispose?.();
     this.envs.studio.dispose(); this.envs.schematic.dispose();
+    if (this.photoKit) { this.photoKit.pt.dispose(); this.photoKit.envRT.dispose(); this.photoKit.bg.dispose(); this.photoKit = null; }
     this.controls.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss?.();
