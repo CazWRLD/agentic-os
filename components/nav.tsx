@@ -40,6 +40,7 @@ import {
   LifeBuoy,
   Radar,
   Coins,
+  SlidersHorizontal,
 } from "lucide-react";
 import { findSkills, findTasks, runSkillPrompt } from "@/lib/skill-finder";
 import { cn } from "@/lib/cn";
@@ -89,6 +90,7 @@ const groups: { name: string; items: NavItem[] }[] = [
     name: "Media",
     items: [
       { href: "/media", label: "Media Lab", icon: Clapperboard, keywords: "breakdown analyze image video picture photo upload" },
+      { href: "/steer", label: "Steer", icon: SlidersHorizontal, keywords: "write story fiction steer realtime knob vector tone tension scrub" },
       { href: "/library", label: "Library", icon: Images, keywords: "photos pictures search images" },
     ],
   },
