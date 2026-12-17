@@ -230,6 +230,42 @@ try {
     assert.ok(cat.lowCredits({ status: "working", credits: { balance: -0.17 } }));
   });
 
+  await test("summarizeAuth: a stored OpenRouter sign-in covers an empty .env key; env mirrors don't", () => {
+    const auth = {
+      providers: {
+        nous: { access_token: "n".repeat(40), refresh_token: "r".repeat(30), expires_at: "2026-12-17T01:28:17+00:00" },
+        "openai-codex": { tokens: { access_token: "t".repeat(40), refresh_token: "u".repeat(20) } },
+        gone: { last_auth_error: "refused" },
+      },
+      credential_pool: {
+        openrouter: [
+          { label: "OPENROUTER_API_KEY", auth_type: "api_key", source: "env:OPENROUTER_API_KEY", last_status: "ok" },
+          { label: "openrouter-oauth-2", auth_type: "api_key", source: "manual:openrouter_pkce", access_token: OR_KEY, last_status: null },
+        ],
+        anthropic: [{ label: "anthropic-oauth-1", auth_type: "oauth", source: "manual:hermes_pkce", access_token: "a".repeat(108), last_status: "ok" }],
+        gemini: [{ label: "GEMINI_API_KEY", auth_type: "api_key", source: "env:GEMINI_API_KEY", access_token: GEM_KEY, last_status: "ok" }],
+        xai: [{ label: "x", auth_type: "api_key", source: "manual", access_token: "xai-" + "q".repeat(60), last_status: "exhausted", last_error_code: 401 }],
+      },
+    };
+    const s = cat.summarizeAuth(auth);
+    assert.ok(s.openrouter.signedIn);
+    assert.equal(s.openrouter.entries.length, 1, "the env mirror is not a sign-in");
+    assert.equal(cat.signInLine(s.openrouter), `signed in through Hermes · ${ef.maskSecret(OR_KEY)}`);
+    assert.ok(s.anthropic.signedIn);
+    assert.equal(s.anthropic.entries[0].masked, null, "sign-in tokens get no prefix");
+    assert.equal(s.gemini, undefined, "env-sourced entries stay with the .env rows");
+    assert.ok(s.nous.signedIn && s.nous.entries[0].refreshable);
+    assert.equal(s.nous.entries[0].expiresAt, Math.floor(Date.parse("2026-12-17T01:28:17+00:00") / 1000));
+    assert.ok(s["openai-codex"].signedIn);
+    assert.equal(s.gone, undefined);
+    assert.equal(s.xai.signedIn, false, "a refused key is not a working sign-in");
+    assert.equal(cat.signInLine(s.xai), null);
+    assert.deepEqual(cat.summarizeAuth(null), {});
+    assert.deepEqual(cat.summarizeAuth({ credential_pool: { openrouter: "junk" } }), {});
+    const text = JSON.stringify(s);
+    for (const secret of [OR_KEY, GEM_KEY, "a".repeat(108), "n".repeat(40), "t".repeat(40)]) assert.ok(!text.includes(secret), "no secret in the summary");
+  });
+
   console.log(`\n${n} passed`);
 } finally {
   rmSync(dir, { recursive: true, force: true });

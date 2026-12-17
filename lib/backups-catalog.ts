@@ -3,6 +3,8 @@
  * how a test result reads. Pure (no I/O): tested by scripts/test_model_backups.mjs.
  */
 
+import { maskSecret } from "./env-file";
+
 export type BackupStatus =
   | "working"
   | "auth_invalid"
@@ -70,6 +72,109 @@ export function mergeStatus(cache: Record<string, ProbeRow>, fresh: ProbeRow[]):
     if (r.status === "not_configured" || r.status === "misconfigured" || prev.status === "not_configured") out[id] = r;
   }
   return out;
+}
+
+// --------------------------------------------------------------------------
+// Sign-ins Hermes keeps itself (<profile>/auth.json)
+// --------------------------------------------------------------------------
+
+/**
+ * One credential Hermes stores outside .env: a key in its credential pool (OpenRouter's browser
+ * sign-in lands there) or a provider login (Claude, Nous, ChatGPT). Never carries the secret itself.
+ */
+export type StoredCredential = {
+  kind: "key" | "sign-in";
+  label: string;
+  /** Where Hermes got it: "manual:openrouter_pkce", "login", ... (never an env mirror). */
+  source: string;
+  /** Prefix and length for a key; null for sign-in tokens. */
+  masked: string | null;
+  /** Hermes' own last verdict on it. */
+  state: "ok" | "failed" | "unknown";
+  /** Sign-ins: when the access token runs out (unix seconds) and whether Hermes can renew it. */
+  expiresAt?: number | null;
+  refreshable?: boolean;
+};
+
+export type SignInSummary = { signedIn: boolean; entries: StoredCredential[] };
+
+type PoolEntry = {
+  label?: unknown; auth_type?: unknown; source?: unknown; access_token?: unknown;
+  last_status?: unknown; last_error_code?: unknown;
+};
+type Login = {
+  tokens?: { access_token?: unknown; refresh_token?: unknown } | null; access_token?: unknown; refresh_token?: unknown;
+  expires_at?: unknown; last_auth_error?: unknown; label?: unknown;
+};
+
+const filled = (v: unknown) => typeof v === "string" && v.trim().length > 0;
+
+function seconds(v: unknown): number | null {
+  if (typeof v === "number" && Number.isFinite(v)) return v > 1e12 ? Math.floor(v / 1000) : Math.floor(v);
+  if (typeof v === "string" && v) {
+    const t = Date.parse(v);
+    return Number.isNaN(t) ? null : Math.floor(t / 1000);
+  }
+  return null;
+}
+
+/**
+ * What auth.json holds per provider (lowercase id), as names, masks and states only. A pool entry
+ * that merely mirrors a .env setting (source "env:NAME", no stored secret) is not a sign-in: the
+ * .env row already covers it, and an empty one must not read as "signed in".
+ */
+export function summarizeAuth(auth: unknown): Record<string, SignInSummary> {
+  const out: Record<string, SignInSummary> = {};
+  if (!auth || typeof auth !== "object") return out;
+  const a = auth as { credential_pool?: Record<string, unknown>; providers?: Record<string, unknown> };
+  const add = (provider: string, c: StoredCredential) => {
+    const k = provider.toLowerCase();
+    (out[k] ??= { signedIn: false, entries: [] }).entries.push(c);
+    if (c.state !== "failed") out[k].signedIn = true;
+  };
+  for (const [provider, list] of Object.entries(a.credential_pool ?? {})) {
+    if (!Array.isArray(list)) continue;
+    for (const raw of list as PoolEntry[]) {
+      if (!raw || typeof raw !== "object" || !filled(raw.access_token)) continue;
+      const source = typeof raw.source === "string" ? raw.source : "";
+      if (source.startsWith("env:")) continue;
+      const oauth = raw.auth_type === "oauth";
+      const failed = (raw.last_status != null && raw.last_status !== "ok") || raw.last_error_code != null;
+      add(provider, {
+        kind: oauth ? "sign-in" : "key",
+        label: typeof raw.label === "string" ? raw.label : provider,
+        source,
+        masked: oauth ? null : maskSecret(String(raw.access_token)),
+        state: failed ? "failed" : raw.last_status === "ok" ? "ok" : "unknown",
+      });
+    }
+  }
+  for (const [provider, raw] of Object.entries(a.providers ?? {})) {
+    if (!raw || typeof raw !== "object") continue;
+    const l = raw as Login;
+    const access = filled(l.access_token) || filled(l.tokens?.access_token);
+    const refresh = filled(l.refresh_token) || filled(l.tokens?.refresh_token);
+    if (!access && !refresh) continue;
+    add(provider, {
+      kind: "sign-in",
+      label: typeof l.label === "string" ? l.label : provider,
+      source: "login",
+      masked: null,
+      state: l.last_auth_error ? "failed" : "unknown",
+      expiresAt: seconds(l.expires_at),
+      refreshable: refresh,
+    });
+  }
+  return out;
+}
+
+/** "signed in through Hermes · sk-or-v1-… (73 characters)", or null when nothing usable is stored. */
+export function signInLine(s: SignInSummary | null | undefined): string | null {
+  if (!s?.signedIn) return null;
+  const best = s.entries.find((e) => e.state === "ok" && e.masked) ?? s.entries.find((e) => e.state !== "failed" && e.masked)
+    ?? s.entries.find((e) => e.state !== "failed");
+  if (!best) return null;
+  return best.masked ? `signed in through Hermes · ${best.masked}` : "signed in through Hermes";
 }
 
 // --------------------------------------------------------------------------

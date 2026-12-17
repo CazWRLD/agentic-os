@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/cn";
 import { checkKey } from "@/lib/env-file";
 import {
-  agoWords, lowCredits, nextStep, type ProbeRow, type ProviderInfo, STATUS_TEXT, statusLine, type Tone,
+  agoWords, lowCredits, nextStep, type ProbeRow, type ProviderInfo, type SignInSummary, signInLine, STATUS_TEXT, statusLine, type Tone,
 } from "@/lib/backups-catalog";
 
 /**
@@ -18,14 +18,14 @@ import {
  * Keys are never shown: only a prefix and a length.
  */
 
-type Row = { index: number; role: "primary" | "fallback"; provider: string; model: string; base_url: string | null; id: string; info: ProviderInfo; result: ProbeRow | null };
+type Row = { index: number; role: "primary" | "fallback"; provider: string; model: string; base_url: string | null; id: string; info: ProviderInfo; result: ProbeRow | null; signIn: SignInSummary | null };
 type TestJob = { id: string; live: boolean; only: number[] | null; started: number; ended?: number; state: "running" | "done" | "failed"; error?: string };
 type EnvBackup = { id: string; at: number; reason: string; keys: number; restores: string[]; removes: string[]; changed: string[] };
 type Overview = {
   chain: Row[];
   lastTest: { at: number; live: boolean; ok: boolean; error?: string } | null;
   test: TestJob | null;
-  keys: { name: string; set: boolean; masked: string | null; fromProcess: boolean }[];
+  keys: { name: string; set: boolean; masked: string | null; fromProcess: boolean; signIn: string | null }[];
   problems: { name: string; problem: string }[];
   guard: { state: "ok" | "lost" | "missing"; lost: string[]; since?: number; restoreId?: string; keys: number };
   backups: EnvBackup[];
@@ -208,6 +208,7 @@ function ChainItem({ row, now, running, onTest, onFix, onOpen }: {
           </div>
           <div className="ml-12 mt-0.5 text-muted-foreground">
             {row.info.name}
+            {row.signIn?.signedIn && <> · <span title="Hermes keeps this sign-in itself (auth.json), so nothing is needed in the settings file">signed in</span></>}
             {r && <> · checked {agoWords(now - r.checked_at)}{r.live ? "" : " (no request sent)"}</>}
             {credits !== null && <> · balance ${credits.toFixed(2)}</>}
           </div>
@@ -222,7 +223,7 @@ function ChainItem({ row, now, running, onTest, onFix, onOpen }: {
       )}
       <div className="dense ml-12 mt-1.5 flex flex-wrap gap-1.5">
         <SmallBtn onClick={onTest} disabled={running} icon={Play}>Test</SmallBtn>
-        {(st === "auth_invalid" || st === "not_configured" || !r) && row.info.methods.length > 0 && <SmallBtn onClick={onFix} icon={row.info.methods[0] === "paste" ? KeyRound : LogIn}>{row.info.methods[0] === "paste" ? "Replace key" : "Sign in"}</SmallBtn>}
+        {(st === "auth_invalid" || st === "not_configured" || (!r && !row.signIn?.signedIn)) && row.info.methods.length > 0 && <SmallBtn onClick={onFix} icon={row.info.methods[0] === "paste" ? KeyRound : LogIn}>{row.info.methods[0] === "paste" ? "Replace key" : "Sign in"}</SmallBtn>}
         {row.info.billingUrl && (low || st === "no_credits") && <SmallBtn onClick={() => onOpen(row.info.billingUrl!)} icon={CreditCard} strong>Add credits</SmallBtn>}
       </div>
     </li>
@@ -367,6 +368,7 @@ function Wizard({ steps, post, chain, onTest, onClose }: {
             <p className="text-xs text-muted-foreground">
               Used by: {step.rows.map((r) => (r.role === "primary" ? `main model (${r.model})` : `#${r.index} ${r.model}`)).join(", ")}
             </p>
+            {step.need === "connect" && <AlreadySignedIn rows={step.rows} />}
             {step.need === "credits"
               ? <CreditsStep step={step} post={post} onTest={() => onTest(step.rows.map((r) => r.index))} rows={live(step)} />
               : <ConnectStep step={step} post={post} onDone={() => { finished(step.key); void onTest(step.rows.map((r) => r.index)); }} rows={live(step)} />}
@@ -383,6 +385,23 @@ function Wizard({ steps, post, chain, onTest, onClose }: {
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+/** Says so when Hermes already holds a sign-in for this provider, so nobody signs in twice by accident. */
+function AlreadySignedIn({ rows }: { rows: Row[] }) {
+  const s = rows.find((r) => r.signIn?.signedIn)?.signIn;
+  const line = signInLine(s);
+  if (!line) return null;
+  const bad = rows.some((r) => r.result?.status === "auth_invalid" || r.result?.status === "not_configured");
+  return bad ? (
+    <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-200">
+      Hermes already has a stored sign-in here ({line.replace(/^signed in through Hermes · ?/, "") || "sign-in"}), but the last test refused it. Signing in again replaces it.
+    </p>
+  ) : (
+    <p className="flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs text-emerald-300">
+      <ShieldCheck className="h-3.5 w-3.5" /> Already {line}. You only need this step if its test fails.
+    </p>
   );
 }
 
@@ -605,7 +624,9 @@ function KeysCard({ data }: { data: Overview }) {
           {data.keys.map((k) => (
             <li key={k.name} className="flex justify-between gap-3">
               <span className="font-mono">{k.name}</span>
-              <span className={k.set ? "text-muted-foreground" : "text-amber-300"}>{k.set ? k.masked : k.fromProcess ? "set outside the file" : "empty (a sign-in may cover it)"}</span>
+              <span className={k.set || k.signIn ? "text-muted-foreground" : "text-amber-300"}>
+                {k.set ? k.masked : k.signIn ? `empty here, ${k.signIn}` : k.fromProcess ? "set outside the file" : "empty, and no sign-in covers it"}
+              </span>
             </li>
           ))}
         </ul>

@@ -4,10 +4,11 @@ import { hermes } from "@/lib/hermes";
 import { summaries } from "@/lib/chat-runs";
 import { currentJob, jobRunning, requestJob, trayAlive } from "@/lib/celeste-ops";
 import { checkKey, envProblems, envValue, maskSecret } from "@/lib/env-file";
+import { signInLine } from "@/lib/backups-catalog";
 import { acceptEnvNames, envGuard, listEnvBackups, readEnvText, restoreEnvBackup, writeEnvKey } from "@/lib/env-store";
 import {
   answerSignIn, cancelSignIn, currentTest, gatewayStartedAt, getSignIn, markChanged, openInBrowser, openRouterState,
-  readChain, readStatus, scrub, signInView, startOpenRouter, startSignIn, startTest,
+  readChain, readSignIns, readStatus, scrub, signInView, startOpenRouter, startSignIn, startTest,
 } from "@/lib/backups";
 
 export const dynamic = "force-dynamic";
@@ -35,9 +36,15 @@ async function overview() {
   const env = readEnvText();
   const keyVars: Record<string, string> = {};
   for (const r of chain) if (r.info.envVar) keyVars[r.info.envVar] = r.info.format ?? ""; // "": generic checks only
+  const signIns = readSignIns();
+  const signInOf = (provider: string) => signIns[provider.toLowerCase()] ?? null;
   const keys = Object.keys(keyVars).map((name) => {
     const v = envValue(env, name);
-    return { name, set: !!v, masked: v ? maskSecret(v) : null, fromProcess: !v && !!process.env[name] };
+    // An empty key is fine when Hermes holds a sign-in for every provider that reads it.
+    const readers = [...new Set(chain.filter((r) => r.info.envVar === name).map((r) => r.provider))];
+    const lines = readers.map((p) => signInLine(signInOf(p)));
+    const signIn = lines.length && lines.every(Boolean) ? lines[0] : null;
+    return { name, set: !!v, masked: v ? maskSecret(v) : null, fromProcess: !v && !!process.env[name], signIn };
   });
   const started = gatewayStartedAt();
   const guard = envGuard();
@@ -45,7 +52,7 @@ async function overview() {
   return {
     chain: chain.map((r) => ({
       index: r.index, role: r.role, provider: r.provider, model: r.model, base_url: r.base_url ?? null, id: r.id,
-      info: r.info, result: status.rows[r.id] ?? null,
+      info: r.info, result: status.rows[r.id] ?? null, signIn: signInOf(r.provider),
     })),
     lastTest: status.last_test ?? null,
     test: currentTest(),

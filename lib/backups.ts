@@ -22,7 +22,9 @@ import matter from "gray-matter";
 import { hermesHome, hermesRoot } from "./hermes-profile";
 import { checkKey, maskSecret } from "./env-file";
 import { writeEnvKey } from "./env-store";
-import { type ChainEntry, entryId, mergeStatus, type ProbeRow, providerInfo, type ProviderInfo } from "./backups-catalog";
+import {
+  type ChainEntry, entryId, mergeStatus, type ProbeRow, providerInfo, type ProviderInfo, type SignInSummary, summarizeAuth,
+} from "./backups-catalog";
 
 const AOS = process.env.AGENTIC_OS_HOME ?? join(homedir(), ".hermes", "agentic-os");
 const STATUS_FILE = join(AOS, "backups-status.json");
@@ -67,6 +69,15 @@ export function readChain(): ChainRow[] {
     : cfg.fallback_model && typeof cfg.fallback_model === "object" ? [cfg.fallback_model] : [];
   for (const e of fb) if (e && typeof e === "object" && (e as Record<string, unknown>).provider) push("fallback", e as Record<string, unknown>);
   return out;
+}
+
+/** Sign-ins and keys Hermes keeps in <profile>/auth.json, masked (see summarizeAuth). */
+export function readSignIns(): Record<string, SignInSummary> {
+  try {
+    return summarizeAuth(JSON.parse(readFileSync(join(hermesHome(), "auth.json"), "utf8")));
+  } catch {
+    return {};
+  }
 }
 
 // --------------------------------------------------------------------------
