@@ -5,7 +5,7 @@ import { Palette } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { THEMES, nextTheme, themeLabel } from "@/lib/themes";
 
-/** One button that steps through the looks (Phosphor, Amber, Mission, Light). Settings has the full picker. */
+/** One button that steps through the looks (Glass, Phosphor, Amber, Mission, Light). Settings has the full picker. */
 export function ThemeToggle({ className, compact = false }: { className?: string; compact?: boolean }) {
   const { theme, setTheme } = useTheme();
   const [mounted, setMounted] = useState(false);

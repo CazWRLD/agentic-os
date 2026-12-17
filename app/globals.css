@@ -633,3 +633,178 @@ main h1[data-kicker]::before {
 .phosphor .bg-amber-500, .amber .bg-amber-500 { background-color: hsl(var(--status-warn)); }
 .phosphor .bg-amber-400\/90, .amber .bg-amber-400\/90 { background-color: hsl(var(--status-warn) / 0.9); }
 .phosphor .bg-amber-400\/10, .amber .bg-amber-400\/10 { background-color: hsl(var(--status-warn) / 0.1); }
+
+/* =====================================================================================
+ * GLASS: clear, rounded glass over an oil painting, in the spirit of Apple's glass material.
+ * Visual only, same layout. Wallpaper: Thomas Cole, "The Consummation of Empire" (1836),
+ * public domain, public/wallpapers/consummation-of-empire.jpg.
+ * The material is: strong blur + saturation, a bright rim on the top-left edge that fades
+ * round the pane, a faint inner glow, and a soft wide shadow. Small controls are capsules.
+ * Tokens that no component uses with an alpha modifier carry their own alpha here.
+ * ===================================================================================== */
+.glass {
+  color-scheme: dark;
+  --bg-page:        250 10% 7%;
+  --bg-surface:     252 9% 11%;
+  --bg-elevated:    0 0% 100% / 0.10;
+  --bg-inset:       250 20% 3% / 0.28;
+
+  --fg-primary:     0 0% 100%;
+  --fg-secondary:   30 10% 86%;
+  --fg-dim:         30 8% 72%;
+
+  --accent-base:    22 95% 62%;
+  --accent-dim:     22 55% 18%;
+  --accent-glow:    40 95% 66%;
+
+  --status-ok:      146 62% 56%;
+  --status-ok-dim:  146 40% 14%;
+  --status-warn:    40 95% 62%;
+  --status-warn-dim: 40 55% 15%;
+  --status-err:     4 90% 70%;
+  --status-err-dim: 4 50% 16%;
+  --status-info:    205 90% 68%;
+  --status-info-dim: 205 50% 16%;
+
+  --border-default: 0 0% 100% / 0.14;
+  --border-subtle:  0 0% 100% / 0.08;
+  --border-strong:  250 6% 42%;
+
+  --primary-foreground: 20 60% 8%;
+  --destructive-foreground: 20 60% 8%;
+  --on-accent:      20 60% 8%;
+  --radius:         16px;
+  --glow-rgb:       255 150 90;
+
+  --glass-blur:     blur(32px) saturate(190%) brightness(1.06);
+  --glass-tint:     rgb(26 23 32 / 0.46);
+  --glass-solid:    rgb(34 30 40 / 0.86);
+  --glass-rim:
+    inset 0 1px 0 rgb(255 255 255 / 0.30),
+    inset 1px 0 0 rgb(255 255 255 / 0.10),
+    inset 0 -1px 0 rgb(255 255 255 / 0.07),
+    inset 0 18px 28px -26px rgb(255 255 255 / 0.45);
+
+  --font-body:    -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-inter);
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", var(--font-inter);
+  --font-code:    var(--font-mono);
+}
+
+/* The painting, fixed behind every page, with a soft dark scrim so text stays readable. */
+.glass body {
+  background: #16131a url("/wallpapers/consummation-of-empire.jpg") center / cover no-repeat fixed;
+}
+.glass body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(120% 90% at 70% 10%, rgb(10 8 14 / 0.16), rgb(10 8 14 / 0.5) 75%),
+    linear-gradient(rgb(10 8 14 / 0.24), rgb(10 8 14 / 0.4));
+}
+
+/* Panels are tinted glass. Only the big chrome, cards and floating layers blur, which keeps
+ * scrolling smooth. Matches start at a class boundary, so hover: variants stay hover-only. */
+:root.glass :is([class^="bg-[hsl(var(--bg-surface)"], [class*=" bg-[hsl(var(--bg-surface)"]) {
+  background-color: var(--glass-tint);
+}
+:root.glass :is([class^="bg-[hsl(var(--bg-page)"], [class*=" bg-[hsl(var(--bg-page)"]):not(.inset-0) {
+  background-color: rgb(16 14 20 / 0.40);
+}
+:root.glass :is(aside, [data-card], [class*="backdrop-blur"]):not(.inset-0),
+:root.glass :is([role="dialog"], [role="menu"], [role="listbox"]):not(.inset-0),
+:root.glass :is(.fixed, .absolute)[class*=" bg-[hsl(var(--bg-elevated)"] {
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+
+/* Sidebar and top bar: the clearest panes. */
+:root.glass aside[class*=" bg-[hsl(var(--bg-surface)"] {
+  background-color: rgb(22 19 28 / 0.34);
+  box-shadow: inset -1px 0 0 rgb(255 255 255 / 0.10), 16px 0 48px -32px rgb(0 0 0 / 0.7);
+}
+
+/* Cards: big soft corners, bright rim, wide quiet shadow. */
+:root.glass [data-card] {
+  background-color: var(--glass-tint);
+  border-color: rgb(255 255 255 / 0.12);
+  border-radius: 22px;
+  box-shadow: var(--glass-rim), 0 24px 56px -28px rgb(0 0 0 / 0.7);
+  transition: border-color 200ms ease, background-color 200ms ease;
+}
+:root.glass [data-card]:hover { border-color: rgb(255 255 255 / 0.24); background-color: rgb(34 30 40 / 0.48); }
+.glass [data-card-title] { letter-spacing: -0.015em; }
+
+/* Menus, dialogs, popovers and the quick-jump palette: denser glass, readable over content. */
+:root.glass :is([role="dialog"], [role="menu"], [role="listbox"])[class*=" bg-[hsl(var(--bg-"]:not(.inset-0),
+:root.glass :is(.fixed, .absolute)[class*=" bg-[hsl(var(--bg-elevated)"],
+:root.glass .fixed.inset-0 > .shadow-2xl {
+  background-color: var(--glass-solid);
+  border-color: rgb(255 255 255 / 0.16);
+  border-radius: 18px;
+  box-shadow: var(--glass-rim), 0 32px 72px -24px rgb(0 0 0 / 0.8);
+}
+
+/* Sidebar links: the active page is a lit pill. */
+.glass .nav-link { border-radius: 12px; }
+.glass .nav-link[aria-current="page"] {
+  background: rgb(255 255 255 / 0.18);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.28), inset 0 0 0 1px rgb(255 255 255 / 0.08), 0 6px 16px -10px rgb(0 0 0 / 0.6);
+}
+.glass .nav-link[aria-current="page"] > span.absolute:first-child { display: none; }
+.glass .nav-link[aria-current="page"] svg { color: hsl(var(--fg-primary)); }
+
+/* Capsules: chips, filters and segmented controls. A light press, like a real button. */
+.glass :is(button, a).rounded-full[class*="border"] {
+  background-color: rgb(255 255 255 / 0.10);
+  border-color: rgb(255 255 255 / 0.16);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22);
+}
+.glass :is(button, a).rounded-full[class*="border"]:hover { background-color: rgb(255 255 255 / 0.18); }
+.glass [role="tablist"] { border-radius: 999px; }
+.glass [role="tab"] { border-radius: 999px; }
+.glass [role="tab"][aria-selected="true"] {
+  background: rgb(255 255 255 / 0.20);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.28), 0 2px 8px -3px rgb(0 0 0 / 0.5);
+}
+
+/* Solid accent buttons: warm fill, dark text, a glassy top light. */
+:root.glass :is(button, a):is([class^="bg-[hsl(var(--accent-base))]"], [class*=" bg-[hsl(var(--accent-base))]"]):not(:disabled) {
+  color: hsl(var(--on-accent));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.45), 0 8px 22px -10px rgb(var(--glow-rgb) / 0.6);
+}
+
+.glass [class*="from-[hsl(var(--accent-base))]"]:is(button, a).text-white,
+.glass [class*="from-[hsl(var(--accent-base))]"]:is(button, a) .text-white { color: hsl(var(--on-accent)); }
+
+/* The page pane is a touch darker, so text set straight on the painting stays readable. */
+.glass main { background: rgb(10 8 14 / 0.26); }
+/* Tiles and composers that aren't cards blur too (nested ones don't, the card already did). */
+:root.glass main :is(.rounded-xl, .rounded-2xl, .rounded-3xl).border:not([data-card] *):not([data-card]) {
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
+  backdrop-filter: blur(22px) saturate(170%);
+  box-shadow: var(--glass-rim), 0 18px 40px -28px rgb(0 0 0 / 0.7);
+}
+/* Sticky page headers (Settings) are rounded glass bars, not hard boxes. */
+:root.glass main header.sticky { border-radius: 0 0 20px 20px; box-shadow: inset 0 -1px 0 rgb(255 255 255 / 0.12); }
+
+/* The talk / message pill (voice dock) floats as one clear capsule. */
+:root.glass .rounded-full[class*="backdrop-blur"] {
+  background-color: rgb(28 25 34 / 0.55);
+  border-color: rgb(255 255 255 / 0.18);
+  box-shadow: var(--glass-rim), 0 16px 40px -16px rgb(0 0 0 / 0.8);
+}
+
+.glass :is(input, textarea) { caret-color: hsl(var(--accent-base)); }
+.glass main h1, .glass .brand-name { text-shadow: 0 1px 12px rgb(0 0 0 / 0.35); }
+.glass ::selection { background: hsl(var(--accent-base) / 0.4); color: #fff; }
+.glass *::-webkit-scrollbar-thumb { background: rgb(255 255 255 / 0.2); border-radius: 999px; }
+.glass *::-webkit-scrollbar-thumb:hover { background: rgb(255 255 255 / 0.32); }
+.glass * { scrollbar-color: rgb(255 255 255 / 0.22) transparent; }
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass { --glass-tint: rgb(26 23 32 / 0.96); --glass-solid: rgb(34 30 40 / 0.98); --glass-blur: none; }
+  :root.glass aside[class*=" bg-[hsl(var(--bg-surface)"], :root.glass [data-card]:hover { background-color: rgb(26 23 32 / 0.96); }
+}

@@ -12,7 +12,7 @@
  */
 
 export const SYNCED_KEYS = [
-  "aos.theme", // look: phosphor / amber / mission / light
+  "aos.theme", // look: glass / phosphor / amber / mission / light
   "agentic-os-theme-v2", // the old light / dark choice (read once, to keep Light users on Light)
   "aos.brain.prefs", // Brain view: spread, link length, effects, colour
   "aos.autocorrect", // autocorrect mode and your words
