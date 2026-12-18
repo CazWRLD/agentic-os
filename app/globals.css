@@ -711,7 +711,7 @@ main h1[data-kicker]::before {
 
 /* Panels are tinted glass. Only the big chrome, cards and floating layers blur, which keeps
  * scrolling smooth. Matches start at a class boundary, so hover: variants stay hover-only. */
-:root.glass :is([class^="bg-[hsl(var(--bg-surface)"], [class*=" bg-[hsl(var(--bg-surface)"]) {
+:root.glass :is([class^="bg-[hsl(var(--bg-surface)"], [class*=" bg-[hsl(var(--bg-surface)"], [class^="bg-[hsl(var(--bg-surface,"], [class*=" bg-[hsl(var(--bg-surface,"]) {
   background-color: var(--glass-tint);
 }
 :root.glass :is([class^="bg-[hsl(var(--bg-page)"], [class*=" bg-[hsl(var(--bg-page)"]):not(.inset-0) {
@@ -787,13 +787,13 @@ main h1[data-kicker]::before {
 
 /* Buttons are capsules: outline ones are clear glass, filled ones Apple blue with a lit rim.
  * Big multi-line tiles (rounded-xl and up, or left-aligned) keep their own corners. */
-.glass :is(button, a)[class*="rounded"].border:not(.nav-link, .text-left, .rounded-xl, .rounded-2xl, .rounded-3xl) { border-radius: 999px; }
-.glass :is(button, a)[class*="rounded"].border:not(.nav-link, .text-left, .rounded-xl, .rounded-2xl, .rounded-3xl, [class*=" bg-[hsl(var(--accent-"], [class^="bg-[hsl(var(--accent-"]) {
+.glass :is(button, a)[class*="rounded"].border:not(.nav-link, .text-left, .rounded-xl, .rounded-2xl, .rounded-3xl, :has(p, img, h2, h3, div)) { border-radius: 999px; }
+.glass :is(button, a)[class*="rounded"].border:not(.nav-link, .text-left, .rounded-xl, .rounded-2xl, .rounded-3xl, :has(p, img, h2, h3, div), [class*=" bg-[hsl(var(--accent-"], [class^="bg-[hsl(var(--accent-"]) {
   background-color: var(--lg-fill);
   border-color: transparent;
   box-shadow: var(--glass-rim);
 }
-.glass :is(button, a)[class*="rounded"].border:not(.nav-link, .text-left, .rounded-xl, .rounded-2xl, .rounded-3xl, [class*=" bg-[hsl(var(--accent-"], [class^="bg-[hsl(var(--accent-"]):hover { background-color: var(--lg-fill-2); }
+.glass :is(button, a)[class*="rounded"].border:not(.nav-link, .text-left, .rounded-xl, .rounded-2xl, .rounded-3xl, :has(p, img, h2, h3, div), [class*=" bg-[hsl(var(--accent-"], [class^="bg-[hsl(var(--accent-"]):hover { background-color: var(--lg-fill-2); }
 .glass [role="tablist"] { border-radius: 999px; background-color: rgb(255 255 255 / 0.05); }
 .glass [role="tab"] { border-radius: 999px; }
 .glass [role="tab"][aria-selected="true"] { background: var(--lg-fill-2); box-shadow: var(--glass-rim); }
@@ -841,3 +841,57 @@ main h1[data-kicker]::before {
   .glass { --glass-tint: rgb(26 23 32 / 0.96); --glass-solid: rgb(34 30 40 / 0.98); --glass-blur: none; }
   :root.glass :is(aside, aside.md\:sticky, [data-card], [data-card]:hover, [class*="backdrop-blur"]) { background-color: rgb(26 23 32 / 0.96); }
 }
+
+/* --- Finishing touches (Dj, 2026-12-17: "the finishing touches ... to make the final product look good"). --- */
+
+/* System notices (Hermes offline, reload, warnings) float as a slim glass capsule under the top
+ * bar instead of a full-width tinted band. */
+:root.glass main [role="alert"][class*="border-b"], :root.glass main [role="status"][class*="border-b"][class*="/10"] {
+  margin: 10px 16px 0;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 14px;
+  box-shadow: var(--glass-rim), var(--glass-drop);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+:root.glass main [role="alert"][class*="border-b"] { background-color: rgb(120 28 32 / 0.34); color: #ffd9d6; }
+:root.glass main [role="status"][class*="border-b"][class*="amber"] { background-color: rgb(120 80 10 / 0.32); color: #ffe7bf; }
+:root.glass main [role="status"][class*="border-b"][class*="accent-base"] { background-color: rgb(10 70 140 / 0.30); }
+:root.glass main :is([role="alert"], [role="status"])[class*="border-b"] button { border-radius: 999px; }
+
+/* Pages drawn in their own fixed dark (Teardowns) sit on the glass like every other page. */
+:root.glass main [class*="bg-[#05070a]"]:not(.fixed) { background-color: transparent; }
+:root.glass main a[class*="bg-[#0b0f14]"] {
+  background-color: var(--lg-fill);
+  border-color: transparent;
+  border-radius: 20px;
+  box-shadow: var(--glass-rim), var(--glass-drop);
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
+  backdrop-filter: blur(22px) saturate(170%);
+}
+:root.glass main a[class*="bg-[#0b0f14]"]:hover { background-color: var(--lg-fill-2); }
+
+/* Small labels and counts read in the system face, as on a Mac. Real code keeps the mono face. */
+.glass main :is(.font-mono, .kicker):is(.uppercase, [class*="text-[9px]"], [class*="text-[10px]"], [class*="text-[11px]"]):not(code, pre, pre *, kbd) {
+  font-family: var(--font-body);
+  letter-spacing: 0.04em;
+}
+.glass main .uppercase[class*="tracking-[0.2"], .glass main .uppercase[class*="tracking-[0.3"] { letter-spacing: 0.08em; }
+
+/* Search fields wrapped in a bordered label: the label is the field, with one rounded blue ring. */
+.glass :is(label, div)[class*="border"]:has(> input:focus-visible, > textarea:focus-visible) {
+  border-color: hsl(var(--accent-base) / 0.7);
+  box-shadow: 0 0 0 3px hsl(var(--accent-base) / 0.25);
+}
+.glass :is(label, div)[class*="border"] > :is(input, textarea):focus-visible { outline: none; }
+.glass main label[class*="border"]:has(> input) { border-radius: 12px; background-color: rgb(255 255 255 / 0.06); }
+.glass main input[class*="border"]:not([type="checkbox"], [type="radio"], [type="range"]),
+.glass main :is(textarea, select)[class*="border"] { border-radius: 12px; }
+
+/* Selects and checkboxes in the system blue. */
+.glass select { background-color: rgb(255 255 255 / 0.08); border-radius: 8px; }
+.glass select option { background: #24202a; color: #fff; }
+
+/* The phone-width top bar's "Console" title in the system face, like the rest of the chrome. */
+.glass a.font-mono.uppercase[class*="tracking-[0.16em]"] { font-family: var(--font-display); font-weight: 600; letter-spacing: 0.02em; text-transform: none; font-size: 15px; }
