@@ -289,6 +289,33 @@ try {
     assert.ok(r.warnings.some((w) => w.includes("bad")));
   });
 
+  await test("realistic shapes: lathe, extrude and sweep parse, take aliases, clamp and drop bad input with a note", () => {
+    const r = S.parseScene({ title: "Real shapes", parts: [
+      { id: "l", name: "Nozzle", geometry: { type: "revolve", profile: [[0, 0], [2, 0], ["1.5", 3], [1.5, 3], [-0.4, 4]], segments: 500 } },
+      { id: "e", name: "Bracket", geometry: { type: "plate", shape: [[0, 0], [4, 0], [4, 1], [1, 1], [1, 3], [0, 3]], thickness: 0.5, holes: [[[0.3, 0.3], [0.7, 0.3], [0.7, 0.7]], [[9, 9]]], bevel: 9 } },
+      { id: "s", name: "Hose", geometry: { type: "hose", points: [[0, 0, 0], [1, 2, 0], "x", [3, 2, 1]], radius: 0.2, radiusEnd: 0.1, closed: true } },
+      { id: "bad1", name: "Lathe without profile", geometry: { type: "lathe", profile: [[1, 1]] } },
+      { id: "bad2", name: "Two-point plate", geometry: { type: "extrude", shape: [[0, 0], [1, 1]], depth: 1 } },
+      { id: "bad3", name: "One-point wire", geometry: { type: "wire", points: [[0, 0, 0]], radius: 0.1 } },
+    ] });
+    const by = Object.fromEntries(r.scene.parts.map((p) => [p.id, p.geometry]));
+    assert.deepEqual(by.l, { type: "lathe", profile: [[0, 0], [2, 0], [1.5, 3], [0.4, 4]], segments: 128 }, "repeats dropped, radius made positive, segments capped");
+    assert.equal(by.e.type, "extrude");
+    assert.equal(by.e.depth, 0.5);
+    assert.equal(by.e.holes.length, 1, "a hole needs three points");
+    assert.ok(by.e.bevel <= 0.5 * 0.45, "bevel clamped to the plate");
+    assert.deepEqual(by.s, { type: "sweep", points: [[0, 0, 0], [1, 2, 0], [3, 2, 1]], radius: 0.2, radiusEnd: 0.1, closed: true });
+    for (const b of ["bad1", "bad2", "bad3"]) { assert.equal(by[b], undefined, b); assert.ok(r.warnings.some((w) => w.includes(b)), b); }
+  });
+
+  await test("the piston drill-down is turned and cut from real profiles, not stacked cylinders", () => {
+    const p = E.builtin("engine-piston");
+    const g = (id) => p.parts.find((x) => x.id === id)?.geometry?.type;
+    for (const id of ["crown", "ring-lands", "skirt"]) assert.equal(g(id), "lathe", id);
+    assert.equal(g("pin-bosses"), "extrude");
+    assert.equal(g("rod-shank"), "extrude");
+  });
+
   await test("the built-ins carry real hardware: head and rod bolts, plug hex and thread, spoked wheels, GPU screws", () => {
     const eng = E.builtin("engine-4stroke"), watch = E.builtin("watch-train"), gpu = E.builtin("gpu-card");
     const g = (s, id) => s.parts.find((p) => p.id === id)?.geometry;
@@ -325,7 +352,7 @@ try {
     const g = GD.modelGuide();
     for (const id of ids) assert.ok(g.includes(id), id);
     assert.ok(g.includes("darkhorse.model/1") && g.includes("model3d"));
-    assert.ok(g.length < 4500, `guide is ${g.length} chars`);
+    assert.ok(g.length < 5200, `guide is ${g.length} chars`);
     const d = S.describeScene(E.builtin("engine-4stroke"), "piston");
     assert.ok(d.includes("Piston") && d.includes("selected"));
   });

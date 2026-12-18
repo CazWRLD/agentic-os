@@ -162,9 +162,12 @@ export function buildShape(k: ShapeKit, g: Geometry): Built | null {
       };
       return { geo: k.toCreasedNormals(make(true), CREASE), edge: make(false) };
     }
-    case "sphere": return { geo: new T.SphereGeometry(g.radius, 32, 18) };
-    case "torus": return { geo: new T.TorusGeometry(g.radius, g.tube, 14, 72, ((g.arc ?? 360) * Math.PI) / 180) };
-    case "capsule": return { geo: new T.CapsuleGeometry(g.radius, g.length, 6, 16) };
+    case "sphere": return { geo: new T.SphereGeometry(g.radius, 64, 40) };
+    case "torus": return { geo: new T.TorusGeometry(g.radius, g.tube, 28, 120, ((g.arc ?? 360) * Math.PI) / 180) };
+    case "capsule": return { geo: new T.CapsuleGeometry(g.radius, g.length, 12, 40) };
+    case "lathe": return lathe(k, g);
+    case "extrude": return extrude(k, g);
+    case "sweep": return sweep(k, g);
     case "helix": {
       const h = g.pitch * g.turns;
       const curve = new T.Curve();
@@ -182,6 +185,86 @@ export function buildShape(k: ShapeKit, g: Geometry): Built | null {
     case "glb": return null;
   }
   return null;
+}
+
+/**
+ * A turned part. The profile runs from the axis out and back (or any open run of [r, y]). Corners get a
+ * small turned radius unless `round` says otherwise, and normals are creased so shoulders stay crisp
+ * while the curved faces shade smooth.
+ */
+function lathe(k: ShapeKit, g: Extract<Geometry, { type: "lathe" }>): Built {
+  const T = k.T;
+  const prof = g.profile;
+  const ys = prof.map((p) => p[1]), rs = prof.map((p) => p[0]);
+  const span = Math.max(Math.max(...ys) - Math.min(...ys), Math.max(...rs), 1e-3);
+  const round = g.round ?? span * 0.012;
+  const pts = round > 1e-6 && prof.length > 2 ? fillet(prof, round, 4) : prof;
+  const seg = g.segments ?? 72, arc = ((g.arc ?? 360) * Math.PI) / 180;
+  const v = (p: [number, number][]) => p.map(([x, y]) => new T.Vector2(Math.max(0, x), y));
+  const geo = new T.LatheGeometry(v(pts), seg, 0, arc);
+  return { geo: capUvs(k.toCreasedNormals(geo, CREASE), Math.max(...rs, 1e-3)), edge: new T.LatheGeometry(v(prof), Math.min(seg, 48), 0, arc) };
+}
+
+/** A plate cut to an outline, with holes, rounded corners and bevelled faces, `depth` thick along z (centred). */
+function extrude(k: ShapeKit, g: Extract<Geometry, { type: "extrude" }>): Built {
+  const T = k.T;
+  const xs = g.shape.map((p) => p[0]), ys = g.shape.map((p) => p[1]);
+  const size = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys), 1e-3);
+  const closed = (p: [number, number][]) => { const a = p[0], b = p[p.length - 1]; return Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-9 ? p : [...p, a]; };
+  const rounded = (p: [number, number][], r: number) => {
+    if (r <= 1e-6) return p;
+    // Round every corner, the start included: rotate so the start sits mid-edge first.
+    const c = closed(p), m: [number, number] = [(c[0][0] + c[1][0]) / 2, (c[0][1] + c[1][1]) / 2];
+    return fillet([m, ...c.slice(1), m], r, 4);
+  };
+  const v = (p: [number, number][]) => p.map(([x, y]) => new T.Vector2(x, y));
+  const r = g.round ?? size * 0.015;
+  const make = (bevel: boolean) => {
+    const s = new T.Shape(v(rounded(g.shape, r)));
+    for (const h of g.holes ?? []) s.holes.push(new T.Path(v(rounded(h, Math.min(r, size * 0.01)))));
+    const bt = bevel ? (g.bevel ?? Math.min(g.depth * 0.12, size * 0.02)) : 0;
+    const depth = Math.max(g.depth - 2 * bt, g.depth * 0.1);
+    const geo = new T.ExtrudeGeometry(s, bt > 1e-6
+      ? { depth, bevelEnabled: true, bevelThickness: bt, bevelSize: bt * 0.9, bevelOffset: -bt * 0.9, bevelSegments: 3, curveSegments: 16 }
+      : { depth: g.depth, bevelEnabled: false, curveSegments: 16 });
+    geo.translate(0, 0, -(bt > 1e-6 ? depth : g.depth) / 2);
+    return geo;
+  };
+  return { geo: k.toCreasedNormals(make(true), CREASE), edge: make(false) };
+}
+
+/** A smooth tube through the points (a centripetal Catmull-Rom curve), tapered if asked, with rounded ends. */
+function sweep(k: ShapeKit, g: Extract<Geometry, { type: "sweep" }>): Built {
+  const T = k.T;
+  const pts = g.points.map(([x, y, z]) => new T.Vector3(x, y, z));
+  const curve = new T.CatmullRomCurve3(pts, !!g.closed, "centripetal", 0.5);
+  const len = curve.getLength();
+  const r0 = g.radius, r1 = g.radiusEnd ?? g.radius;
+  const tubular = Math.max(24, Math.min(1200, Math.ceil((len / Math.max(Math.min(r0, r1), 1e-3)) * 1.5), pts.length * 24));
+  const radial = 20;
+  const geo = new T.TubeGeometry(curve, tubular, Math.max(r0, r1), radial, !!g.closed);
+  if (Math.abs(r0 - r1) > 1e-9) {
+    // Taper: pull each ring towards its centre point on the curve.
+    const pos = geo.attributes.position, c = new T.Vector3(), p = new T.Vector3();
+    const R = Math.max(r0, r1);
+    for (let i = 0; i <= tubular; i++) {
+      const u = i / tubular, rr = r0 + (r1 - r0) * u;
+      curve.getPointAt(Math.min(1, u), c);
+      for (let j = 0; j <= radial; j++) {
+        const idx = i * (radial + 1) + j;
+        p.fromBufferAttribute(pos, idx).sub(c).multiplyScalar(rr / R).add(c);
+        pos.setXYZ(idx, p.x, p.y, p.z);
+      }
+    }
+    pos.needsUpdate = true;
+    geo.computeVertexNormals();
+  }
+  if (g.closed) return { geo };
+  const flat = (x: Any) => (x.index ? x.toNonIndexed() : x);
+  const cap = (at: Any, r: number) => { const s = new T.SphereGeometry(r, radial, 12); s.translate(at.x, at.y, at.z); return flat(s); };
+  for (const a of ["normal", "uv"]) if (!geo.attributes[a]) return { geo };
+  const merged = k.mergeGeometries([flat(geo), cap(curve.getPointAt(0), r0), cap(curve.getPointAt(1), r1)], false);
+  return { geo: merged ?? geo };
 }
 
 function hexShape(T: Any, rc: number): Any {

@@ -19,12 +19,15 @@ export function modelGuide(): string {
     '"repeat"?:{"count","offset"},"function","material","connects":[ids],"specs":{…},"anim"?:[…],"detail"? (id of a deeper model)}. ' +
     "Children sit relative to their parent; a part with no geometry is a group. y is up. " +
     'Geometry types: box{size:[x,y,z]}, cylinder{radius,height} (along y), tube{outer,inner,height}, sphere{radius}, cone, torus{radius,tube} (in the x-y plane), ' +
-    "capsule, gear{teeth,radius,thickness,spokes?} (in the x-y plane), bolt{radius,length,head?} (hex head up from y=0, threads down), hex{radius,height,bore?}, helix{radius,pitch,turns,wire}, spiral{inner,outer,turns,wire}, glb{src}. Edges are rounded automatically; add bolts, nuts and spokes where the real thing has them. " +
+    "capsule, gear{teeth,radius,thickness,spokes?} (x-y plane), bolt{radius,length,head?}, hex{radius,height,bore?}, helix{radius,pitch,turns,wire}, spiral{inner,outer,turns,wire}, glb{src}, " +
+    "and the three that make it look real: lathe{profile:[[r,y],…]} (any turned or round part spun about y: pistons, nozzles, bottles, bones, domes), " +
+    "extrude{shape:[[x,y],…],depth,holes?:[[[x,y],…]]} (any flat outline with holes, along z: brackets, rods, housings, boards, blades, leaves), " +
+    "sweep{points:[[x,y,z],…],radius,radiusEnd?} (a smooth tube through points: hoses, cables, wires, vessels, nerves). Prefer these to boxes and cylinders whenever the real part is curved or cut out. " +
     "Motion over one cycle t=0..1: rotate{axis,turns}, tick{axis,turns,steps}, oscillate{axis,amplitude°,count}, slide{axis,amplitude,count}, " +
     "piston{axis,r,l,turns} and rod{axis,pivot,r,l,turns} (exact slider-crank), lift{axis,lift,windows:[[a,b]]}, glow{windows,color,fade}. " +
     'A step: {"title","say" (one or two spoken sentences: you narrate it),"focus":[ids],"highlight":[ids],"isolate"?,"hide"?,"explode"? 0..1,' +
     '"section"?:{"axis":"x|y|z","offset"},"xray"?,"time"?: t or [from,to],"loop"?,"stat"?:{"value","unit","label"}}. ' +
-    "Go for real detail: name every meaningful part with its function, material and connections, 15 to 80 parts, 5 to 9 steps that teach in order. " +
+    "Go for real detail: true proportions, real outlines, fasteners, fillets and hoses where the real thing has them, every meaningful part named with its function, material and connections, 30 to 120 parts, 5 to 9 steps that teach in order. " +
     "Give parts that deserve a closer look a detail id, and when asked build that deeper model with parentModel set. " +
     "Keep the JSON valid (no comments). Big models can be saved instead as ~/.hermes/agentic-os/models/<id>.json, then opened with {\"open\":\"<id>\"}."
   );

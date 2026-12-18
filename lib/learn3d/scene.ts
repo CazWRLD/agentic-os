@@ -41,6 +41,22 @@ export type Geometry =
   | { type: "helix"; radius: number; pitch: number; turns: number; wire: number }
   /** A flat spiral in the x-y plane: hairsprings, mainsprings. */
   | { type: "spiral"; inner: number; outer: number; turns: number; wire: number }
+  /**
+   * A turned part: the profile [[r, y], ...] (r >= 0, the distance from the axis) spun about y.
+   * Pistons, valves, nozzles, bottles, bones, shafts with shoulders. `round` softens the profile's corners.
+   */
+  | { type: "lathe"; profile: [number, number][]; segments?: number; round?: number; arc?: number }
+  /**
+   * A cut-out plate: the outline [[x, y], ...] in the x-y plane, pushed `depth` along z (centred), with
+   * optional `holes` and rounded `round` corners and a `bevel` on the faces. Brackets, connecting rods,
+   * housings, circuit boards, wings, leaves, logos.
+   */
+  | { type: "extrude"; shape: [number, number][]; depth: number; holes?: [number, number][][]; round?: number; bevel?: number }
+  /**
+   * A smooth tube along a curve through `points` (parent space): hoses, cables, wires, blood vessels,
+   * nerves, exhaust and fuel lines. `radiusEnd` tapers it; `closed` makes a loop.
+   */
+  | { type: "sweep"; points: Vec3[]; radius: number; radiusEnd?: number; closed?: boolean }
   | { type: "glb"; src: string; node?: string };
 
 /**
@@ -206,6 +222,21 @@ export function safeSrc(raw: unknown): string | undefined {
   return undefined;
 }
 
+/** A list of [a, b] number pairs (profiles and outlines), at most `max` long; consecutive repeats dropped. */
+const pts2 = (v: unknown, max: number): [number, number][] | undefined => {
+  if (!Array.isArray(v)) return undefined;
+  const out: [number, number][] = [];
+  for (const p of v.slice(0, max)) {
+    if (!Array.isArray(p) || p.length < 2) continue;
+    const a = num(p[0]), b = num(p[1]);
+    if (a === undefined || b === undefined) continue;
+    const last = out[out.length - 1];
+    if (last && Math.abs(last[0] - a) < 1e-9 && Math.abs(last[1] - b) < 1e-9) continue;
+    out.push([a, b]);
+  }
+  return out.length ? out : undefined;
+};
+
 function geometry(g: unknown, w: string[], where: string): Geometry | undefined {
   if (!isObj(g)) return undefined;
   const t = String(g.type ?? "").toLowerCase();
@@ -276,6 +307,26 @@ function geometry(g: unknown, w: string[], where: string): Geometry | undefined 
       const inner = num(g.inner, 0, 1e4), outer = pos(g.outer), turns = num(g.turns, 0.25, 200), wire = pos(g.wire, 0.05);
       if (inner === undefined || !outer || !turns || inner >= outer) break;
       return { type: "spiral", inner, outer, turns, wire: wire! };
+    }
+    case "lathe": case "revolve": case "turned": {
+      const prof = pts2(g.profile ?? g.points, 200)?.map(([r, y]) => [Math.abs(r), y] as [number, number]);
+      if (!prof || prof.length < 2) { w.push(`${where}: a lathe needs a profile of at least two [r, y] points`); return undefined; }
+      const segments = num(g.segments, 6, 128), round = num(g.round, 0, 1e3), arc = num(g.arc, 1, 360);
+      return { type: "lathe", profile: prof, ...(segments ? { segments: Math.round(segments) } : {}), ...(round ? { round } : {}), ...(arc && arc < 360 ? { arc } : {}) };
+    }
+    case "extrude": case "plate": case "profile": case "outline": {
+      const shape = pts2(g.shape ?? g.points ?? g.outline, 400), depth = pos(g.depth ?? g.thickness ?? g.height);
+      if (!shape || shape.length < 3 || !depth) { w.push(`${where}: an extrude needs a shape of at least three [x, y] points and a depth`); return undefined; }
+      const holes = (Array.isArray(g.holes) ? g.holes : []).slice(0, 48).map((h) => pts2(h, 200)).filter((h): h is [number, number][] => !!h && h.length >= 3);
+      const round = num(g.round, 0, 1e3), bevel = num(g.bevel, 0, depth * 0.45);
+      return { type: "extrude", shape, depth, ...(holes.length ? { holes } : {}), ...(round ? { round } : {}), ...(bevel !== undefined ? { bevel } : {}) };
+    }
+    case "sweep": case "hose": case "cable": case "wire": case "path": case "vessel": {
+      const points = (Array.isArray(g.points) ? g.points : []).slice(0, 200).map(vec).filter((v): v is Vec3 => !!v);
+      const radius = pos(g.radius ?? g.wire ?? g.thickness);
+      if (points.length < 2 || !radius) { w.push(`${where}: a sweep needs two or more [x, y, z] points and a radius`); return undefined; }
+      const radiusEnd = num(g.radiusEnd, 1e-4, 1e4);
+      return { type: "sweep", points, radius, ...(radiusEnd !== undefined ? { radiusEnd } : {}), ...(g.closed === true && points.length >= 3 ? { closed: true } : {}) };
     }
     case "glb": case "gltf": case "file": {
       const src = safeSrc(g.src ?? g.url ?? g.file);
