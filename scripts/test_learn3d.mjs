@@ -316,6 +316,19 @@ try {
     assert.equal(g("rod-shank"), "extrude");
   });
 
+  await test("the engine is rebuilt from real shapes: tulip valves, ribbed plug, hollow curved ports, I-beam rod, pear-shaped webs", () => {
+    const e = E.builtin("engine-4stroke");
+    const g = (id) => e.parts.find((x) => x.id === id)?.geometry;
+    assert.equal(g("spark-plug").type, "lathe");
+    for (const id of ["intake-valve-head", "exhaust-valve-head"]) assert.equal(g(id)?.type, "lathe", id);
+    for (const id of ["intake-port", "exhaust-port"]) { assert.equal(g(id).type, "sweep", id); assert.ok(g(id).inner > 0 && g(id).inner < g(id).radius, id + " is hollow"); }
+    assert.equal(g("rod-beam").type, "extrude");
+    assert.equal(g("crank-webs").type, "extrude");
+    assert.equal(g("crank-webs").shape.length, 28, "two arcs, 11 and 17 points");
+    const r = S.parseScene({ title: "t", parts: [{ id: "p", name: "Pipe", geometry: { type: "sweep", points: [[0, 0, 0], [0, 4, 0]], radius: 1, inner: 5 } }] });
+    assert.ok(r.scene.parts[0].geometry.inner < 1, "inner wall kept inside the outer one");
+  });
+
   await test("the built-ins carry real hardware: head and rod bolts, plug hex and thread, spoked wheels, GPU screws", () => {
     const eng = E.builtin("engine-4stroke"), watch = E.builtin("watch-train"), gpu = E.builtin("gpu-card");
     const g = (s, id) => s.parts.find((p) => p.id === id)?.geometry;

@@ -9,13 +9,25 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Box, Camera, ChevronLeft, ChevronRight, Crosshair, Download, Eye, EyeOff, Focus, Keyboard, Layers, Library, Loader2, MessageSquareQuote, Pause, Play,
-  RotateCcw, Scissors, ScanEye, SkipBack, SkipForward, Sparkles, Upload, Volume2, VolumeX, X, ZoomIn,
+  Gauge, RotateCcw, Scissors, ScanEye, SkipBack, SkipForward, Sparkles, Upload, Volume2, VolumeX, X, ZoomIn,
 } from "lucide-react";
 import { levelOf, pathTo, stepSeconds, tree, type Part, type Scene, type Section, type Step } from "@/lib/learn3d/scene";
 import { speechBusy } from "@/components/voice/speech";
-import type { Look, ModelViewer, PhotoState } from "./viewer";
+import type { Look, ModelViewer, PhotoState, Quality } from "./viewer";
 
 const LOOK_KEY = "aos3d-look";
+const QUALITY_KEY = "aos3d-quality";
+const QUALITIES: Quality[] = ["auto", "high", "ultra"];
+const QUALITY_LABEL: Record<Quality, string> = { auto: "Auto", high: "HD", ultra: "Ultra" };
+const QUALITY_TITLE: Record<Quality, string> = {
+  auto: "Quality: Auto, steps down on a slow graphics card. Click for High (Q)",
+  high: "Quality: High, full detail that never steps down. Click for Ultra (Q)",
+  ultra: "Quality: Ultra, supersampled for the cleanest edges; needs a strong graphics card. Click for Auto (Q)",
+};
+function savedQuality(): Quality {
+  try { const q = localStorage.getItem(QUALITY_KEY) as Quality; return QUALITIES.includes(q) ? q : "high"; } catch { return "high"; }
+}
+const nextQuality = (q: Quality): Quality => QUALITIES[(QUALITIES.indexOf(q) + 1) % QUALITIES.length];
 const savedLook = (): Look => {
   try { return localStorage.getItem(LOOK_KEY) === "schematic" ? "schematic" : "studio"; } catch { return "studio"; }
 };
@@ -67,6 +79,7 @@ export default function ModelStation({ token, agent, request, onClose, onAsk, sp
   const [explode, setExplode] = useState(0);
   const [xray, setXray] = useState(false);
   const [look, setLook] = useState<Look>(savedLook);
+  const [quality, setQuality] = useState<Quality>(savedQuality);
   const [section, setSection] = useState<Section | null>(null);
   const [animating, setAnimating] = useState(false);
   const [time, setTime] = useState(0);
@@ -102,6 +115,7 @@ export default function ModelStation({ token, agent, request, onClose, onAsk, sp
           onPhoto: (s) => { setPhoto(s); if (!s) setPhotoOn(false); },
         }, auth);
         v.setLook(savedLook());
+        v.setQuality(savedQuality());
         viewer.current = v;
         setReady(true);
       } catch (e) {
@@ -197,6 +211,10 @@ export default function ModelStation({ token, agent, request, onClose, onAsk, sp
     viewer.current?.setLook(look);
     try { localStorage.setItem(LOOK_KEY, look); } catch { /* private mode */ }
   }, [look, ready]);
+  useEffect(() => {
+    viewer.current?.setQuality(quality);
+    try { localStorage.setItem(QUALITY_KEY, quality); } catch { /* private mode */ }
+  }, [quality, ready]);
   useEffect(() => { viewer.current?.setSection(section); }, [section, ready]);
   useEffect(() => { viewer.current?.setHidden(hidden); }, [hidden, ready]);
   useEffect(() => { viewer.current?.setIsolate(isolated); }, [isolated, ready]);
@@ -352,6 +370,7 @@ export default function ModelStation({ token, agent, request, onClose, onAsk, sp
     else if (k === "]") setExplode((x) => Math.min(1, +(x + 0.1).toFixed(2)));
     else if (k === "x" || k === "X") setXray((x) => !x);
     else if (k === "m" || k === "M") setLook((l) => (l === "studio" ? "schematic" : "studio"));
+    else if (k === "q" || k === "Q") setQuality(nextQuality);
     else if (k === "o" || k === "O") setPhotoOn((p) => !p);
     else if ((k === "s" || k === "S") && !photoOn) setSection((s) => (!s ? { axis: "z", offset: 0 } : s.axis === "z" ? { axis: "x", offset: 0 } : s.axis === "x" ? { axis: "y", offset: midY(extent) } : null));
     else if (k === "a" || k === "A") setAnimating((a) => !a);
@@ -422,6 +441,9 @@ export default function ModelStation({ token, agent, request, onClose, onAsk, sp
         <button type="button" className={btn} aria-pressed={look === "studio"} onClick={() => setLook((l) => (l === "studio" ? "schematic" : "studio"))}
           title={look === "studio" ? "Studio look: real metals, shadows and glow. Switch to the flat schematic (M)" : "Schematic look. Switch to real metals, shadows and glow (M)"}>
           <Sparkles className="h-3.5 w-3.5" /> {look === "studio" ? "Studio" : "Schematic"}
+        </button>
+        <button type="button" className={btn} aria-label={QUALITY_TITLE[quality]} onClick={() => setQuality(nextQuality)} title={QUALITY_TITLE[quality]}>
+          <Gauge className="h-3.5 w-3.5" /> {QUALITY_LABEL[quality]}
         </button>
         <button type="button" className={btn} aria-pressed={photoOn} onClick={() => setPhotoOn((p) => !p)} disabled={!model}
           title={photoOn ? "Back to the live view (O or Esc)" : "Photo mode: render this view with real bouncing light, reflections and focus blur (O)"}>
@@ -533,7 +555,7 @@ export default function ModelStation({ token, agent, request, onClose, onAsk, sp
             <div className="absolute inset-0 z-10 overflow-y-auto bg-[#060a08]/95 p-3 text-[11px]" role="dialog" aria-label="Keyboard shortcuts">
               <div className="mb-2 flex items-center"><p className={`${label} flex-1`}>Keys (click the model first)</p><button type="button" className={btn} onClick={() => setShowHelp(false)} aria-label="Close"><X className="h-3.5 w-3.5" /></button></div>
               <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
-                {[["← → ↑ ↓", "Orbit (Shift: pan)"], ["O", "Photo mode (real light bounces, focus blur)"], ["+ / −", "Zoom"], ["Mouse", "Left drag orbit, right drag pan, wheel zoom, click a part"], ["Space", "Play / pause the walkthrough"], ["N / P", "Next / previous step"], ["A", "Play / pause the motion"], ["E, [ ]", "Explode toggle, less / more"], ["X", "X-ray"], ["M", "Studio / schematic look"], ["S", "Cut: Z, X, Y, off"], ["F", "Frame the selection"], ["R", "Reset view"], ["H / I / U", "Hide, isolate, show all"], ["Enter", "Open the deeper model"], ["Backspace", "Up a level"], ["V", "Narration on / off"], ["L", "Library"], ["Esc", "Clear selection"]].map(([k, d]) => (
+                {[["← → ↑ ↓", "Orbit (Shift: pan)"], ["O", "Photo mode (real light bounces, focus blur)"], ["+ / −", "Zoom"], ["Mouse", "Left drag orbit, right drag pan, wheel zoom, click a part"], ["Space", "Play / pause the walkthrough"], ["N / P", "Next / previous step"], ["A", "Play / pause the motion"], ["E, [ ]", "Explode toggle, less / more"], ["X", "X-ray"], ["M", "Studio / schematic look"], ["Q", "Quality: Auto, HD, Ultra"], ["S", "Cut: Z, X, Y, off"], ["F", "Frame the selection"], ["R", "Reset view"], ["H / I / U", "Hide, isolate, show all"], ["Enter", "Open the deeper model"], ["Backspace", "Up a level"], ["V", "Narration on / off"], ["L", "Library"], ["Esc", "Clear selection"]].map(([k, d]) => (
                   <Fragment key={k}><dt className="text-[#39ff88]">{k}</dt><dd className="text-[#9fe8bf]">{d}</dd></Fragment>
                 ))}
               </dl>

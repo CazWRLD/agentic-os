@@ -259,8 +259,29 @@ function sweep(k: ShapeKit, g: Extract<Geometry, { type: "sweep" }>): Built {
     pos.needsUpdate = true;
     geo.computeVertexNormals();
   }
-  if (g.closed) return { geo };
+  if (g.closed && !g.inner) return { geo };
   const flat = (x: Any) => (x.index ? x.toNonIndexed() : x);
+  if (g.inner) {
+    // Hollow: an inner wall facing inwards, and flat rings closing the wall's thickness at each open end.
+    const inside = flat(new T.TubeGeometry(curve, tubular, g.inner, radial, !!g.closed));
+    const p = inside.attributes.position, n = inside.attributes.normal, uvA = inside.attributes.uv;
+    for (let i = 0; i < p.count; i += 3) {
+      for (const a of [p, n, uvA]) { const s = a.itemSize; for (let c = 0; c < s; c++) { const t = a.array[(i + 1) * s + c]; a.array[(i + 1) * s + c] = a.array[(i + 2) * s + c]; a.array[(i + 2) * s + c] = t; } }
+    }
+    for (let i = 0; i < n.count; i++) n.setXYZ(i, -n.getX(i), -n.getY(i), -n.getZ(i));
+    const parts = [flat(geo), inside];
+    if (!g.closed) {
+      for (const [u, r, sign] of [[0, r0, -1], [1, r1, 1]] as [number, number, number][]) {
+        const ring = new T.RingGeometry(g.inner, r, radial * 2, 1);
+        const at = curve.getPointAt(u), tan = curve.getTangentAt(u).multiplyScalar(sign);
+        ring.lookAt(tan);
+        ring.translate(at.x, at.y, at.z);
+        parts.push(flat(ring));
+      }
+    }
+    for (const x of parts) if (x.attributes.uv2) x.deleteAttribute("uv2");
+    return { geo: k.mergeGeometries(parts, false) ?? geo };
+  }
   const cap = (at: Any, r: number) => { const s = new T.SphereGeometry(r, radial, 12); s.translate(at.x, at.y, at.z); return flat(s); };
   for (const a of ["normal", "uv"]) if (!geo.attributes[a]) return { geo };
   const merged = k.mergeGeometries([flat(geo), cap(curve.getPointAt(0), r0), cap(curve.getPointAt(1), r1)], false);

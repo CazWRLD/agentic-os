@@ -60,6 +60,9 @@ export type ViewerEvents = {
   onPhoto?: (s: PhotoState | null) => void;
 };
 
+/** Render quality. Auto steps down on a slow graphics card; High and Ultra never do. */
+export type Quality = "auto" | "high" | "ultra";
+
 export type PhotoState = { samples: number; max: number; compiling: boolean };
 
 type Node = {
@@ -149,6 +152,7 @@ export class ModelViewer {
   private photoKit: { lib: Any; pt: Any; envRT: Any; bg: Any } | null = null;
   /** Frame times while something moves, to step quality down on a slow GPU. */
   private perf = { frames: 0, ms: 0, since: 0, demoted: 0 };
+  private quality: Quality = "high";
 
   constructor(three: Three, el: HTMLElement, labelsEl: HTMLElement, ev: ViewerEvents, authHeader: Record<string, string> = {}) {
     this.three = three;
@@ -160,7 +164,7 @@ export class ModelViewer {
     const T = this.T;
 
     this.renderer = new T.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.setPixelRatio(this.pixelRatio());
     this.renderer.setClearColor(BG, 1);
     this.renderer.localClippingEnabled = true;
     this.renderer.toneMapping = T.ACESFilmicToneMapping;
@@ -416,7 +420,7 @@ export class ModelViewer {
       cam.near = R * 0.5; cam.far = R * 6;
       cam.updateProjectionMatrix();
       key.shadow.normalBias = R * 0.004;
-      key.shadow.radius = 4;
+      key.shadow.radius = this.quality === "auto" ? 4 : 6;
       this.modelR = R;
       this.tuneAo();
       if (this.ground) { this.scene3.remove(this.ground); this.ground.geometry.dispose(); this.ground.material.dispose(); this.ground = null; }
@@ -589,11 +593,36 @@ export class ModelViewer {
     post.render();
   }
 
+  /** Pixels drawn per screen pixel. Ultra supersamples for the cleanest edges. */
+  private pixelRatio() {
+    const dpr = window.devicePixelRatio || 1;
+    return this.quality === "ultra" ? Math.min(3, Math.max(2, dpr * 1.5)) : this.quality === "high" ? Math.min(dpr, 2) : Math.min(dpr, 1.5);
+  }
+
+  /** Switch render quality: shadow map size and softness, occlusion samples and pixel ratio. */
+  setQuality(q: Quality) {
+    this.quality = q;
+    // Undo whatever a slow stretch in Auto turned off (an effect that failed to load stays off).
+    if (this.perf.demoted) { if (this.ao) this.aoOn = true; if (this.composer) this.bloomOn = true; }
+    this.perf.demoted = 0; this.perf.frames = 0; this.perf.ms = 0;
+    const key = this.lights.key, size = q === "auto" ? 2048 : 4096;
+    if (key.shadow.mapSize.x !== size) {
+      key.shadow.mapSize.set(size, size);
+      if (key.shadow.map) { key.shadow.map.dispose(); key.shadow.map = null; }
+    }
+    key.shadow.radius = q === "auto" ? 4 : 6;
+    this.renderer.setPixelRatio(this.pixelRatio());
+    this.tuneAo();
+    this.resize();
+    this.dirty = true;
+  }
+  getQuality(): Quality { return this.quality; }
+
   /** Occlusion reach scales with the model: a watch and an engine differ by a factor of ten in scene units. */
   private tuneAo() {
     if (!this.ao) return;
     const R = this.modelR;
-    this.ao.updateGtaoMaterial({ radius: R * 0.035, thickness: R * 0.5, distanceExponent: 1, distanceFallOff: 0.5, scale: 1.6, samples: 16 });
+    this.ao.updateGtaoMaterial({ radius: R * 0.035, thickness: R * 0.5, distanceExponent: 1, distanceFallOff: 0.5, scale: 1.6, samples: this.quality === "ultra" ? 32 : this.quality === "high" ? 24 : 16 });
     this.ao.enabled = this.aoOn;
   }
 
@@ -610,6 +639,7 @@ export class ModelViewer {
   /** On a slow frame rate while moving, drop the glow, then the extra pixels. Never below the schematic's cost. */
   private measure(ms: number, moving: boolean) {
     const p = this.perf;
+    if (this.quality !== "auto") { p.frames = 0; p.ms = 0; return; }
     if (!moving || this.look !== "studio" || document.hidden) { p.frames = 0; p.ms = 0; return; }
     // A throttled window (minimised, behind other apps) gives capped, long gaps that say nothing about the GPU.
     if (ms >= 99) return;

@@ -54,9 +54,10 @@ export type Geometry =
   | { type: "extrude"; shape: [number, number][]; depth: number; holes?: [number, number][][]; round?: number; bevel?: number }
   /**
    * A smooth tube along a curve through `points` (parent space): hoses, cables, wires, blood vessels,
-   * nerves, exhaust and fuel lines. `radiusEnd` tapers it; `closed` makes a loop.
+   * nerves, exhaust and fuel lines. `radiusEnd` tapers it; `closed` makes a loop; `inner` makes it hollow
+   * (a port or pipe you can see into when it's cut open).
    */
-  | { type: "sweep"; points: Vec3[]; radius: number; radiusEnd?: number; closed?: boolean }
+  | { type: "sweep"; points: Vec3[]; radius: number; radiusEnd?: number; closed?: boolean; inner?: number }
   | { type: "glb"; src: string; node?: string };
 
 /**
@@ -326,7 +327,8 @@ function geometry(g: unknown, w: string[], where: string): Geometry | undefined 
       const radius = pos(g.radius ?? g.wire ?? g.thickness);
       if (points.length < 2 || !radius) { w.push(`${where}: a sweep needs two or more [x, y, z] points and a radius`); return undefined; }
       const radiusEnd = num(g.radiusEnd, 1e-4, 1e4);
-      return { type: "sweep", points, radius, ...(radiusEnd !== undefined ? { radiusEnd } : {}), ...(g.closed === true && points.length >= 3 ? { closed: true } : {}) };
+      const inner = num(g.inner, 1e-4, Math.min(radius, radiusEnd ?? radius) * 0.97);
+      return { type: "sweep", points, radius, ...(radiusEnd !== undefined ? { radiusEnd } : {}), ...(g.closed === true && points.length >= 3 ? { closed: true } : {}), ...(inner !== undefined ? { inner } : {}) };
     }
     case "glb": case "gltf": case "file": {
       const src = safeSrc(g.src ?? g.url ?? g.file);
