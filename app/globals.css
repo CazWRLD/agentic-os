@@ -9,6 +9,7 @@
  *   amber     the same terminal in amber phosphor.
  *   mission   the earlier navy / violet look in Inter (".dark" is kept as an alias).
  *   light     the earlier light look.
+ *   progray   neutral charcoal + blue accent, system sans (pro editing suite look).
  * Fonts: --font-body (text), --font-display (titles, big numbers), --font-code (code, labels). */
 
 /* --- LIGHT MODE (default) --- */
@@ -910,3 +911,50 @@ main h1[data-kicker]::before {
   .glass .nav-link:active { scale: 0.985; }
   .glass main :is(a, button):is(.rounded-xl, .rounded-2xl, [class*="bg-[#0b0f14]"]).border:not(:disabled):hover { translate: 0 -1px; }
 }
+
+/* =====================================================================================
+ * PRO GRAY: neutral charcoal, one blue accent, system sans. No glow, no scanlines.
+ * A pro editing-suite feel with our own colours. Scoped to .progray, so no other look changes.
+ * ===================================================================================== */
+.progray {
+  color-scheme: dark;
+  --bg-page:           0 0% 9%;
+  --bg-surface:        0 0% 13%;
+  --bg-elevated:       0 0% 16%;
+  --bg-inset:          0 0% 7%;
+  --fg-primary:        0 0% 87%;
+  --fg-secondary:      0 0% 68%;
+  --fg-dim:            0 0% 56%;
+  --accent-base:       210 90% 62%;
+  --accent-dim:        210 45% 22%;
+  --accent-glow:       210 90% 70%;
+  --status-ok:         140 55% 48%;
+  --status-ok-dim:     140 30% 16%;
+  --status-warn:       42 95% 55%;
+  --status-warn-dim:   42 50% 16%;
+  --status-err:        0 78% 60%;
+  --status-err-dim:    0 45% 18%;
+  --status-info:       190 70% 55%;
+  --status-info-dim:   190 40% 16%;
+  --border-default:    0 0% 21%;
+  --border-subtle:     0 0% 16%;
+  --border-strong:     0 0% 32%;
+  --on-accent:         0 0% 7%;
+  --primary-foreground: 0 0% 7%;
+  --destructive-foreground: 0 0% 100%;
+  --radius:         4px;
+  --glow-rgb:       71 158 245;
+  --font-body:    "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --font-display: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --font-code:    var(--font-mono);
+}
+/* Flat page: no grid, scanlines or glow. */
+.progray body { background-color: hsl(var(--bg-page)); background-image: none; }
+/* Opaque panels: beats the shared 78% see-through rule (same specificity, later in the file). */
+:root.progray [class*="bg-[hsl(var(--bg-surface))]"] { background-color: hsl(var(--bg-surface)); }
+/* White on the blue accent is only 2.8:1, so solid accent buttons use near-black text (6.7:1). */
+.progray :is([class*="bg-[hsl(var(--accent-base))]"], [class*="from-[hsl(var(--accent-base))]"]).text-white,
+.progray [class*="from-[hsl(var(--accent-base))]"] .text-white { color: hsl(var(--on-accent)); }
+.progray ::selection { background: hsl(var(--accent-base) / 0.35); color: hsl(var(--fg-primary)); }
+.progray .nav-link[aria-current="page"] { color: hsl(var(--fg-primary)); background: hsl(var(--accent-base) / 0.14); box-shadow: inset 2px 0 0 hsl(var(--accent-base)); }
+.progray input, .progray textarea { caret-color: hsl(var(--accent-base)); }

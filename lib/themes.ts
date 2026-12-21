@@ -7,10 +7,11 @@ export const THEME_KEY = "aos.theme";
 export const LEGACY_THEME_KEY = "agentic-os-theme-v2";
 export const DEFAULT_THEME = "glass";
 
-export type ThemeId = "glass" | "phosphor" | "amber" | "mission" | "light";
+export type ThemeId = "glass" | "progray" | "phosphor" | "amber" | "mission" | "light";
 
 export const THEMES: { id: ThemeId; label: string; note: string; swatch: [string, string] }[] = [
   { id: "glass", label: "Glass", note: "macOS-style glass over an oil painting", swatch: ["#2a2430", "#0a84ff"] },
+  { id: "progray", label: "Pro Gray", note: "neutral charcoal, one blue accent", swatch: ["#212121", "#479ef5"] },
   { id: "phosphor", label: "Phosphor", note: "green terminal, VT323 + Space Mono", swatch: ["#050a07", "#2bff7f"] },
   { id: "amber", label: "Amber", note: "the same terminal in amber", swatch: ["#0a0704", "#ffb11f"] },
   { id: "mission", label: "Mission", note: "the earlier navy and violet look", swatch: ["#080b16", "#a385ff"] },
