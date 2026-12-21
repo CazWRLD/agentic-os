@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isVideoUrl, youtubeId } from "./use-learning";
+import { isVideoUrl, startsInLearning, youtubeId } from "./use-learning";
 import { bare, forget, hostOf, remember, suggest, type Visit } from "./browser-history";
 import { searchUrl } from "@/lib/search-engine";
 import { AppWindow, Bot, BookOpen, Sparkles, Clock, Eye, EyeOff, Globe, Loader2, Maximize2, Monitor, MonitorPlay, Plus, RotateCw, ShieldAlert, Smartphone, Tablet, X } from "lucide-react";
@@ -269,7 +269,7 @@ export function useBrowser(token: string) {
     const hit = tabsRef.current.find((t) => t.url === url);
     if (hit) {
       setActive(hit.id);
-      if (windows.current.has(hit.id)) void focusWindow(hit.id);
+      if (reveal && windows.current.has(hit.id)) void focusWindow(hit.id);
     } else {
       const id = nextId++;
       const kept = [...tabsRef.current, { id, url, by, nonce: 0, embeddable: null, noEmbed: videoRefused(url) || undefined } satisfies BrowserTab];
@@ -338,7 +338,8 @@ export function useBrowser(token: string) {
       const back = saved.tabs.map((t) => ({ id: nextId++, url: t.url, by: t.by === "agent" ? "agent" as const : "you" as const, nonce: 0, embeddable: null, title: t.title, noEmbed: videoRefused(t.url) || undefined } satisfies BrowserTab));
       commit(back);
       setActive(back[saved.active]?.id ?? back[back.length - 1].id);
-      if (saved.open) setOpen(true);
+      // The Learning Station starts with the panel closed; its tabs are a click away.
+      if (saved.open && !startsInLearning()) setOpen(true);
       for (const t of back) void check(t.id, t.url, false);
     }
     setRestored(true);

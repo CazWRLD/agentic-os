@@ -306,7 +306,7 @@ export function LearnBar({ learning, watch, agent, running, onPrompt, onOpen, on
         </span>
         {models && (
           <button type="button" onClick={models.toggle} aria-pressed={models.open}
-            title={models.open ? "Back to the browser" : "3D models: take things apart and see how they work"}
+            title={models.open ? "Close the 3D models" : "3D models: take things apart and see how they work"}
             className={`dense flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 hover:bg-[hsl(var(--border-default))]/40 ${models.open ? "bg-[#39ff88]/15 text-[#39ff88]" : "text-[hsl(var(--fg-secondary))]"}`}>
             <Box className="h-3.5 w-3.5" /> 3D
           </button>
@@ -484,7 +484,7 @@ export function LearnEmpty({ agent, onPick, onTopic }: { agent: string; onPick: 
       <span className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-[hsl(var(--accent-base)/0.12)]"><GraduationCap className="h-6 w-6 text-[hsl(var(--accent-base))]" /></span>
       <p className="mt-4 text-xl font-semibold tracking-tight">What do you want to learn?</p>
       <p className="mx-auto mt-1.5 max-w-md text-sm text-[hsl(var(--fg-dim))]">
-        Browse on the right and {agent} reads along. Ask about any page, highlight a passage, get quizzed, and keep notes in Memory.
+        Open a page or a topic and {agent} reads along. Ask about any page, highlight a passage, get quizzed, and keep notes in Memory.
       </p>
       <form onSubmit={(e) => { e.preventDefault(); if (topic.trim()) { onTopic(topic.trim()); setTopic(""); } }}
         className="mx-auto mt-6 flex max-w-md items-center gap-2 rounded-xl border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] p-1.5 focus-within:border-[hsl(var(--accent-base)/0.6)]">

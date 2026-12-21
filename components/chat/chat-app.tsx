@@ -99,6 +99,9 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   const capturing = useRef(false);
   // Learning Station: the assistant reads the page you have open, and notes go to Memory.
   const learning = useLearning(token, activeUrl);
+  // Read inside stream handlers, which outlive a render.
+  const learnOnRef = useRef(learning.on);
+  learnOnRef.current = learning.on;
   // Learning Station 3D view: shown in the panel's place while a model is open.
   const [modelReq, setModelReq] = useState<ModelRequest | null>(null);
   const [modelOpen, setModelOpen] = useState(false);
@@ -746,13 +749,14 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
             }
           } else if (ev.type === "step") {
             apply(ev);
+            // In the Learning Station these wait in the panel as tabs instead of opening it.
             // Its own browser: watch it live. Page readers (web_extract and the like): open the page as a tab.
             // Working the TradingView chart (scripts/tradingview.mjs): its window shows over the panel.
             if (/tradingview\.(mjs|cmd|bat)\b/i.test(ev.input ?? "")) browser.openTradingView();
-            else if (/^browser_/.test(ev.tool) && !/^browser_vault/.test(ev.tool)) browser.showScreen();
+            else if (/^browser_/.test(ev.tool) && !/^browser_vault/.test(ev.tool)) browser.showScreen(!learnOnRef.current);
             else {
               const url = BROWSING_TOOL.test(ev.tool) ? URL_RE.exec(ev.input ?? "")?.[0] : undefined;
-              if (url) browser.openUrl(url, "agent");
+              if (url) browser.openUrl(url, "agent", !learnOnRef.current);
             }
           } else if (ev.type === "approval") {
             setApproval(ev);
@@ -886,12 +890,29 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   const setLearnOn = learning.setOn;
   const setBrowserOpen = browser.setOpen;
   const openTab = browser.openUrl;
+  // The station doesn't open the browser panel by itself: it opens when you open a page, a video or a model.
   const enterLearn = useCallback((url?: string | null) => {
     setLearnOn(true);
+    if (!url) return;
+    setPanelW((w) => Math.max(w, 55));
+    openTab(url, "you");
+  }, [setLearnOn, openTab]);
+
+  // 3D models share the panel's space. If a model opened the panel, closing the model closes it again.
+  const browserOpenRef = useRef(false);
+  browserOpenRef.current = browser.open;
+  const modelOpenedPanel = useRef(false);
+  const openModel = useCallback(() => {
+    if (!browserOpenRef.current) modelOpenedPanel.current = true;
     setBrowserOpen(true);
     setPanelW((w) => Math.max(w, 55));
-    if (url) openTab(url, "you");
-  }, [setLearnOn, setBrowserOpen, openTab]);
+    setModelOpen(true);
+  }, [setBrowserOpen]);
+  const closeModel = useCallback(() => {
+    setModelOpen(false);
+    if (modelOpenedPanel.current) setBrowserOpen(false);
+    modelOpenedPanel.current = false;
+  }, [setBrowserOpen]);
 
   // Opened from the sidebar or Ctrl K: /chat?learn=1 (optionally &url=…).
   const learnParam = params.get("learn");
@@ -916,16 +937,15 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       if (!d || (!d.id && !d.scene)) return;
       enterLearn();
       setModelReq({ ...d, nonce: Date.now() });
-      setModelOpen(true);
+      openModel();
     };
     window.addEventListener(MODEL_EVENT, on);
     return () => window.removeEventListener(MODEL_EVENT, on);
-  }, [enterLearn]);
-  useEffect(() => { if (!learning.on) setModelOpen(false); }, [learning.on]);
+  }, [enterLearn, openModel]);
+  useEffect(() => { if (!learning.on) closeModel(); }, [learning.on, closeModel]);
+  // Hiding the panel by hand settles it: the next model decides afresh.
+  useEffect(() => { if (!browser.open) modelOpenedPanel.current = false; }, [browser.open]);
   const onModelState = useCallback((st: { id: string; part: string | null; step: number | null } | null) => { modelState.current = st; }, []);
-
-  // Remembered from last time: the station keeps the browser panel open.
-  useEffect(() => { if (learning.on) setBrowserOpen(true); }, [learning.on, setBrowserOpen]);
 
   /** A passage from the Reader: send it with a prompt, or put it in the box to ask your own question. */
   const askAbout = useCallback((quote: string, prompt?: string) => {
@@ -1292,16 +1312,16 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
           </header>
           {learning.on && (
             <LearnBar learning={learning} watch={watch} agent={agent} running={running} onPrompt={(p) => void send(p)}
-              onOpen={(u) => { setModelOpen(false); browser.openUrl(u, "you"); }} onExit={() => learning.setOn(false)}
+              onOpen={(u) => { modelOpenedPanel.current = false; setModelOpen(false); setPanelW((w) => Math.max(w, 55)); browser.openUrl(u, "you"); }} onExit={() => learning.setOn(false)}
               onStopWatch={() => browser.setShare(false)}
-              models={{ open: modelOpen, toggle: () => { if (!modelOpen) { setBrowserOpen(true); setPanelW((w) => Math.max(w, 55)); } setModelOpen(!modelOpen); } }} />
+              models={{ open: modelOpen && browser.open, toggle: () => (modelOpen && browser.open ? closeModel() : openModel()) }} />
           )}
 
           <div className="relative flex min-h-0 flex-1 flex-col">
           <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
             <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 py-6">
               {turns.length === 0 && (learning.on
-                ? <LearnEmpty agent={agent} onPick={(s) => void send(s)} onTopic={(t) => { learning.setTopic(t); browser.openUrl(t, "you"); }} />
+                ? <LearnEmpty agent={agent} onPick={(s) => void send(s)} onTopic={(t) => { learning.setTopic(t); setPanelW((w) => Math.max(w, 55)); browser.openUrl(t, "you"); }} />
                 : <Empty agent={agent} main={onMain} onPick={(s) => void send(s)} onLearn={() => enterLearn()} />)}
               {groupTurns(turns).map((g) =>
                 g.kind === "reports"
@@ -1512,7 +1532,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               className="hidden w-1 shrink-0 cursor-col-resize bg-[hsl(var(--border-default))] hover:bg-[hsl(var(--accent-base)/0.5)] md:block" />
             <div className="fixed inset-0 z-40 md:static md:z-auto md:min-w-0" style={{ flexBasis: `${panelW}%` }}>
               {learning.on && modelOpen ? (
-                <ModelStation token={token} agent={agent} request={modelReq} onClose={() => setModelOpen(false)} onState={onModelState}
+                <ModelStation token={token} agent={agent} request={modelReq} onClose={closeModel} onState={onModelState}
                   onAsk={(q) => void sendRef.current(q)} voiceOn={voice.enabled}
                   speak={(t) => voice.readAloud(t)} stopSpeech={() => { voice.stop(); stopAllSpeech(); }} />
               ) : (

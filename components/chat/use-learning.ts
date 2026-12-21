@@ -62,6 +62,14 @@ export const VIDEO_PROMPTS = [
   { key: "next", label: "Go deeper", prompt: "What should I watch or read next to go deeper on this? Give me three links, each with one line on why." },
 ] as const;
 
+/** Is Chat about to start in the Learning Station (left on last time, or opened with ?learn=1)? */
+export function startsInLearning(): boolean {
+  try {
+    if (new URL(window.location.href).searchParams.has("learn")) return true;
+    return (JSON.parse(localStorage.getItem(KEY) ?? "null") as { on?: boolean } | null)?.on === true;
+  } catch { return false; }
+}
+
 export function useLearning(token: string, activeUrl: string | null) {
   const [on, setOn] = useState(false);
   const [reader, setReader] = useState(true);
