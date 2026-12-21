@@ -9,6 +9,7 @@ import { hermes } from "@/lib/hermes";
 import { PANEL_SHOT_NOTE, panelShot } from "@/lib/panel-shot";
 import { MODEL_HINT, modelGuide } from "@/lib/learn3d/guide";
 import { mapsHint } from "@/lib/maps/guide";
+import { polishHint } from "@/lib/polish/guide";
 import { getModel } from "@/lib/learn3d/store";
 import { describeScene } from "@/lib/learn3d/scene";
 
@@ -66,7 +67,7 @@ export async function POST(req: NextRequest) {
         : `You are ${agent}, talking with the user in the Chat page of Dark Horse. ` +
           "Markdown renders here: use headings, lists, tables and fenced code where they help. " +
           "The page has a browser panel beside the chat. Any http(s) link you write can be opened there, " +
-          "and pages you visit with your browser tools show up there as tabs." + (body.learn ? " " : MODEL_HINT + mapsHint() + " ")) +
+          "and pages you visit with your browser tools show up there as tabs." + (body.learn ? " " : MODEL_HINT + mapsHint() + polishHint() + " ")) +
       "The user watches your work live and sees your todo_list as a checklist, the way a coding agent shows its plan. " +
       "So whenever a request has two or more separate parts, or will take more than a couple of tool calls, your FIRST tool call is todo_list " +
       "with one plain-language item per part (under ten words each, no jargon). Work through the items one at a time: set an item " +
