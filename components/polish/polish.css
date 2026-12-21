@@ -1,0 +1,109 @@
+/* Polish. The screen being worked on is the loud part, so the page around it stays plain. */
+.po-page, .po-home { --po-sheet: hsl(var(--bg-page)); --po-card: hsl(var(--bg-surface)); --po-raise: hsl(var(--bg-elevated)); --po-edge: hsl(var(--border-default)); color: hsl(var(--fg-primary)); }
+.glass :is(.po-page, .po-home) { --po-sheet: rgb(13 12 17 / 0.84); --po-card: rgb(43 41 51 / 0.96); --po-raise: rgb(255 255 255 / 0.075); --po-edge: rgb(255 255 255 / 0.13); }
+.po-page { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto; height: calc(100dvh - 48px); min-height: 460px; background: var(--po-sheet); }
+.po-page > .po-body { grid-row: 3; }
+.po-page > .po-steps { grid-row: 4; }
+.po-page.po-wait { grid-template-rows: auto; place-content: center; font-size: 14px; color: hsl(var(--fg-secondary)); }
+.po-wait a { text-decoration: underline; }
+.po-bar { display: flex; align-items: center; gap: 8px; padding: 10px 16px 10px 10px; border-bottom: 1px solid var(--po-edge); }
+/* Buttons follow the title: the "working on" notice sits at the top right. */
+.po-bar h1 { flex: 0 1 auto; min-width: 0; max-width: 340px; margin-right: 8px; font-size: 15px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.po-btn, .po-main, .po-icon, .po-del { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 34px; padding: 0 12px; border-radius: 10px; font-size: 13px; white-space: nowrap; }
+.po-btn { background: var(--po-raise); }
+.po-btn:hover:not(:disabled), .po-icon:hover { box-shadow: inset 0 0 0 1px hsl(var(--border-strong)); }
+.po-btn[aria-pressed="true"] { background: hsl(var(--fg-primary)); color: hsl(var(--bg-page)); }
+.po-btn:disabled, .po-main:disabled { opacity: .45; }
+.po-main { background: hsl(var(--accent-base)); color: hsl(var(--on-accent)); font-weight: 550; }
+.po-main:hover { filter: brightness(1.08); }
+.po-icon { width: 34px; padding: 0; color: hsl(var(--fg-secondary)); }
+:is(.po-btn, .po-main, .po-icon, .po-del, .po-play, .po-drop form) > svg { width: 15px; height: 15px; flex: none; }
+.po-error { grid-row: 2; padding: 8px 16px; font-size: 13px; color: hsl(var(--status-err)); }
+
+.po-body { display: grid; grid-template-columns: minmax(0, 1fr) 312px; min-height: 0; }
+.po-body[data-empty] { grid-template-columns: minmax(0, 1fr); }
+.po-stage { position: relative; min-width: 0; min-height: 0; padding: 20px; display: grid; }
+.po-fit { min-width: 0; min-height: 0; display: grid; place-items: center; overflow: hidden; }
+.po-sheet { position: relative; overflow: hidden; border-radius: 10px; }
+.po-frame { position: absolute; left: 0; top: 0; border: 0; max-width: none; transform: scale(var(--k)); transform-origin: 0 0; pointer-events: none; background: #fff; color-scheme: light; transition: opacity 520ms cubic-bezier(.2, .7, .2, 1); }
+.po-mark { position: absolute; z-index: 6; border-radius: 4px; outline: 2px solid #ff5a1f; outline-offset: 2px; pointer-events: none; animation: po-in 260ms cubic-bezier(.2, .8, .2, 1) both; }
+.po-mark span { position: absolute; left: -4px; bottom: calc(100% + 6px); padding: 3px 7px; border-radius: 5px; background: #ff5a1f; color: #1a0700; font-size: 11.5px; font-weight: 650; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.po-mark span[data-below] { bottom: auto; top: 4px; left: 4px; }
+.po-mark s { opacity: .7; margin-right: 6px; }
+@keyframes po-in { from { opacity: 0; transform: scale(1.02); } }
+.po-split { position: absolute; z-index: 7; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / .35); pointer-events: none; }
+.po-split i { position: absolute; top: 50%; left: 50%; width: 34px; height: 34px; margin: -17px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / .35); }
+.po-split i::before, .po-split i::after { content: ""; position: absolute; top: 13px; width: 8px; height: 8px; border: solid #222; border-width: 0 0 2px 2px; }
+.po-split i::before { left: 9px; transform: rotate(45deg); }
+.po-split i::after { right: 9px; transform: rotate(225deg); }
+.po-slide { position: absolute; z-index: 8; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; }
+.po-sheet:has(.po-slide:focus-visible) .po-split i { box-shadow: 0 0 0 3px hsl(var(--accent-base)); }
+.po-tag { position: absolute; z-index: 7; bottom: 10px; right: 10px; padding: 4px 9px; border-radius: 6px; background: rgb(0 0 0 / .78); color: #fff; font-size: 12px; font-style: normal; pointer-events: none; }
+.po-tag[data-left] { right: auto; left: 10px; }
+.po-empty { display: grid; gap: 16px; place-content: center; justify-items: center; text-align: center; font-size: 14px; color: hsl(var(--fg-secondary)); min-height: 0; }
+.po-empty img { max-width: 100%; max-height: 56dvh; border-radius: 10px; }
+.po-empty a { text-decoration: underline; overflow-wrap: anywhere; }
+
+.po-side { overflow-y: auto; padding: 20px 20px 72px; border-left: 1px solid var(--po-edge); background: var(--po-card); }
+.po-side h2 { font-size: 20px; font-weight: 650; letter-spacing: -.01em; }
+.po-quiet { margin-top: 6px; font-size: 13px; color: hsl(var(--fg-secondary)); }
+.po-side > ol { margin: 10px -10px 0; }
+.po-side li button { display: block; width: 100%; padding: 9px 10px; border-radius: 10px; text-align: left; }
+.po-side li button:is(:hover, :focus-visible) { background: var(--po-raise); }
+.po-side li strong { display: block; font-size: 13.5px; font-weight: 600; line-height: 1.4; }
+.po-from { display: block; margin-top: 2px; font-size: 12.5px; color: hsl(var(--fg-secondary)); font-variant-numeric: tabular-nums; }
+.po-side li small { display: block; margin-top: 4px; font-size: 12.5px; line-height: 1.45; color: hsl(var(--fg-secondary)); }
+.po-side table { width: 100%; margin-top: 22px; font-size: 13px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.po-side caption { text-align: left; font-weight: 600; padding-bottom: 6px; }
+.po-side tr > * { padding: 5px 0; border-top: 1px solid var(--po-edge); font-weight: 400; text-align: right; }
+.po-side thead tr > * { border: 0; padding: 0 0 4px; font-size: 12px; color: hsl(var(--fg-secondary)); }
+.po-side tbody th { text-align: left; color: hsl(var(--fg-secondary)); }
+.po-side td { width: 56px; }
+.po-side td[data-better] { font-weight: 650; color: hsl(var(--status-ok)); }
+.po-side td[data-worse] { font-weight: 650; color: hsl(var(--status-warn)); }
+.po-del { padding: 0 10px; color: hsl(var(--fg-secondary)); }
+.po-side .po-del { margin: 20px 0 0 -10px; }
+.po-del:hover { color: hsl(var(--status-err)); }
+
+.po-steps { display: flex; align-items: center; gap: 14px; padding: 10px 250px 10px 16px; /* the message box sits at the bottom right */ border-top: 1px solid var(--po-edge); background: var(--po-card); }
+.po-play { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 50%; background: hsl(var(--fg-primary)); color: hsl(var(--bg-page)); }
+.po-play svg { fill: currentColor; }
+.po-steps ol { flex: 1; display: flex; gap: 4px; min-width: 0; overflow-x: auto; }
+.po-steps li { flex: 1; min-width: 76px; }
+.po-steps li button { width: 100%; padding: 9px 2px 4px; text-align: left; font-size: 12.5px; color: hsl(var(--fg-secondary)); border-top: 3px solid var(--po-raise); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.po-steps li button[data-done] { border-color: hsl(var(--accent-base)); }
+.po-steps li button[aria-current] { color: hsl(var(--fg-primary)); font-weight: 650; }
+
+.po-home { min-height: calc(100dvh - 48px); padding: 36px clamp(16px, 4vw, 48px) 96px; background: var(--po-sheet); }
+.po-home > * { max-width: 1160px; margin-inline: auto; }
+.po-home h1 { font-size: 28px; font-weight: 680; letter-spacing: -.02em; }
+.po-home header p { margin-top: 6px; max-width: 58ch; font-size: 15px; line-height: 1.5; color: hsl(var(--fg-secondary)); }
+.po-drop { margin-top: 24px; padding: 26px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 14px; border: 1.5px dashed hsl(var(--border-strong)); border-radius: 14px; font-size: 13.5px; color: hsl(var(--fg-secondary)); }
+.po-drop[data-over] { border-color: hsl(var(--accent-base)); background: hsl(var(--accent-base) / .1); }
+.po-drop .po-main { height: 40px; padding: 0 16px; font-size: 14px; }
+.po-drop form { flex: 1 1 320px; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 4px 0 12px; border-radius: 10px; background: var(--po-raise); }
+.po-drop form:focus-within { box-shadow: 0 0 0 2px hsl(var(--accent-base) / .7); }
+.po-drop form input { flex: 1; min-width: 0; background: transparent; outline: none !important; box-shadow: none !important; font-size: 14px; color: hsl(var(--fg-primary)); }
+.po-drop form .po-btn { height: 32px; }
+.po-drop > p { flex-basis: 100%; color: hsl(var(--status-err)); }
+.po-list { margin-top: 32px; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 28px 22px; }
+.po-card { display: block; font-size: 13px; color: hsl(var(--fg-secondary)); }
+.po-card strong { display: block; margin-top: 10px; font-size: 14.5px; font-weight: 600; color: hsl(var(--fg-primary)); }
+.po-thumb { height: 196px; display: grid; place-items: center; overflow: hidden; border-radius: 12px; background: var(--po-card); transition: box-shadow 160ms; }
+.po-card:hover .po-thumb { box-shadow: 0 0 0 2px hsl(var(--accent-base)); }
+.po-thumb .po-fit { width: 100%; height: 100%; place-items: start; }
+.po-thumb .po-sheet { border-radius: 0; }
+.po-thumb img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.po-thumb > svg { width: 26px; height: 26px; }
+
+@media (prefers-reduced-motion: reduce) { .po-frame { transition: none; } .po-mark { animation: none; } }
+@media (max-width: 860px) {
+  .po-page { height: auto; min-height: calc(100dvh - 56px); padding-top: 44px; }
+  .po-body { grid-template-columns: minmax(0, 1fr); }
+  .po-stage { padding: 12px; }
+  .po-stage .po-fit { height: 62vw; min-height: 220px; }
+  .po-side { border: 0; border-top: 1px solid var(--po-edge); overflow: visible; padding-bottom: 24px; }
+  .po-steps { position: sticky; bottom: 0; z-index: 9; padding-right: 16px; background: hsl(var(--bg-surface)); }
+  .po-bar :is(.po-btn, .po-main) span { display: none; }
+  .po-drop form input { font-size: 16px; }
+}

@@ -9,7 +9,7 @@ export const MAX_IMAGE = 15 << 20;
 export const IMAGE_TYPE: Record<string, string> = { png: "image/png", jpg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
 
 /** The real type, from the file's own first bytes (never its name). */
-function kind(b: Buffer): string | null {
+export function imageKind(b: Buffer): string | null {
   if (b.length < 16) return null;
   if (b.readUInt32BE(0) === 0x89504e47) return "png";
   if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "jpg";
@@ -20,7 +20,7 @@ function kind(b: Buffer): string | null {
 
 export function saveImage(bytes: Buffer): string {
   if (bytes.length > MAX_IMAGE) throw new Error("That image is over 15 MB.");
-  const ext = kind(bytes);
+  const ext = imageKind(bytes);
   if (!ext) throw new Error("That isn't a PNG, JPG, WebP or GIF image.");
   mkdirSync(imagesDir(), { recursive: true });
   const name = `${Date.now().toString(36)}${randomBytes(5).toString("hex")}.${ext}`;

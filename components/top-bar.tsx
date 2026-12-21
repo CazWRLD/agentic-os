@@ -22,11 +22,13 @@ const SEGMENT_LABELS: Record<string, string> = {
   media: "Media Lab",
   map: "Business Map",
   ideas: "Idea Map",
+  polish: "Polish",
 };
 
 function humanize(seg: string): string {
   if (SEGMENT_LABELS[seg] !== undefined) return SEGMENT_LABELS[seg];
   if (seg.startsWith("[")) return seg;
+  if (/^p(?=.*\d)[a-z0-9]{12,}$/.test(seg)) return "Screen"; // a polish
   return decodeURIComponent(seg).replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 

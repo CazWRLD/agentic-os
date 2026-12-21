@@ -42,6 +42,7 @@ import {
   Film,
   Workflow,
   Lightbulb,
+  WandSparkles,
 } from "lucide-react";
 import { findSkills, findTasks, runSkillPrompt } from "@/lib/skill-finder";
 import { cn } from "@/lib/cn";
@@ -84,6 +85,7 @@ const groups: { name: string; items: NavItem[] }[] = [
       { href: "/skills", label: "Skills", icon: Sparkles, keywords: "packs run" },
       { href: "/sessions", label: "Sessions", icon: Bot, keywords: "agents claude codex" },
       { href: "/teardowns", label: "Teardowns", icon: ScanSearch, keywords: "reverse engineer" },
+      { href: "/polish", label: "Polish", icon: WandSparkles, keywords: "design redesign clean up before after screenshot ui look slop" },
       { href: "/automations", label: "Automations", icon: Clock, keywords: "cron schedule" },
       { href: "/tools", label: "Tools", icon: Wrench, keywords: "connections mcp" },
     ],
