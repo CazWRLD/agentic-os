@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Archive, ArchiveRestore, ArrowDown, ArrowUp, AudioLines, CalendarCheck, Camera, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleDashed, CircleSlash, Clock3, Copy, Eye, Film, Forward, Globe, ImagePlus, Inbox, Loader2, Mic, Orbit, ListChecks, MessageSquarePlus, PanelLeftOpen, Pencil,
-  PanelRightClose, PanelRightOpen, Plus, RotateCcw, Search, Sparkles, Square, Volume2, VolumeX, Wrench, X, GraduationCap, BookOpen, Layers, ShieldAlert,
+  Archive, ArchiveRestore, ArrowDown, ArrowUp, AudioLines, CalendarCheck, Camera, Check, ChevronLeft, ChevronRight, Clock3, Copy, Eye, Film, Forward, Globe, ImagePlus, Inbox, Loader2, Mic, Orbit, MessageSquarePlus, PanelLeftOpen, Pencil,
+  PanelRightClose, PanelRightOpen, Plus, RotateCcw, Search, Sparkles, Square, Volume2, VolumeX, X, GraduationCap, BookOpen, Layers, ShieldAlert,
 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
@@ -26,15 +26,16 @@ const ModelStation = dynamic(() => import("@/components/learn3d/model-station"),
 /** A turn this page follows. `detached` means we stopped watching on purpose; the turn keeps going. */
 type Ctl = AbortController & { detached?: boolean };
 import { findSkills, type FindableSkill } from "@/lib/skill-finder";
-import { isHousekeeping, isPlanStep, planFrom, planProgress, stepsByPlanItem, stepsSummary, stepFailed, stepDetail, stepDoing, stepLabel, type PlanItem } from "@/lib/chat-steps";
+import { isPlanStep, planFrom, planProgress, stepDoing } from "@/lib/chat-steps";
 import { Markdown } from "./markdown";
+import { WorkChecklist } from "./work-checklist";
 import { DecideIn, DecisionAnswered, FromLabel, WorkingStrip, linkProjects, refreshRefs, setRefToken, useRefs } from "./ref-chip";
 import { BrowserPanel, SCREEN, useBrowser } from "./browser-panel";
 import { useReplyVoice } from "./use-reply-voice";
 import { useTalkMode } from "./use-talk-mode";
 import { makeRecognizer, type Rec } from "@/components/voice/voice-dock";
 import { bargeIn, playChime, setHearing, speechBusy, stopAllSpeech, useSpeechBusy } from "@/components/voice/speech";
-import type { ChatPart, ChatStep, ChatSummary, ChatThread, ChatTurn } from "@/lib/chats";
+import type { ChatStep, ChatSummary, ChatThread, ChatTurn } from "@/lib/chats";
 import { getCurrentChat, setCurrentChat } from "@/lib/current-chat";
 import { setTurnMetaToken, TurnMetaLine } from "@/components/chat/turn-meta";
 import { editMessage, showVersion, versionOf } from "@/lib/chat-versions";
@@ -43,9 +44,8 @@ import { WritingAssist, type WritingAssistHandle } from "@/components/autocorrec
 /**
  * The Chat page: a window onto Hermes.
  *
- * Each turn streams as it happens. Reply text types out, and every tool call
- * Hermes makes shows as a step row in line with the text (running, then done,
- * with what went in and what came back). Stop or Esc ends the run. Threads
+ * Each turn streams as it happens. Reply text types out, and the tool calls
+ * Hermes makes tick off in one checklist above it (work-checklist.tsx). Stop or Esc ends the run. Threads
  * are kept by the Console and listed on the left. Pages the assistant visits,
  * and any link you click, open in the browser panel on the right.
  */
@@ -57,8 +57,8 @@ type Event =
   | { type: "thread"; id: string; title: string }
   | { type: "start"; run_id: string }
   | { type: "text"; text: string }
-  | { type: "step"; index: number; tool: string; input?: string }
-  | { type: "step_done"; index: number; output?: string }
+  | { type: "step"; index: number; tool: string; input?: string; call_id?: string }
+  | { type: "step_done"; index: number; output?: string; error?: boolean }
   | { type: "done"; usage?: { input_tokens: number; output_tokens: number } }
   | { type: "stopped" }
   | { type: "error"; message: string }
@@ -448,13 +448,13 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
           break;
         }
         case "step":
-          parts.push({ kind: "step", step: { tool: ev.tool, input: ev.input, status: "running", started: Date.now() } });
+          parts.push({ kind: "step", step: { tool: ev.tool, input: ev.input, callId: ev.call_id, status: "running", started: Date.now() } });
           break;
         case "step_done": {
           const s = steps()[ev.index];
           if (s) {
             const at = parts.indexOf(s);
-            parts[at] = { kind: "step", step: { ...s.step, status: "done", output: ev.output, ended: Date.now() } };
+            parts[at] = { kind: "step", step: { ...s.step, status: "done", output: ev.output, error: ev.error, ended: s.step.ended ?? Date.now() } };
           }
           break;
         }
@@ -1960,14 +1960,8 @@ export function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave, onF
   const cutOff = turn.status === "streaming" && !live;
   const empty = turn.parts.length === 0;
   const allSteps = turn.parts.flatMap((p) => (p.kind === "step" ? [p.step] : []));
-  const plan = planFrom(allSteps);
-  // The plan card stands in for todo_list calls, and Hermes loading its own tool list is noise.
-  // Tool calls made for a plan item fold under that item in the plan card.
-  const owner = plan ? stepsByPlanItem(allSteps) : new Map<ChatStep, string>();
-  const work = new Map<string, ChatStep[]>();
-  owner.forEach((id, s) => work.set(id, [...(work.get(id) ?? []), s]));
   const { projects } = useRefs();
-  const groups = groupParts(turn.parts.filter((p) => p.kind !== "step" || !(isPlanStep(p.step) || isHousekeeping(p.step) || owner.has(p.step))));
+  const texts = turn.parts.flatMap((p, at) => (p.kind === "text" && p.text.trim() ? [{ text: p.text, at }] : []));
   const runningStep = streaming ? [...allSteps].reverse().find((s) => s.status === "running") : undefined;
   const lastIsText = turn.parts[turn.parts.length - 1]?.kind === "text";
   return (
@@ -1977,15 +1971,9 @@ export function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave, onF
         <AgentMark />
         <span className="text-xs font-medium text-[hsl(var(--fg-secondary))]">{agent}</span>
       </div>
-      {plan && <PlanCard plan={plan} live={streaming} work={work} onLink={onLink} />}
-      {groups.map((g) =>
-        g.kind === "text"
-          ? <DecisionAnswered.Provider key={g.at} value={answered ?? null}><Markdown text={linkProjects(g.text, projects)} onLink={onLink} /></DecisionAnswered.Provider>
-          : (
-            // A run of back-to-back tool calls reads as one list instead of a stack of cards.
-            <StepGroup key={g.at} steps={g.steps} live={live} streaming={streaming} onLink={onLink} />
-          ),
-      )}
+      {/* The work in one box, above what the assistant says. Raw calls stay behind "Show details". */}
+      <WorkChecklist turn={turn} live={streaming} onLink={onLink} />
+      {texts.map((g) => <DecisionAnswered.Provider key={g.at} value={answered ?? null}><Markdown text={linkProjects(g.text, projects)} onLink={onLink} /></DecisionAnswered.Provider>)}
       {streaming && !lastIsText && !runningStep && (
         <p className="flex items-center gap-2 text-xs text-[hsl(var(--fg-secondary))]" aria-live="polite">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-[hsl(var(--accent-base))]" />
@@ -2024,71 +2012,6 @@ export function AssistantBlock({ turn, live, agent, onLink, onSpeak, onSave, onF
       {cutOff && <p className="text-xs text-[hsl(var(--fg-dim))]">This turn was cut off before it finished.</p>}
       {turn.status === "stopped" && <p className="text-xs text-[hsl(var(--fg-dim))]">Stopped.</p>}
       {turn.status === "error" && <p className="rounded-md border border-[hsl(var(--status-err)/0.3)] bg-[hsl(var(--status-err-dim))] px-3 py-2 text-xs text-[hsl(var(--status-err))]">{turn.error ?? "Something went wrong."}</p>}
-    </div>
-  );
-}
-
-/**
- * Tool calls outside the plan. While the turn runs they show as they happen;
- * once it's done, a run of more than two folds into one line that opens on click.
- */
-function StepGroup({ steps, live, streaming, onLink }: { steps: ChatStep[]; live: boolean; streaming: boolean; onLink: (u: string) => void }) {
-  const [open, setOpen] = useState<boolean | null>(null);
-  const shown = open ?? (streaming || steps.length <= 2);
-  const failed = steps.filter((s) => stepFailed(s)).length;
-  const fold = steps.length > 2;
-  return (
-    <div className="dense overflow-hidden rounded-lg border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))]">
-      {fold && (
-        <button type="button" onClick={() => setOpen(!shown)} aria-expanded={shown}
-          className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs hover:bg-[hsl(var(--border-default))]/25">
-          <ChevronRight className={`h-3 w-3 shrink-0 text-[hsl(var(--fg-dim))] transition-transform ${shown ? "rotate-90" : ""}`} />
-          {streaming ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[hsl(var(--accent-base))]" /> : <Wrench className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--fg-dim))]" />}
-          <span className="font-medium">{streaming ? "Working" : "Worked through the steps"}</span>
-          {failed > 0 && <span className="font-mono text-[10px] text-[hsl(var(--status-err))]">{failed} failed</span>}
-          <span className="ml-auto font-mono text-[10px] text-[hsl(var(--fg-dim))]">{stepsSummary(steps)}</span>
-        </button>
-      )}
-      {shown && (
-        <div className={`divide-y divide-[hsl(var(--border-default))] ${fold ? "border-t border-[hsl(var(--border-default))]" : ""}`}>
-          {steps.map((s, j) => <StepRow key={j} step={live ? s : { ...s, status: "done" }} onLink={onLink} />)}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function StepRow({ step, onLink }: { step: ChatStep; onLink: (u: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const running = step.status === "running";
-  const url = URL_RE.exec(step.input ?? "")?.[0] ?? URL_RE.exec(step.output ?? "")?.[0];
-  const secs = step.ended ? ((step.ended - step.started) / 1000).toFixed(1) : null;
-  const summary = stepDetail(step);
-  const failed = stepFailed(step);
-  return (
-    <div className="text-xs">
-      <div className="flex items-center gap-2 px-2.5 py-1.5">
-        <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex min-w-0 flex-1 items-center gap-2 text-left">
-          <ChevronRight className={`h-3 w-3 shrink-0 text-[hsl(var(--fg-dim))] transition-transform ${open ? "rotate-90" : ""}`} />
-          {running ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[hsl(var(--accent-base))]" />
-            : failed ? <X className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--status-err))]" />
-            : <Check className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--status-ok))]" />}
-          <span className={`shrink-0 font-medium ${running ? "text-[hsl(var(--fg-primary))]" : ""}`}>{running ? `${stepDoing(step)}…` : stepLabel(step)}</span>
-          {summary && <span className="min-w-0 truncate font-mono text-[11px] text-[hsl(var(--fg-dim))]">{summary}</span>}
-        </button>
-        {url && (
-          <button type="button" onClick={() => onLink(url)} title={`Open ${url} in the browser panel`} aria-label="Open in browser panel"
-            className="shrink-0 rounded p-0.5 text-[hsl(var(--fg-dim))] hover:text-[hsl(var(--accent-base))]"><Globe className="h-3.5 w-3.5" /></button>
-        )}
-        <span className={`shrink-0 font-mono text-[10px] ${failed ? "text-[hsl(var(--status-err))]" : "text-[hsl(var(--fg-dim))]"}`}>{running ? "running" : failed ? `failed${secs ? ` · ${secs}s` : ""}` : secs ? `${secs}s` : "done"}</span>
-      </div>
-      {open && (
-        <div className="space-y-2 border-t border-[hsl(var(--border-default))] px-2.5 py-2">
-          <p className="font-mono text-[10px] text-[hsl(var(--fg-dim))]"><Wrench className="mr-1 inline h-3 w-3" />{step.tool}</p>
-          <Io label="Input" text={step.input} />
-          <Io label="Result" text={running ? undefined : step.output} placeholder={running ? "Still running…" : "No result preview."} />
-        </div>
-      )}
     </div>
   );
 }
@@ -2170,108 +2093,6 @@ function NowBar({ turn, agent, onStop }: { turn?: Turn; agent: string; onStop: (
       </button>
     </div>
   );
-}
-
-/** The assistant's own task list, ticking off live (from its todo_list tool). */
-function PlanCard({ plan, live, work, onLink }: { plan: PlanItem[]; live: boolean; work: Map<string, ChatStep[]>; onLink: (u: string) => void }) {
-  const { done, total } = planProgress(plan);
-  // Each item's tool calls stay folded; the item being worked on shows its calls while the turn runs.
-  const [opened, setOpened] = useState<Record<string, boolean>>({});
-  const withSteps = plan.filter((p) => (work.get(p.id) ?? []).length > 0);
-  const isOpen = (p: PlanItem) => opened[p.id] ?? (live && p.status === "in_progress");
-  const anyOpen = withSteps.some(isOpen);
-  const finished = total > 0 && done === total;
-  return (
-    <div className="rounded-xl border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-surface))] p-3">
-      <div className="dense mb-2 flex items-center gap-2 text-xs">
-        <ListChecks className="h-3.5 w-3.5 text-[hsl(var(--accent-base))]" />
-        <span className="font-medium">{finished ? "Plan done" : live ? "Working through the plan" : "Plan"}</span>
-        {withSteps.length > 0 && (
-          <button type="button" onClick={() => setOpened(Object.fromEntries(withSteps.map((p) => [p.id, !anyOpen])))}
-            className="dense ml-auto rounded-md px-1.5 py-0.5 text-[11px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
-            {anyOpen ? "Hide steps" : "Show all steps"}
-          </button>
-        )}
-        <span className={`${withSteps.length ? "" : "ml-auto "}font-mono text-[10px] text-[hsl(var(--fg-dim))]`}>{done} of {total} done</span>
-      </div>
-      <div className="mb-2.5 h-1 overflow-hidden rounded-full bg-[hsl(var(--border-default))]">
-        <div className="h-full rounded-full bg-[hsl(var(--accent-base))] transition-all duration-500" style={{ width: `${total ? (done / total) * 100 : 0}%` }} />
-      </div>
-      <ol className="dense space-y-1.5">
-        {plan.map((p) => {
-          const doing = p.status === "in_progress";
-          const steps = work.get(p.id) ?? [];
-          const open = isOpen(p);
-          const failed = steps.filter((s) => stepFailed(s)).length;
-          const busy = live && steps.some((s) => s.status === "running");
-          return (
-            <li key={p.id}>
-            <div onClick={steps.length ? () => setOpened((o) => ({ ...o, [p.id]: !open })) : undefined}
-              className={`flex items-start gap-2.5 rounded-md px-1.5 py-1 text-[13px] leading-snug transition-colors ${doing && live ? "bg-[hsl(var(--accent-base)/0.10)]" : ""} ${steps.length ? "cursor-pointer hover:bg-[hsl(var(--border-default))]/25" : ""}`}>
-              <span className="mt-0.5 shrink-0">
-                {p.status === "completed" ? <CheckCircle2 className="h-4 w-4 text-[hsl(var(--fg-dim))]" />
-                  : doing && live ? <Loader2 className="h-4 w-4 animate-spin text-[hsl(var(--accent-base))]" />
-                  : p.status === "cancelled" ? <CircleSlash className="h-4 w-4 text-[hsl(var(--fg-dim))]" />
-                  : <CircleDashed className="h-4 w-4 text-[hsl(var(--fg-dim))]" />}
-              </span>
-              <span className={
-                p.status === "completed" || p.status === "cancelled" ? "text-[hsl(var(--fg-dim))] line-through decoration-[hsl(var(--fg-dim)/0.6)]"
-                  : doing && live ? "font-medium text-[hsl(var(--fg-primary))]"
-                  : "text-[hsl(var(--fg-secondary))]"
-              }>
-                {p.content}
-              </span>
-              {steps.length > 0 && (
-                <button type="button" onClick={(e) => { e.stopPropagation(); setOpened((o) => ({ ...o, [p.id]: !open })); }} aria-expanded={open}
-                  title={open ? "Hide the steps for this item" : "Show the steps for this item"}
-                  className="ml-auto flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[10px] text-[hsl(var(--fg-dim))] hover:bg-[hsl(var(--border-default))]/40 hover:text-[hsl(var(--fg-primary))]">
-                  {busy && <Loader2 className="h-3 w-3 animate-spin text-[hsl(var(--accent-base))]" />}
-                  {failed > 0 && <span className="text-[hsl(var(--status-err))]">{failed} failed ·</span>}
-                  {stepsSummary(steps)}
-                  <ChevronRight className={`h-3 w-3 transition-transform ${open ? "rotate-90" : ""}`} />
-                </button>
-              )}
-            </div>
-            {open && steps.length > 0 && (
-              <div className="dense ml-8 mt-1 mb-1.5 divide-y divide-[hsl(var(--border-default))] overflow-hidden rounded-lg border border-[hsl(var(--border-default))] bg-[hsl(var(--bg-page))]">
-                {steps.map((s, j) => <StepRow key={j} step={live ? s : { ...s, status: "done" }} onLink={onLink} />)}
-              </div>
-            )}
-            </li>
-          );
-        })}
-      </ol>
-    </div>
-  );
-}
-
-function Io({ label, text, placeholder = "None." }: { label: string; text?: string; placeholder?: string }) {
-  return (
-    <div>
-      <p className="mb-0.5 font-mono text-[10px] uppercase tracking-wider text-[hsl(var(--fg-dim))]">{label}</p>
-      {text
-        ? <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-[hsl(var(--border-default))]/25 p-2 font-mono text-[11px] leading-relaxed">{text}</pre>
-        : <p className="text-[hsl(var(--fg-dim))]">{placeholder}</p>}
-    </div>
-  );
-}
-
-type PartGroup = { kind: "text"; text: string; at: number } | { kind: "steps"; steps: ChatStep[]; at: number };
-
-/** Merge consecutive step parts so they render as one list. */
-function groupParts(parts: ChatPart[]): PartGroup[] {
-  const out: PartGroup[] = [];
-  parts.forEach((p, i) => {
-    const last = out[out.length - 1];
-    if (p.kind === "text") out.push({ kind: "text", text: p.text, at: i });
-    else if (last?.kind === "steps") last.steps.push(p.step);
-    else out.push({ kind: "steps", steps: [p.step], at: i });
-  });
-  return out;
-}
-
-function oneLine(s?: string): string {
-  return (s ?? "").replace(/\s+/g, " ").trim().slice(0, 120);
 }
 
 export function ago(ms: number): string {

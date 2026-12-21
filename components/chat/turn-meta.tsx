@@ -8,6 +8,7 @@ import { metaParts, type TurnMeta } from "@/lib/turn-meta-format";
  */
 let token = "";
 export function setTurnMetaToken(t: string) { token = t; }
+export function turnMetaToken() { return token; }
 
 const known = new Map<string, TurnMeta | null>();
 const waiters = new Map<string, Set<(m: TurnMeta | null) => void>>();
