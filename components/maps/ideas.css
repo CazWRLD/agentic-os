@@ -1,0 +1,58 @@
+/* The Idea Map. Shares the canvas, toolbar and side panel in maps.css. */
+.im { position: relative; }
+.im > svg { position: absolute; inset: 0; overflow: visible; pointer-events: none; animation: im-in 500ms ease-out both; }
+@keyframes im-in { from { opacity: 0; } }
+.im path { fill: none; stroke-width: 1.6; opacity: .5; vector-effect: non-scaling-stroke; transition: opacity 180ms; }
+.im path[data-dim] { opacity: .06; }
+.im path[data-lit] { opacity: 1; stroke-width: 2.4; }
+.im-node svg path { stroke-width: 2; opacity: 1; vector-effect: none; }
+
+.im-node { position: absolute; left: 0; top: 0; display: grid; place-items: center; text-align: center; color: hsl(var(--fg-primary)); background: var(--map-card); border: 2px solid hsl(var(--h) 72% 62%); transition: transform 520ms cubic-bezier(.2,.8,.2,1), opacity 180ms; }
+@media (prefers-reduced-motion: reduce) { .im-node { transition: none; } .im > svg { animation: none; } }
+.im-node:hover { z-index: 2; background: color-mix(in srgb, var(--map-card), hsl(var(--h) 72% 62%) 18%); }
+.im-node[data-dim] { opacity: .13; }
+.im-node[data-on] { z-index: 3; box-shadow: 0 0 0 4px hsl(var(--h) 72% 62% / 0.45); }
+.im-purpose { width: 148px; height: 148px; padding: 12px; border-radius: 50%; border-width: 3px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.12; font-size: clamp(19px, calc(9px / var(--k)), 27px); }
+.im-area { padding: 9px 18px; border-radius: 12px; font-weight: 650; white-space: nowrap; font-size: clamp(16px, calc(7.5px / var(--k)), 24px); }
+.im-technique { width: 122px; padding: 7px 8px; border-radius: 10px; border-width: 1px; font-weight: 550; line-height: 1.2; font-size: clamp(12.5px, calc(6px / var(--k)), 17px); }
+.map-page[data-over] .im-technique:hover { background: hsl(var(--h) 72% 40%); }
+.im-item { width: var(--tile); height: var(--tile); overflow: hidden; padding: 8px; border-radius: 10px; border: 1px solid var(--map-edge); font-size: 11px; line-height: 1.25; gap: 4px; align-content: center; color: hsl(var(--fg-secondary)); }
+.im-item span { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.im-item svg { width: 15px; height: 15px; color: hsl(var(--h) 72% 66%); }
+.im-item[data-kind="image"] { padding: 0; }
+.im-item img { width: 100%; height: 100%; object-fit: cover; }
+.im-loose { position: absolute; transform: translate(-50%, -100%); font-size: clamp(15px, calc(8px / var(--k)), 26px); font-weight: 650; color: hsl(var(--fg-dim)); }
+
+.im-path { position: absolute; z-index: 7; left: 16px; top: 74px; width: 268px; padding: 14px; display: grid; gap: 10px; border-radius: 16px; background: var(--map-card); border: 1px solid var(--map-edge); box-shadow: 0 20px 50px -26px rgb(0 0 0 / 0.8); font-size: 12.5px; line-height: 1.45; color: hsl(var(--fg-secondary)); }
+.im-big { width: 100%; max-height: 220px; object-fit: contain; border-radius: 10px; background: var(--map-card-2); }
+.im-path li { position: relative; padding: 0 0 9px 22px; }
+.im-path li:last-child { padding-bottom: 0; }
+.im-path li::before { content: ""; position: absolute; left: 3px; top: 5px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid hsl(var(--h) 72% 62%); }
+.im-path li[data-on]::before { background: hsl(var(--h) 72% 62%); }
+.im-path li:not(:last-child)::after { content: ""; position: absolute; left: 7px; top: 17px; bottom: -4px; width: 2px; background: hsl(var(--h) 72% 62% / 0.5); }
+.im-path li button { display: grid; text-align: left; font-size: 14.5px; font-weight: 600; color: hsl(var(--fg-primary)); overflow-wrap: anywhere; }
+.im-path li small { font-size: 11px; font-weight: 500; color: hsl(var(--fg-dim)); }
+.im-path .map-actions { align-items: center; }
+.im-path .map-btn { height: 32px; padding: 0 10px; }
+.im-path .map-icon { margin-left: auto; }
+
+.im-over { position: absolute; inset: 0; z-index: 4; display: grid; place-items: end center; padding-bottom: 28px; pointer-events: none; box-shadow: inset 0 0 0 3px hsl(var(--accent-base)); }
+.im-over p, .im-hint { padding: 9px 16px; border-radius: 12px; font-size: 13px; background: var(--map-card); border: 1px solid var(--map-edge); color: hsl(var(--fg-primary)); }
+.im-hint { position: absolute; z-index: 4; left: 50%; bottom: 18px; transform: translateX(-50%); color: hsl(var(--fg-secondary)); pointer-events: none; }
+.im-new { position: absolute; z-index: 5; right: 16px; bottom: 16px; height: 40px; background: var(--map-card); border: 1px solid var(--map-edge); }
+.im-up { display: flex; align-items: center; gap: 4px; padding: 3px 4px 3px 11px; min-height: 36px; border-radius: 10px; background: var(--map-card-2); font-weight: 400; }
+.im-up button:first-child { flex: 1; text-align: left; font-size: 12.5px; color: hsl(var(--fg-primary)); }
+
+.map-select { height: 32px; max-width: 142px; padding: 0 8px; border-radius: 9px; border: 0; background: var(--map-card-2); font-size: 12.5px; color: hsl(var(--fg-primary)); }
+.map-select option { background: hsl(var(--bg-surface)); color: hsl(var(--fg-primary)); }
+.glass .map-select option { background: #24202a; }
+.map-seg { display: flex; flex: none; padding: 2px; border-radius: 9px; background: var(--map-card-2); }
+.map-seg button { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: 7px; font-size: 12.5px; color: hsl(var(--fg-secondary)); }
+.map-seg button[aria-pressed="true"] { background: hsl(var(--accent-base)); color: hsl(var(--on-accent)); }
+.map-seg svg { width: 13px; height: 13px; }
+
+@media (max-width: 767px) {
+  .im-path { top: auto; bottom: 8px; left: 8px; right: 8px; width: auto; }
+  .im-path .im-big { max-height: 110px; }
+  .im-hint { bottom: 72px; width: max-content; max-width: 90%; }
+}

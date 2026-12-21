@@ -40,6 +40,8 @@ import {
   LifeBuoy,
   SlidersHorizontal,
   Film,
+  Workflow,
+  Lightbulb,
 } from "lucide-react";
 import { findSkills, findTasks, runSkillPrompt } from "@/lib/skill-finder";
 import { cn } from "@/lib/cn";
@@ -70,6 +72,7 @@ const groups: { name: string; items: NavItem[] }[] = [
       { href: "/memory", label: "Memory", icon: BrainCircuit, keywords: "remember notes" },
       { href: "/wiki", label: "Wiki", icon: BookOpen, keywords: "pages knowledge" },
       { href: "/graph", label: "Graph", icon: Network, keywords: "links map" },
+      { href: "/ideas", label: "Idea Map", icon: Lightbulb, keywords: "references inspiration images techniques moodboard sort visual" },
       { href: "/journal", label: "Journal", icon: CalendarDays, keywords: "daily log" },
       { href: "/sources", label: "Sources", icon: Inbox, keywords: "ingest upload files" },
     ],
@@ -77,6 +80,7 @@ const groups: { name: string; items: NavItem[] }[] = [
   {
     name: "Work",
     items: [
+      { href: "/map", label: "Business Map", icon: Workflow, keywords: "company departments org chart systems procedures sop strategy tools" },
       { href: "/skills", label: "Skills", icon: Sparkles, keywords: "packs run" },
       { href: "/sessions", label: "Sessions", icon: Bot, keywords: "agents claude codex" },
       { href: "/teardowns", label: "Teardowns", icon: ScanSearch, keywords: "reverse engineer" },

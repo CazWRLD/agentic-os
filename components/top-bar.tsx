@@ -20,6 +20,8 @@ const SEGMENT_LABELS: Record<string, string> = {
   automations: "Automations",
   settings: "Settings",
   media: "Media Lab",
+  map: "Business Map",
+  ideas: "Idea Map",
 };
 
 function humanize(seg: string): string {
