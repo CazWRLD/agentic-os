@@ -895,3 +895,18 @@ main h1[data-kicker]::before {
 
 /* The phone-width top bar's "Console" title in the system face, like the rest of the chrome. */
 .glass a.font-mono.uppercase[class*="tracking-[0.16em]"] { font-family: var(--font-display); font-weight: 600; letter-spacing: 0.02em; text-transform: none; font-size: 15px; }
+
+/* Glass: numbers line up, leftover emerald/violet follow Apple colours, quick springy motion. */
+.glass main :is(.text-2xl, .text-3xl, .data-callout, .data-callout-lg, time, .tabular-nums) { font-variant-numeric: tabular-nums; }
+.glass :is(.text-emerald-300, .text-emerald-400) { color: hsl(var(--status-ok)); }
+.glass :is(.text-violet-300, .text-violet-400, .text-fuchsia-400) { color: hsl(var(--accent-glow)); }
+.glass button.bg-emerald-500\/15, .glass button.bg-emerald-500\/20 { background-color: hsl(var(--accent-base) / 0.18); color: #fff; }
+.glass .hover\:bg-emerald-500\/30:hover { background-color: hsl(var(--accent-base) / 0.3); }
+@media (prefers-reduced-motion: no-preference) {
+  .glass :is(button, a, [data-card], .nav-link, [role="tab"]) {
+    transition: background-color 180ms ease, box-shadow 220ms ease, border-color 180ms ease, color 150ms ease, opacity 150ms ease, transform 220ms cubic-bezier(.2,.8,.2,1), scale 220ms cubic-bezier(.2,.8,.2,1), translate 220ms cubic-bezier(.2,.8,.2,1);
+  }
+  .glass :is(button, a):not(.nav-link):not(:disabled):active { scale: 0.97; }
+  .glass .nav-link:active { scale: 0.985; }
+  .glass main :is(a, button):is(.rounded-xl, .rounded-2xl, [class*="bg-[#0b0f14]"]).border:not(:disabled):hover { translate: 0 -1px; }
+}
