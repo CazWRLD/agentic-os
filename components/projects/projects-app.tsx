@@ -6,6 +6,7 @@ import {
   NotebookPen, PanelLeftClose, PanelLeftOpen, Plus, Square, Trash2, X,
 } from "lucide-react";
 import { AssistantBlock, UserBubble, ago } from "@/components/chat/chat-app";
+import { setTurnMetaToken } from "@/components/chat/turn-meta";
 import { setRefToken } from "@/components/chat/ref-chip";
 import { askNotify, markSeen, runKey, runWatch, seenTasks, useRuns, type RunSummary } from "@/lib/run-watch";
 import type { ChatStep, ChatSummary, ChatThread, ChatTurn } from "@/lib/chats";
@@ -27,8 +28,8 @@ type Event =
   | { type: "thread"; id: string; title: string }
   | { type: "start"; run_id: string }
   | { type: "text"; text: string }
-  | { type: "step"; index: number; tool: string; input?: string }
-  | { type: "step_done"; index: number; output?: string }
+  | { type: "step"; index: number; tool: string; input?: string; call_id?: string }
+  | { type: "step_done"; index: number; output?: string; error?: boolean }
   | { type: "done"; usage?: { input_tokens: number; output_tokens: number } }
   | { type: "stopped" }
   | { type: "error"; message: string };
@@ -42,7 +43,7 @@ const paneKey = () => Math.random().toString(36).slice(2, 9);
 
 export function ProjectsApp({ token, agent }: { token: string; agent: string }) {
   const auth = useMemo(() => ({ authorization: `Bearer ${token}` }), [token]);
-  useEffect(() => { setRefToken(token); }, [token]);
+  useEffect(() => { setRefToken(token); setTurnMetaToken(token); }, [token]);
   const runs = useRuns(token);
   const [projects, setProjects] = useState<ProjectRow[] | null>(null);
   const [home, setHome] = useState("");
@@ -354,10 +355,10 @@ function ProjectPane({ index, token, agent, project, thread, runs, refreshRuns, 
           else parts.push({ kind: "text", text: ev.text });
           break;
         }
-        case "step": parts.push({ kind: "step", step: { tool: ev.tool, input: ev.input, status: "running", started: Date.now() } }); break;
+        case "step": parts.push({ kind: "step", step: { tool: ev.tool, input: ev.input, callId: ev.call_id, status: "running", started: Date.now() } }); break;
         case "step_done": {
           const s = steps()[ev.index];
-          if (s) parts[parts.indexOf(s)] = { kind: "step", step: { ...s.step, status: "done", output: ev.output, ended: Date.now() } };
+          if (s) parts[parts.indexOf(s)] = { kind: "step", step: { ...s.step, status: "done", output: ev.output, error: ev.error, ended: s.step.ended ?? Date.now() } };
           break;
         }
         case "done": turn.status = "done"; turn.usage = ev.usage; break;

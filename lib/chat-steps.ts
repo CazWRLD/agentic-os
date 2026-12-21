@@ -17,6 +17,12 @@ export function isPlanStep(s: ChatStep): boolean {
   return s.tool === "todo_list" || s.tool === "todo" || /^\{"todos":/.test(s.output ?? "");
 }
 
+/** A todo_list result that arrived whole (Hermes leaves it out, or cuts it at 500 characters). */
+export function hasWholePlan(output?: string): boolean {
+  if (!output) return false;
+  try { return Array.isArray((JSON.parse(output) as { todos?: unknown }).todos); } catch { return false; }
+}
+
 /** Hermes looking up its own tool list: not worth showing. */
 export function isHousekeeping(s: ChatStep): boolean {
   return /^tools?_(describe|search|load|list|lookup)$/.test(s.tool ?? "")
@@ -67,6 +73,7 @@ export function stepsByPlanItem(steps: ChatStep[]): Map<ChatStep, string> {
 
 /** A finished tool call whose result says it failed (non-zero exit, an error, success: false). Results are cut at 500 characters, so this can miss some. */
 export function stepFailed(s: ChatStep): boolean {
+  if (s.error) return true;
   const o = s.output ?? "";
   if (s.status !== "done" || !o.startsWith("{")) return false;
   return /"exit_code":\s*-?[1-9]/.test(o) || /"success":\s*false/.test(o) || /"status":\s*"(error|failed)"/.test(o) || /^\{\s*"error":\s*"/.test(o);
@@ -132,8 +139,7 @@ export function stepLabel(s: ChatStep): string {
 }
 
 /** Present-tense version for the live status line ("Running a command…"). */
-export function stepDoing(s: ChatStep): string {
-  const past = stepLabel(s);
+export function stepDoing(s: ChatStep, past = stepLabel(s)): string {
   const map: [RegExp, string][] = [
     [/^Ran /, "Running "], [/^Read /, "Reading "], [/^Wrote /, "Writing "], [/^Edited /, "Editing "],
     [/^Searched /, "Searching "], [/^Looked at /, "Looking at "], [/^Made /, "Making "], [/^Checked /, "Checking "],
@@ -151,4 +157,64 @@ export function stepDoing(s: ChatStep): string {
 export function stepDetail(s: ChatStep): string {
   if (isPlanStep(s) || isHousekeeping(s)) return "";
   return (s.input ?? "").replace(/\s+/g, " ").trim().slice(0, 140);
+}
+
+const clip = (s: string, n = 60) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
+const fileIn = (s?: string) => /([^\\/\s"']+\.[A-Za-z0-9]{1,8})(?:\s+L\d.*)?$/.exec((s ?? "").trim())?.[1];
+const hostIn = (s?: string) => /^https?:\/\/(?:www\.)?([^/\s:?#]+)/.exec((s ?? "").trim())?.[1];
+
+/** The line a single step gets in the checklist: its label, naming the file, site or search when that reads well. Never a command. */
+export function stepTitle(s: ChatStep): string {
+  const t = s.tool ?? "", input = (s.input ?? "").replace(/\s+/g, " ").trim();
+  let past = stepLabel(s);
+  const file = fileIn(s.input), host = hostIn(s.input);
+  if (file && t === "read_file") past = `Read ${file}`;
+  else if (file && t === "write_file") past = `Wrote ${file}`;
+  else if (file && t === "patch") past = `Edited ${file}`;
+  else if (t === "web_search" && input) past = `Searched the web for “${clip(input)}”`;
+  else if (host && t === "web_extract") past = `Read a page on ${host}`;
+  else if (host && t === "browser_navigate") past = `Opened ${host}`;
+  if (s.status === "running") return stepDoing(s, past);
+  return past;
+}
+
+const MANY: Record<string, (n: number) => string> = {
+  terminal: (n) => `Ran ${n} commands`, execute_code: (n) => `Ran code ${n} times`,
+  read_file: (n) => `Read ${n} files`, write_file: (n) => `Wrote ${n} files`, patch: (n) => `Made ${n} edits`,
+  search_files: (n) => `Searched files ${n} times`, web_search: (n) => `Searched the web ${n} times`,
+  web_extract: (n) => `Read ${n} web pages`, vision_analyze: (n) => `Looked at ${n} images`, skill_view: (n) => `Opened ${n} skills`,
+};
+
+export type CheckRow = { key: string; label: string; state: "done" | "running" | "pending" | "failed" | "cancelled"; steps: ChatStep[] };
+
+/**
+ * A reply's work as checklist lines. With a plan: its items, each holding the calls made for it.
+ * Without one: the calls themselves, back-to-back calls of one kind sharing a line. Null: no work to show.
+ */
+export function checklistFrom(steps: ChatStep[], live: boolean): { rows: CheckRow[]; planned: boolean } | null {
+  const real = steps.filter((s) => !isPlanStep(s) && !isHousekeeping(s));
+  const plan = planFrom(steps);
+  if (plan) {
+    const owner = stepsByPlanItem(steps);
+    const rows: CheckRow[] = plan.map((p) => ({
+      key: p.id, label: p.content, steps: real.filter((s) => owner.get(s) === p.id),
+      // An item left open when the reply ended was not finished: it goes back to an empty circle.
+      state: p.status === "completed" ? "done" : p.status === "cancelled" ? "cancelled" : p.status === "in_progress" && live ? "running" : "pending",
+    }));
+    const before = real.filter((s) => !owner.has(s));
+    if (before.length) rows.unshift({ key: "before", label: "Get ready", steps: before, state: live && before.some((s) => s.status === "running") ? "running" : "done" });
+    return { rows, planned: true };
+  }
+  const rows: CheckRow[] = [];
+  real.forEach((s, i) => {
+    const last = rows[rows.length - 1];
+    if (last && last.steps[0].tool === s.tool) last.steps.push(s);
+    else rows.push({ key: `s${i}`, label: "", state: "done", steps: [s] });
+  });
+  for (const r of rows) {
+    const n = r.steps.length, now = r.steps.find((s) => s.status === "running");
+    r.state = now ? "running" : stepFailed(r.steps[n - 1]) ? "failed" : "done";
+    r.label = now ? stepTitle(now) : n === 1 ? stepTitle(r.steps[0]) : MANY[r.steps[0].tool]?.(n) ?? `${stepLabel(r.steps[0])}, ${n} times`;
+  }
+  return rows.length ? { rows, planned: false } : null;
 }

@@ -111,6 +111,8 @@ type RunEventBody =
       event: "tool.started";
       run_id: string;
       timestamp: number;
+      /** The call this event belongs to (newer Hermes). */
+      tool_call_id?: string;
       /** Newer Hermes sends `tool`; older builds sent `tool_name`. */
       tool?: string;
       tool_name?: string;
@@ -120,6 +122,10 @@ type RunEventBody =
       event: "tool.completed";
       run_id: string;
       timestamp: number;
+      /** The call this event belongs to (newer Hermes). */
+      tool_call_id?: string;
+      /** The call failed. */
+      error?: boolean;
       /** Newer Hermes sends `tool`; older builds sent `tool_name`. */
       tool?: string;
       tool_name?: string;

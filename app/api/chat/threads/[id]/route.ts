@@ -3,6 +3,7 @@ import { validateToken } from "@/lib/auth";
 import { deleteThread, leadThreadId, readThread, saveThread } from "@/lib/chats";
 import { activeRun, discardTurn, queuedFor } from "@/lib/chat-runs";
 import { showVersion } from "@/lib/chat-versions";
+import { fillPlans } from "@/lib/step-results";
 
 export const dynamic = "force-dynamic";
 
@@ -12,6 +13,7 @@ export async function GET(req: NextRequest, ctx: Ctx) {
   if (!validateToken(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const { id } = await ctx.params;
   const t = readThread(id);
+  if (t) fillPlans(t.turns);
   return t ? NextResponse.json({ ...t, queued: queuedFor(id) }) : NextResponse.json({ error: "not found" }, { status: 404 });
 }
 

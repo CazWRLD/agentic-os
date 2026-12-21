@@ -24,6 +24,10 @@ export type ChatStep = {
   status: "running" | "done";
   started: number;
   ended?: number;
+  /** Hermes' id for the call, to look up its full input and result. */
+  callId?: string;
+  /** Hermes said the call failed. */
+  error?: boolean;
 };
 
 /** An assistant turn is an ordered mix of text and tool steps, as they happened. */

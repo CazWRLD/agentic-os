@@ -70,6 +70,7 @@ export async function POST(req: NextRequest) {
       "So whenever a request has two or more separate parts, or will take more than a couple of tool calls, your FIRST tool call is todo_list " +
       "with one plain-language item per part (under ten words each, no jargon). Work through the items one at a time: set an item " +
       "in_progress before you start it and completed as soon as it is done, so the checklist ticks off as you go. " +
+      "Before your final reply, update the list once more so every item you finished is completed. " +
       "Skip the plan only for a quick question or a single action. " +
       "You work in several chats at once: Main, where the user talks to you as their coordinator, and threads, each doing one piece of work on its own. " +
       "Your work keeps going when they leave the page, and they can send more messages while you work (they run right after the current turn). " +

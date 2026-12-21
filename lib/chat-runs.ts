@@ -16,7 +16,8 @@ import {
   asksUser, gist, historyFor, leadThreadId, listThreads, mainThreadId, newThreadId, readThread, relayReport, replyText, saveThread, titleFrom, type Report,
   type ChatPart, type ChatStep, type ChatThread, type ChatTurn,
 } from "./chats";
-import { isHousekeeping, isPlanStep, planFrom, stepDoing } from "./chat-steps";
+import { hasWholePlan, isHousekeeping, isPlanStep, planFrom, stepDoing } from "./chat-steps";
+import { readPlanResult } from "./step-results";
 import { editMessage } from "./chat-versions";
 import { modelErrorMessage, recordModelRun } from "./model-health";
 import { listProjects, projectInstructions, readProject } from "./projects";
@@ -32,8 +33,9 @@ export type RunEvent =
   | { type: "thread"; id: string; title: string }
   | { type: "start"; run_id: string }
   | { type: "text"; text: string }
-  | { type: "step"; index: number; tool: string; input?: string }
-  | { type: "step_done"; index: number; output?: string }
+  | { type: "step"; index: number; tool: string; input?: string; call_id?: string }
+  /** Sent again when a plan's result turns up after the call ended. */
+  | { type: "step_done"; index: number; output?: string; error?: boolean }
   | { type: "done"; usage?: { input_tokens: number; output_tokens: number } }
   | { type: "stopped" }
   | { type: "error"; message: string }
@@ -219,8 +221,8 @@ function adoptOrphans() {
     for (const p of turn.parts) {
       if (p.kind === "text") events.push({ type: "text", text: p.text });
       else {
-        events.push({ type: "step", index: n, tool: p.step.tool, input: p.step.input });
-        if (p.step.status === "done") events.push({ type: "step_done", index: n, output: p.step.output });
+        events.push({ type: "step", index: n, tool: p.step.tool, input: p.step.input, call_id: p.step.callId });
+        if (p.step.status === "done") events.push({ type: "step_done", index: n, output: p.step.output, error: p.step.error });
         n++;
       }
     }
@@ -471,24 +473,43 @@ async function drive(live: Live, t: ChatThread, text: string, history: ReturnTyp
   if (!adopt) emit(live, { type: "thread", id: t.id, title: t.title });
   let ended = false; // the run's own end arrived (from its stream or its status)
 
+  /** Hermes ends a todo_list call without its result: read the plan from its log, which can lag a moment. */
+  const recoverPlan = async (i: number) => {
+    const step = steps[i];
+    const nth = steps.slice(0, i).filter((s) => s.tool === step.tool).length;
+    for (const wait of [0, 250, 750, 2000, 4000]) {
+      if (wait) await sleep(wait);
+      if (!turn.runId || live.discarded) return;
+      let output: string | null = null;
+      try { output = readPlanResult(turn.runId, { tool: step.tool, callId: step.callId, nth }); } catch { /* busy: try again */ }
+      if (!output) continue;
+      step.output = output;
+      if (live.status === "running") { emit(live, { type: "step_done", index: i, output, error: step.error }); saveSoon(true); }
+      return;
+    }
+  };
+
   const handle = (ev: HermesRunEvent) => {
     if (ev.event === "message.delta") {
       appendText(ev.delta);
       emit(live, { type: "text", text: ev.delta });
     } else if (ev.event === "tool.started") {
-      const step: ChatStep = { tool: ev.tool ?? ev.tool_name ?? "tool", input: ev.preview, status: "running", started: Date.now() };
+      const step: ChatStep = { tool: ev.tool ?? ev.tool_name ?? "tool", input: ev.preview, callId: ev.tool_call_id, status: "running", started: Date.now() };
       steps.push(step);
       parts.push({ kind: "step", step });
-      emit(live, { type: "step", index: steps.length - 1, tool: step.tool, input: step.input });
+      emit(live, { type: "step", index: steps.length - 1, tool: step.tool, input: step.input, call_id: step.callId });
     } else if (ev.event === "tool.completed") {
-      // Hermes doesn't tag completions with an id: close the oldest open call of that tool.
+      // Older Hermes doesn't tag completions with an id: close the oldest open call of that tool.
       const name = ev.tool ?? ev.tool_name ?? "tool";
-      const i = steps.findIndex((s) => s.status === "running" && s.tool === name);
+      const byId = ev.tool_call_id ? steps.findIndex((s) => s.status === "running" && s.callId === ev.tool_call_id) : -1;
+      const i = byId >= 0 ? byId : steps.findIndex((s) => s.status === "running" && s.tool === name);
       if (i >= 0) {
         steps[i].status = "done";
         steps[i].output = ev.preview;
         steps[i].ended = Date.now();
-        emit(live, { type: "step_done", index: i, output: ev.preview });
+        if (ev.error === true) steps[i].error = true;
+        emit(live, { type: "step_done", index: i, output: ev.preview, error: steps[i].error });
+        if (isPlanStep(steps[i]) && !hasWholePlan(ev.preview)) void recoverPlan(i);
       }
     } else if (ev.event === "approval.request") {
       const a: PendingApproval = {
