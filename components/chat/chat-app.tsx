@@ -675,8 +675,10 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
   /**
    * Follow a turn that runs on the server: read its events into the open chat.
    * The turn doesn't depend on this page. Leaving the chat only detaches.
+   * `joined`: you opened a chat that was already working. Its events replay from the start, so
+   * the pages in it wait as tabs: clicking a chat never opens the browser panel.
    */
-  const watchRun = async (ctl: Ctl, open: () => Promise<Response>) => {
+  const watchRun = async (ctl: Ctl, open: () => Promise<Response>, joined = false) => {
     setRunning(true);
     abort.current = ctl;
     try {
@@ -749,14 +751,15 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
             }
           } else if (ev.type === "step") {
             apply(ev);
-            // In the Learning Station these wait in the panel as tabs instead of opening it.
+            // In the Learning Station, or in a chat that was already working, these wait in the panel as tabs instead of opening it.
+            const quiet = joined || learnOnRef.current;
             // Its own browser: watch it live. Page readers (web_extract and the like): open the page as a tab.
             // Working the TradingView chart (scripts/tradingview.mjs): its window shows over the panel.
-            if (/tradingview\.(mjs|cmd|bat)\b/i.test(ev.input ?? "")) browser.openTradingView();
-            else if (/^browser_/.test(ev.tool) && !/^browser_vault/.test(ev.tool)) browser.showScreen(!learnOnRef.current);
+            if (/tradingview\.(mjs|cmd|bat)\b/i.test(ev.input ?? "")) { if (!joined) browser.openTradingView(); }
+            else if (/^browser_/.test(ev.tool) && !/^browser_vault/.test(ev.tool)) browser.showScreen(!quiet);
             else {
               const url = BROWSING_TOOL.test(ev.tool) ? URL_RE.exec(ev.input ?? "")?.[0] : undefined;
-              if (url) browser.openUrl(url, "agent", !learnOnRef.current);
+              if (url) browser.openUrl(url, "agent", !quiet);
             }
           } else if (ev.type === "approval") {
             setApproval(ev);
@@ -784,7 +787,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
               }).catch(() => {});
             }
             // "Play / put on / watch …": the video goes in the player beside the chat, where you can hear it.
-            if (ev.type === "done" && /\b(play|put on|watch|show me)\b/i.test(lastAsk.current)) {
+            if (ev.type === "done" && !joined && /\b(play|put on|watch|show me)\b/i.test(lastAsk.current)) {
               const video = said.match(/https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?[^\s)\]"'<>]*v=|live\/|shorts\/)|youtu\.be\/)[\w-]{6,}[^\s)\]"'<>]*/)?.[0];
               if (video) browser.openUrl(video, "agent");
             }
@@ -847,7 +850,7 @@ export function ChatApp({ token, agent, skills = [] }: { token: string; agent: s
       return last?.role === "assistant" ? [...ts.slice(0, -1), fresh] : [...ts, fresh];
     });
     speakAt.current = null; // don't read out what was already said
-    await watchRun(ctl, async () => r);
+    await watchRun(ctl, async () => r, true);
   }, [auth]); // eslint-disable-line react-hooks/exhaustive-deps
   const attachRef = useRef(attach);
   attachRef.current = attach;
