@@ -3,7 +3,7 @@ const GROUP: Record<string, string> = {
   today: "daily", habits: "daily", projects: "daily", inbox: "daily",
   memory: "brain", wiki: "brain", graph: "brain", journal: "brain", sources: "brain",
   skills: "work", sessions: "work", teardowns: "work", automations: "work", tools: "work",
-  media: "media", library: "media", steer: "write",
+  media: "media", library: "media", editor: "media", steer: "write",
   preview: "system", insights: "system", backups: "system", settings: "system",
 };
 

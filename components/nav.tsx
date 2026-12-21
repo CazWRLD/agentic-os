@@ -39,6 +39,7 @@ import {
   GraduationCap,
   LifeBuoy,
   SlidersHorizontal,
+  Film,
 } from "lucide-react";
 import { findSkills, findTasks, runSkillPrompt } from "@/lib/skill-finder";
 import { cn } from "@/lib/cn";
@@ -89,6 +90,7 @@ const groups: { name: string; items: NavItem[] }[] = [
       { href: "/media", label: "Media Lab", icon: Clapperboard, keywords: "breakdown analyze image video picture photo upload" },
       { href: "/steer", label: "Steer", icon: SlidersHorizontal, keywords: "write story fiction steer realtime knob vector tone tension scrub" },
       { href: "/library", label: "Library", icon: Images, keywords: "photos pictures search images" },
+      { href: "/editor", label: "Editor", icon: Film, keywords: "video edit cut timeline premiere trim export" },
     ],
   },
   {
