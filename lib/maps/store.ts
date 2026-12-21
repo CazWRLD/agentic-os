@@ -11,12 +11,14 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { applyBusiness, outline, readBusiness, starterBusiness, type BusinessMap, type BusinessOp } from "./business";
+import { applyIdeas, ideasOutline, readIdeas, starterIdeas, type IdeaMap, type IdeaOp } from "./ideas";
 
 export type MapDoc = { rev: number; updated: number };
 type Kind<D extends MapDoc, O> = { read: (raw: unknown) => D | null; starter: () => D; apply: (doc: D, ops: O[]) => D; outline: (doc: D) => string };
 
 const KINDS = {
   business: { read: readBusiness, starter: starterBusiness, apply: applyBusiness, outline } satisfies Kind<BusinessMap, BusinessOp>,
+  ideas: { read: readIdeas, starter: starterIdeas, apply: applyIdeas, outline: (m: IdeaMap) => ideasOutline(m, imagesDir().replace(/\\/g, "/")) } satisfies Kind<IdeaMap, IdeaOp>,
 };
 export type MapKind = keyof typeof KINDS;
 export const isMapKind = (k: string): k is MapKind => Object.hasOwn(KINDS, k);
@@ -27,6 +29,7 @@ const kindOf = (k: MapKind) => KINDS[k] as unknown as Kind<MapDoc, unknown>;
 export function mapsDir(): string {
   return process.env.AGENTIC_OS_MAPS_DIR ?? join(homedir(), ".hermes", "agentic-os", "maps");
 }
+export const imagesDir = () => join(mapsDir(), "images");
 const file = (k: MapKind) => join(mapsDir(), `${k}.json`);
 const historyFile = (k: MapKind) => join(mapsDir(), `${k}.history.json`);
 

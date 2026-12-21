@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // Read and edit the maps in Dark Horse from a terminal. The assistant uses this from chat;
-// an open Business Map page shows each edit within a few seconds.
+// an open map page shows each edit within a few seconds.
 //
 //   node scripts/maps.mjs business                 the map as an outline, with card ids
 //   node scripts/maps.mjs business --json          the whole map as JSON
 //   node scripts/maps.mjs business edit file.json  apply edits: a JSON list of ops ("-" reads stdin)
 //   node scripts/maps.mjs business undo            take back the last edit
+//   node scripts/maps.mjs ideas …                  the same for the Idea Map
 //
 // Edits go through the running Console (--port, else AGENTIC_OS_PORT, else config.json, else 18443).
 import { readFileSync } from "node:fs";

@@ -37,6 +37,7 @@
 .map-zoom svg, .map-icon svg { width: 15px; height: 15px; }
 .map-bar { left: 16px; right: 16px; top: 14px; gap: 8px; padding: 6px 6px 6px 14px; width: fit-content; max-width: calc(100% - 32px); }
 .map-bar h1 { font-size: 14px; font-weight: 650; color: hsl(var(--fg-primary)); white-space: nowrap; margin-right: 4px; }
+.map-bar > * { flex: none; }
 .map-search { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: 9px; background: var(--map-card-2); min-width: 0; }
 .map-search svg { width: 14px; height: 14px; flex: none; color: hsl(var(--fg-dim)); }
 .map-search input { width: 170px; min-width: 0; background: transparent; font-size: 12.5px; color: hsl(var(--fg-primary)); outline: none; }
@@ -121,6 +122,7 @@
 .map-btn svg { width: 14px; height: 14px; }
 .map-btn.map-danger { color: hsl(var(--status-err)); }
 @media (min-width: 768px) { .map-page[data-side] .map-bar { max-width: calc(100% - 392px); overflow-x: auto; } }
+@media (min-width: 768px) { .map-page[data-side] .map-bar h1 { display: none; } .map-page[data-side] .map-search input { width: 90px; } }
 @media (max-width: 767px) {
   .map-note { top: 108px; }
   .map-side { left: 8px; right: 8px; top: auto; bottom: 8px; width: auto; height: 58%; }

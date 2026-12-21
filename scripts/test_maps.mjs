@@ -1,4 +1,4 @@
-// Tests for the Business Map's edits (lib/maps/business.ts).
+// Tests for the maps' edits and layout (lib/maps/business.ts, ideas.ts, idea-layout.ts).
 // Run: node scripts/test_maps.mjs   (Node 22.6+; strips the TypeScript types itself)
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -45,5 +45,43 @@ test("a saved map reads back the same, and junk is refused", () => {
   assert.equal(readBusiness({ hello: 1 }), null);
   assert.equal(m.departments.length, 8);
   assert.match(outline(m), /Legal & Compliance \[d_/);
+});
+const load = (f) => import(pathToFileURL(join(root, "lib", "maps", f)).href);
+const { applyIdeas, homePath, ideasOutline, pathOf, readIdeas, starterIdeas } = await load("ideas.ts");
+const { layoutIdeas } = await load("idea-layout.ts");
+const im = () => applyIdeas({ format: "darkhorse.ideas/1", rev: 1, updated: 0, nodes: [] }, [
+  { op: "add", id: "i_pur", level: "purpose", name: "P" }, { op: "add", id: "i_are", in: ["i_pur"], name: "A" },
+  { op: "add", id: "i_te1", in: ["i_are"], name: "T1" }, { op: "add", id: "i_te2", in: ["i_are"], name: "T2" },
+  { op: "add", id: "i_one", in: ["i_te1", "i_te2"], name: "both" }, { op: "add", id: "i_lnk", url: "https://www.example.com/a" },
+]);
+test("ideas: levels follow the parent, loose items wait unsorted, bad ones are refused", () => {
+  const m = im();
+  assert.deepEqual(m.nodes.map((x) => x.level), ["purpose", "area", "technique", "technique", "item", "item"]);
+  assert.match(ideasOutline(m), /UNSORTED\n  - example.com \[i_lnk\]/);
+  assert.throws(() => applyIdeas(m, [{ op: "update", id: "i_lnk", in: ["i_are"] }]), /An item sits under a technique/);
+  assert.throws(() => applyIdeas(m, [{ op: "add", url: "javascript:alert(1)" }]), /web address/);
+  assert.throws(() => applyIdeas(m, [{ op: "add", image: "../../token.png", name: "x" }]), /dropping the file/);
+  assert.deepEqual(readIdeas(JSON.parse(JSON.stringify(m))), m);
+});
+test("ideas: a path lights every way up, and the card shows the home one", () => {
+  const { up, down } = pathOf(im(), "i_one");
+  assert.deepEqual([...up].sort(), ["i_are", "i_one", "i_pur", "i_te1", "i_te2"]);
+  assert.deepEqual([...down], ["i_one"]);
+  assert.deepEqual(homePath(im(), "i_one").map((x) => x.name), ["P", "A", "T1", "both"]);
+});
+test("ideas: deleting a branch keeps its items, unsorted", () => {
+  assert.deepEqual(applyIdeas(im(), [{ op: "delete", id: "i_pur" }]).nodes.map((x) => [x.id, x.in.length]), [["i_one", 0], ["i_lnk", 0]]);
+});
+test("ideas: both layouts place every card, and no two items overlap", () => {
+  const seed = starterIdeas();
+  const techs = seed.nodes.filter((x) => x.level === "technique");
+  const m = applyIdeas(seed, Array.from({ length: 90 }, (_, i) => ({ op: "add", name: `n${i}`, ...(i % 9 ? { in: [techs[(i * i) % techs.length].id] } : {}) })));
+  for (const shape of ["ring", "tree"]) {
+    const l = layoutIdeas(m, shape);
+    assert.equal(l.spots.size, m.nodes.length);
+    const items = m.nodes.filter((x) => x.level === "item").map((x) => l.spots.get(x.id));
+    for (const [i, a] of items.entries()) for (const b of items.slice(i + 1)) assert.ok(Math.hypot(a.x - b.x, a.y - b.y) >= 96, `${shape}: items overlap (${Math.hypot(a.x - b.x, a.y - b.y)})`);
+    for (const s of l.spots.values()) assert.ok(s.x > 0 && s.y > 0 && s.x < l.width && s.y < l.height);
+  }
 });
 console.log(`${n} tests passed`);

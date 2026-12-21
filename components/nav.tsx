@@ -41,6 +41,7 @@ import {
   SlidersHorizontal,
   Film,
   Workflow,
+  Lightbulb,
 } from "lucide-react";
 import { findSkills, findTasks, runSkillPrompt } from "@/lib/skill-finder";
 import { cn } from "@/lib/cn";
@@ -71,6 +72,7 @@ const groups: { name: string; items: NavItem[] }[] = [
       { href: "/memory", label: "Memory", icon: BrainCircuit, keywords: "remember notes" },
       { href: "/wiki", label: "Wiki", icon: BookOpen, keywords: "pages knowledge" },
       { href: "/graph", label: "Graph", icon: Network, keywords: "links map" },
+      { href: "/ideas", label: "Idea Map", icon: Lightbulb, keywords: "references inspiration images techniques moodboard sort visual" },
       { href: "/journal", label: "Journal", icon: CalendarDays, keywords: "daily log" },
       { href: "/sources", label: "Sources", icon: Inbox, keywords: "ingest upload files" },
     ],
