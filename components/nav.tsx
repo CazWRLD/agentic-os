@@ -40,6 +40,7 @@ import {
   LifeBuoy,
   SlidersHorizontal,
   Film,
+  Workflow,
 } from "lucide-react";
 import { findSkills, findTasks, runSkillPrompt } from "@/lib/skill-finder";
 import { cn } from "@/lib/cn";
@@ -77,6 +78,7 @@ const groups: { name: string; items: NavItem[] }[] = [
   {
     name: "Work",
     items: [
+      { href: "/map", label: "Business Map", icon: Workflow, keywords: "company departments org chart systems procedures sop strategy tools" },
       { href: "/skills", label: "Skills", icon: Sparkles, keywords: "packs run" },
       { href: "/sessions", label: "Sessions", icon: Bot, keywords: "agents claude codex" },
       { href: "/teardowns", label: "Teardowns", icon: ScanSearch, keywords: "reverse engineer" },
